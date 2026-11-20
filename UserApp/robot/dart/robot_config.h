@@ -71,7 +71,7 @@
  * 扳机锁定态是单向通道: 平台滑过扳机后被继续后拉, 储能不会堵转 -> 按行程判完成;
  * 仅超行程等异常顶死时由堵转看门狗(两侧同时转不动)判故障。 */
 #define DART_BELT_HOME_DEG DART_BELT_CALI_BACKOFF_DEG  // 释放位: 挡块退出发射平台活动范围
-#define DART_BELT_CHARGE_DEG 35000.0f                  // 储能拉拽行程(相对零点, 正=储能方向);
+#define DART_BELT_CHARGE_DEG 44000.0f                  // 储能拉拽行程(相对零点, 正=储能方向);
                                                        // 实测全程 ≈49000°, 留 ~1000° 余量防顶死误报
 #define DART_BELT_POS_TOL_DEG 30.0f                    // 到位容差(按两侧平均位置判) ≈0.46mm;
                                                        // 校准限流下位置环稳态残差 ≈4°, 容差必须更大
@@ -79,8 +79,8 @@
 #define DART_BELT_MAX_OUT 12000.0f                     // 正常工作电流限幅
 #define DART_BELT_INTEGRAL_LIMIT 4000.0f               // 正常工作积分限幅(速度给定 0 时的保持力矩来源)
 #define DART_BELT_MAX_SPEED_DPS 54000.0f               // 速度给定硬上限(共模/差模合成后再钳一次)
-#define DART_BELT_HOME_SPEED_DPS 34000.0f              // 复位/回撤到释放位限速 (deg/s)
-#define DART_BELT_CHARGE_SPEED_DPS 34000.0f            // 储能拉拽限速 (deg/s)
+#define DART_BELT_HOME_SPEED_DPS 14000.0f              // 复位/回撤到释放位限速 (deg/s)
+#define DART_BELT_CHARGE_SPEED_DPS 14000.0f            // 储能拉拽限速 (deg/s)
 
 /* ---- 储能拉拽"推块咬住滑台"关键区限速 ----
  * 推块在 8000°(相对零点)附近咬住滑台: 从释放位高速通过这段时咬合瞬间接近撞击, 有损坏风险。
@@ -161,8 +161,8 @@
 #define DART_BELT_CHARGE_TOL_DEG 150.0f     // 储能到位容差 (deg, ≈2.3mm): 平台已被扳机锁住, 略差一点不影响射力
 #define DART_CHARGE_STALL_SPEED_DPS 150.0f  // 储能"拉到底"堵转速度阈值 (deg/s)
 #define DART_CHARGE_STALL_MS 150            // 储能"拉到底"堵转确认时间 (ms): 越短回撤越早, 太短易误判
-#define DART_CHARGE_TIMEOUT_MS 10000        // 储能拉到位超时 (ms) -> 故障
-#define DART_RETRACT_TIMEOUT_MS 10000       // 回撤到释放位超时 (ms) -> 故障
+#define DART_CHARGE_TIMEOUT_MS 100000        // 储能拉到位超时 (ms) -> 故障
+#define DART_RETRACT_TIMEOUT_MS 100000       // 回撤到释放位超时 (ms) -> 故障
 
 /* ================= 扳机丝杆(射力) =================
  * 扳机整体装在丝杆上, 丝杆位置决定卡住平台时拉簧的拉伸量 -> 射力。
@@ -187,8 +187,8 @@
 #define DART_SERVO_PULSE_MAX_US 2500.0f        // 角度上限对应脉宽 (us)
 #define DART_SERVO_ANGLE_MIN_DEG 0.0f          // 舵机机械角度下限 (deg)
 #define DART_SERVO_ANGLE_MAX_DEG 270.0f        // 舵机机械角度上限 (deg, 实车 270° 舵机; 180° 舵机改 180)
-#define DART_SERVO_CATCH_DEG 135.0f            // 卡位角: 扣住发射平台(待发/上电默认)
-#define DART_SERVO_RELEASE_DEG 0.0f          // 释放角: 放开发射平台
+#define DART_SERVO_CATCH_DEG 145.0f            // 卡位角: 扣住发射平台(待发/上电默认)
+#define DART_SERVO_RELEASE_DEG 70.0f          // 释放角: 放开发射平台
 #define DART_SERVO_ADJ_DPS 60.0f               // 调试档舵机角度增量速度 (deg/s)
 #define DART_SERVO_SETTLE_MS 1000              // 舵机动作等待时间 (ms, 开环无反馈)
 #define DART_FIRE_DWELL_MS 300                 // 发射时释放角额外保持时间 (ms)
