@@ -6,6 +6,8 @@
 #include "robot_config.h"
 #include "user_lib.h"
 #include "can_comm.h"
+#include <math.h>
+
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -55,20 +57,15 @@ static int16_t LeftStickDeadzone(int16_t value) {
 }
 
 /**
- * @brief 将pitch电机机械限位(电机total_angle域)实时映射到IMU pitch控制域
- *        这样车体倾斜时限位会跟随IMU反馈平移，避免固定IMU角限位误判
+ * @brief pitch 限位: 直接使用 IMU 俯仰角域, 不依赖电机 total_angle.
+
  */
 static void PitchAngleLimit(void) {
   if (robot == NULL || robot->gimbal == NULL || gimbal_ctrl_cmd == NULL) return;
-  if (robot->gimbal->pitch_motor == NULL || robot->gimbal->gimbal_IMU_data == NULL) return;
+  if (robot->gimbal->gimbal_IMU_data == NULL) return;
   if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) return;
 
-  const float mech_ang = robot->gimbal->pitch_motor->measure.total_angle;
-  const float imu_ang = robot->gimbal->gimbal_IMU_data->Pitch;
-
-  const float imu_max = imu_ang + (float)GYRO2GIMBAL_DIR_PITCH * (PITCH_MIN_ANGLE - mech_ang);
-  const float imu_min = imu_ang + (float)GYRO2GIMBAL_DIR_PITCH * (PITCH_MAX_ANGLE - mech_ang);
-  gimbal_ctrl_cmd->pitch = ClampFloat(gimbal_ctrl_cmd->pitch, imu_min, imu_max);
+  gimbal_ctrl_cmd->pitch = ClampFloat(gimbal_ctrl_cmd->pitch, PITCH_MIN_IMU_DEG, PITCH_MAX_IMU_DEG);
 }
 
 /**
@@ -460,6 +457,53 @@ static void EmergencyHandler() {
 
 #endif
 }
+//pitch 堵转保护: 目标角与 IMU 俯仰角之差过大并持续超时, 直接关云台.
+//触发后保持失能, 直到偏差回落到 PITCH_STALL_CLEAR_DEG 以内自动解除.
+static float pitch_stall_t0 = 0.0f;    // 超限起始时刻, 0 表示当前未超限
+static uint8_t pitch_stall_off = 0;    // 1 = 已保护停机
+static uint8_t pitch_stall_armed = 0;  // 1 = 已进入正常区, 允许判堵转
+
+static void PitchStallProtect(void) {
+  if (robot == NULL || robot->gimbal == NULL || robot->gimbal->gimbal_IMU_data == NULL) return;
+
+  /* 进入本分支说明是"上层"(拨杆打下/急停)要求关云台: 本次 RobotCMDTask 已重算
+   * 过 gimbal_mode, 保护自己置的 OFF 会在下一周期被上层覆盖, 因此这里清除锁存,
+   * 实现"拨杆打下再上即可复位". */
+  if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
+    pitch_stall_t0 = 0.0f;
+    pitch_stall_off = 0;
+    pitch_stall_armed = 0;
+    return;
+  }
+
+  const float err = fabsf(gimbal_ctrl_cmd->pitch - robot->gimbal->gimbal_IMU_data->Pitch);
+  if (err < PITCH_STALL_CLEAR_DEG) pitch_stall_armed = 1;  // 到过目标附近 -> 武装
+
+  if (pitch_stall_off) {
+    if (err < PITCH_STALL_CLEAR_DEG) {  // 回到目标附近 -> 解除保护
+      pitch_stall_off = 0;
+      pitch_stall_t0 = 0.0f;
+    } else {
+      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+    }
+    return;
+  }
+
+  if (!pitch_stall_armed) return;  // 上电回中/大目标追赶阶段, 先不判堵转
+
+  if (err > PITCH_STALL_ERR_DEG) {
+    if (pitch_stall_t0 == 0.0f) {
+      pitch_stall_t0 = time;
+    } else if (time - pitch_stall_t0 > PITCH_STALL_TIME_S) {
+      pitch_stall_off = 1;
+      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+      LOGERROR("[CMD] pitch stall protect, gimbal off");
+    }
+  } else {
+    pitch_stall_t0 = 0.0f;
+  }
+}
+
 /**
  * @brief 取一次导航速度指令并写入上行包
  * @note  NavigatorGetCmd 内部含 500ms 看门狗; 离线时显式下发零速, 避免底盘板
@@ -647,6 +691,7 @@ void RobotCMDTask() {
   // MouseKeySet();
   PitchAngleLimit();
   EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+  PitchStallProtect(); // pitch 目标/实际偏差过大时关云台, 必须放在最后
 }
 
 void RobotTask() {
