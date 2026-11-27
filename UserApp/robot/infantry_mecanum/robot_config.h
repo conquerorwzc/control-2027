@@ -131,7 +131,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                     {
                       .Kp = 4500.0f,
-                      .Ki = 500.0f,
+                      .Ki = 1000.0f,
                       .Kd = 0.0f,
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                       .IntegralLimit = 2000.0f,
@@ -153,9 +153,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                     {
-                      .Kp = 1.0f,
+                      .Kp = 1.2f,
                       .Ki = 0.0f,
-                      .Kd = 0.0f,
+                      .Kd = 0.02f,
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                       .IntegralLimit = 5.0f,
                       .MaxOut = 25.0f,
