@@ -70,9 +70,7 @@ static void HandleBlock(float now_ms)
         edge_r = motor->measure.total_angle;
 
         float span = fabsf(edge_r - edge_l);
-        if (CONVEYOR_STOP_TO_STOP_M > 0.0f &&
-            CONVEYOR_SAFE_MARGIN_M * 2.0f < CONVEYOR_STOP_TO_STOP_M &&
-            span > 1.0f)
+        if (span > 100.0f)
         {
             m_per_deg = CONVEYOR_STOP_TO_STOP_M / (edge_r - edge_l);
         }
@@ -132,8 +130,7 @@ void RobotInit(void)
 
 void RobotTask(void)
 {
-    const bool control_ready = motor->feed_cnt != 0 &&
-                               DaemonIsOnline(motor->daemon) &&
+    const bool control_ready = DaemonIsOnline(motor->daemon) &&
                                RemoteControlIsOnline();
     const int16_t stick = control_ready ? rc[TEMP].rc.rocker_l1 : 0;
 
