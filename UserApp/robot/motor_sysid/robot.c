@@ -99,9 +99,11 @@ static const struct { unsigned first, last; } kBatchPoseRange[] = {
     {0, 0}, {0, 1}, {2, 3}, {4, 6}
 };
 
+static const bool kRightRampMakeup = SYSID_BATCH_PART == 3 && SYSID_TEST_SIDES == (1u << CHASSIS_RIGHT);
+
 static void StartSplitBatch(void)
 {
-    robot.workpoint_id = kBatchPoseRange[SYSID_BATCH_PART].first;
+    robot.workpoint_id = kRightRampMakeup ? 2u : kBatchPoseRange[SYSID_BATCH_PART].first;
     cold_grid_pending = SYSID_REAL_HARDWARE;
     cold_grid_running = false;
 }
@@ -123,6 +125,8 @@ static bool IncludeBatchTest(unsigned index)
     if (!robot.workpoint_id)
         return !kSplitBatch || index != 0u; // The complete static grid is distributed across all three runs.
     const HipTest *test = &kHipTests[index];
+    if (kSplitBatch && kRightRampMakeup && robot.workpoint_id == 2u)
+        return test->trial == SYSID_HIP_RAMP && test->axis == SYSID_HIP_FRONT && test->direction < 0;
     if (kRepeatMissing1818 && robot.workpoint_id == 4u && test->trial == SYSID_HIP_STEP)
         return false;
     if (test->trial == SYSID_HIP_STATIC)
@@ -1090,7 +1094,10 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
                 robot.state = SYSID_STATE_FINISHED;
                 return;
             }
-            ++robot.workpoint_id;
+            if (kSplitBatch && kRightRampMakeup && robot.workpoint_id == 2u)
+                robot.workpoint_id = kBatchPoseRange[SYSID_BATCH_PART].first;
+            else
+                ++robot.workpoint_id;
             next = 0;
             while (next < count && !IncludeBatchTest(next))
                 ++next;

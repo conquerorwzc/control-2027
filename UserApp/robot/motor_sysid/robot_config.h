@@ -21,7 +21,7 @@
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
 #ifndef SYSID_BATCH_PART
-#define SYSID_BATCH_PART 1 // 1..3 selects a complete three-part campaign for either leg; 0 selects the continuous batch.
+#define SYSID_BATCH_PART 3 // 1..3 selects a complete three-part campaign for either leg; 0 selects the continuous batch.
 #endif
 #ifndef SYSID_LEFT_BASELINE_FIRST
 #define SYSID_LEFT_BASELINE_FIRST 1 // Start the left-leg batch with the grid recorded in 1739.csv.
