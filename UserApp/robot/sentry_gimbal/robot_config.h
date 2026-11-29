@@ -44,7 +44,7 @@
         },                                                           \
         .motor_type = M2006,                                         \
         .can_init_config = {                                        \
-            .can_handle = &hcan2,                                    \
+            .can_handle = &hcan1,                                    \
             .tx_id = (id),                                          \
         },                                                           \
     }
@@ -115,7 +115,7 @@ static Shoot_Init_Config_s shoot_init_config = {
         },
         .motor_type = J4310,
         .can_init_config = {
-            .can_handle = &hcan1,
+            .can_handle = &hcan2,
             .tx_id = 0x01,
             .rx_id = 0x00,
         },
@@ -149,7 +149,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0x02,
                     .rx_id = 0x12,
                 },
@@ -184,7 +184,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0x01,
                     .rx_id = 0x02,
                 },
@@ -218,7 +218,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
@@ -254,7 +254,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0X0D,
                     .rx_id = 0X0C
                 },
