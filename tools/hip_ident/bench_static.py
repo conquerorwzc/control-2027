@@ -35,7 +35,7 @@ def main():
     p.add_argument("--installed", type=Path)
     p.add_argument("--installed-model", type=Path)
     p.add_argument("--match-rad", type=float, default=0.01)
-    p.add_argument("--match-temp-c", type=float, default=3.0)
+    p.add_argument("--match-temp-c", type=float, help="optional maximum per-axis temperature difference (°C)")
     args = p.parse_args()
     if bool(args.installed) != bool(args.installed_model):
         p.error("provide both installed inputs")
@@ -79,11 +79,15 @@ def main():
                 for idx, k in enumerate(installed)
                 if idx not in matched
                 and k["approach"] == h["approach"]
-                and np.max(np.abs(values(k, "temp_c") - values(h, "temp_c"))) <= args.match_temp_c
+                and (args.match_temp_c is None or
+                     np.max(np.abs(values(k, "temp_c") - values(h, "temp_c"))) <= args.match_temp_c)
             ]
             if pairs:
                 dist, idx, k = min(pairs, key=lambda x: x[:2])
                 if dist <= args.match_rad:
+                    for axis in ("front", "rear"):
+                        row[axis + "_installed_temp_c"] = k[axis + "_temp_c"]
+                        row[axis + "_temp_delta_c"] = k[axis + "_temp_c"] - h[axis + "_temp_c"]
                     g2, d, tan = gravity(loaded, joints, (values(k, "q_rad") - zero) * sign)
                     slide = loaded.joint(side + "_spring_barrel_joint")
                     jac = tan[slide.dofadr[0]]
