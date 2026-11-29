@@ -50,7 +50,7 @@
     }
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
-#define FRICTION_SPEED_MID_APS 55000.0f         //55000
+#define FRICTION_SPEED_MID_APS 5000.0f         //55000
 #define FRICTION_SPEED_UP_APS 15000.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz，无需增加遥控档位。
@@ -74,7 +74,7 @@ static Shoot_Init_Config_s shoot_init_config = {
     .friction_burst_current_ff = 1100.0f,  // 连发；先沿用原值，实机分别调参。
     .loader_step_angle = 30.0f * DEGREE_2_RAD,
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.7135977f,
+    .loader_contact_angle = 7.78f,
     .loader_burst_pid = {
         .Kp = 0.16f,
         .Ki = 0.3f,
@@ -167,12 +167,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 20.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 60.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .Kd = 0.0f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
                             .MaxOut = 8.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
-                            //todo：lsy要求速度还要再快一点，思考一下怎么调参，因为两个角度直接切换目标突变太大导致会有一个尖峰，建议对速度规划/加一个斜坡去优化
                             .IntegralLimit = 0.5f,  // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
                         },
@@ -185,9 +184,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
-                    .tx_id = 0x07,
-                    .rx_id = 0x06,
+                    .can_handle = &hcan2,
+                    .tx_id = 0x01,
+                    .rx_id = 0x02,
                 },
             .controller_param_init_config =
                 {
@@ -287,10 +286,10 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.05f},
     .gravity_config =
         {
-            .big_pitch_scale_nm = 1.35f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
-            .small_pitch_scale_nm = 0.15f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
-            .big_pitch_zero_rad = -0.077f,     // rad，两轴连线水平时的大轴反馈角
-            .small_pitch_zero_rad = 0.87f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
+            .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
+            .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
+            .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角
+            .small_pitch_zero_rad = 0.03f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
             .big_pitch_direction = 1.0f,   // 无量纲，正向直连为 1，反向直连为 -1
             .small_pitch_direction = -1.0f,  // 无量纲，正向直连为 1，反向直连为 -1
         },

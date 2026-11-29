@@ -121,7 +121,7 @@ static uint8_t LoaderJam(float speed, uint32_t now)
         // 慢速单发按目标平均速度缩小低速阈值，避免将正常缓慢推进判成卡弹。
         float low_speed = single ? fminf(1.0f, 0.2f * speed) : 1.0f;
         // 必须同时满足：正在推进、实际速度低、反馈正向力矩足够大；任一中断则重新计时。
-        if (!active || fabsf(motor->measure.velocity) >= low_speed || motor->measure.torque < 1.5f)
+        if (!active || fabsf(motor->measure.velocity) >= low_speed || motor->measure.torque < 1.5f)//TODO：重新标定力矩
         {
             loader_state = LOADER_NORMAL;
             return 0;

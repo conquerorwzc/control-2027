@@ -9,23 +9,6 @@
 #define UP_ANGLE (0.00f)
 #define DOWN_ANGLE (0.60f)
 
-// 各轴编码器 total_angle 的直接限位，单位 rad。
-// 标定：云台 POWER_OFF（电机零力矩）后手动拨到两个机械极限，
-//       读取对应电机 measure.total_angle 填入；按数值排序（MIN < MAX），
-//       并各留 3~5°（约 0.05~0.09 rad）机械余量。
-#define SMALL_YAW_MIN_RAD          (-1.2f)  // TODO: 填实测编码器值
-#define SMALL_YAW_MAX_RAD          ( 0.0f)  // TODO: 填实测编码器值
-#define SMALL_YAW_FAULT_MARGIN_RAD ( 0.10f) // 约 5.7°，超软限位多少判定硬故障
-
-#define SMALL_PITCH_MIN_RAD          (-PI)  // TODO: 填实测编码器值
-#define SMALL_PITCH_MAX_RAD          ( PI)  // TODO: 填实测编码器值
-#define SMALL_PITCH_FAULT_MARGIN_RAD ( 0.10f)
-
-// UP_ANGLE/DOWN_ANGLE 必须落在 [BIG_PITCH_MIN_RAD, BIG_PITCH_MAX_RAD] 内。
-#define BIG_PITCH_MIN_RAD          (-0.10f) // TODO: 填实测编码器值
-#define BIG_PITCH_MAX_RAD          ( 0.70f) // TODO: 填实测编码器值
-#define BIG_PITCH_FAULT_MARGIN_RAD ( 0.10f)
-
 
 // 硬限位状态。锁存标志只使用 AXIS_LIMIT_OK / AXIS_LIMIT_FAULT 两态；
 // AXIS_LIMIT_RECOVERED 仅作为 ApplyAxisLimit() 的当周期返回值。

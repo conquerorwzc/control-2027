@@ -341,7 +341,7 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     AxisLimit_Config_s *big_pitch_limit_config = &gimbal->big_pitch_limit;
     big_pitch_limit_config->direction = 1.0f;
-    big_pitch_limit_config->min_rad = UP_ANGLE;    // 标定的上位置，编码器值较小
+    big_pitch_limit_config->min_rad = UP_ANGLE-(0.70f);    // 标定的上位置，编码器值较小
     big_pitch_limit_config->max_rad = DOWN_ANGLE+0.2f;  // 标定的下位置，编码器值较大
     big_pitch_limit_config->margin_rad = (0.20f);
     gimbal->small_yaw_hard_fault = AXIS_LIMIT_OK;
