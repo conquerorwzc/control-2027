@@ -39,8 +39,8 @@ if (NOT EXISTS "${ROBOT_CMAKE}")
 endif ()
 
 # 除明确在 robot.cmake 中覆盖的多板型机器人外，现有机器人均使用 STM32F4。
-set(MCU_TYPE "stm32-f4")
-# set(MCU_TYPE "stm32-h7")  # H7 主控预留；轮腿项目通常由 robot.cmake 根据 BOARD_TYPE 自动选择
+set(MCU_TYPE "stm32-h7")
+# set(MCU_TYPE "stm32-f4")
 
 # 递归包含头文件的函数
 function(include_sub_directories_recursively root_dir)

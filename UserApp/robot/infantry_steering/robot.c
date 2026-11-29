@@ -7,20 +7,16 @@
 #include "referee.h"
 #include "robot_config.h"
 #include "user_lib.h"
-#define USECANREMOTE 1  // 是否使用云台板的遥控数据
+#define USECANREMOTE 0  // 是否使用云台板的遥控数据
 
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
-static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
-static Shoot_Ctrl_Cmd_s *shoot_ctrl_cmd;
 
 static RC_ctrl_t *rc_data;
-static RC_ctrl_t *rc_data_last;  // 遥控器数据,初始化时返回
 
 /* Intermediate variables calculated by private functions */
-static float trigger_time = 0;  // 触发时间
 static float angle = 0;
 CANCommInstance *can_comm_instance = NULL;
 static const GimbalToChassis_s *rx = NULL;
@@ -34,6 +30,11 @@ static float last_send = 0.0f;
  *
  */
 static void CalcOffsetAngle() {
+    //没有双板就不设置
+  if (!CANCommIsOnline(can_comm_instance)) {
+    chassis_ctrl_cmd->offset_angle = 0.0f;
+    return;
+  }
   angle = (float)rx->gimbal_yaw_angle;
   float delta = angle - YAW_ALIGN_ANGLE;
   if (delta > 180.0f) {
@@ -49,76 +50,17 @@ static void CalcOffsetAngle() {
  *
  */
 static void RemoteControlSet() {
-  // 右[中]，云台
-  if (switch_is_mid(rc_data[TEMP].rc.switch_right)) {
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    if (abs(rc_data[TEMP].rc.dial) > 20) {
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-    } else
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
+  // 台架阶段无云台:右拨杆中/上 -> FREE(直通底盘系), 下 -> 失能
+  // 不用 ROTATE:其 offset_angle 补偿依赖云台数据,无云台时会让平移方向歪
+  if (switch_is_mid(rc_data[TEMP].rc.switch_right) ||
+      switch_is_up(rc_data[TEMP].rc.switch_right)) {
+    chassis_ctrl_cmd->chassis_mode = CHASSIS_FREE;
+  } else {
+    chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
   }
-  // 右[上]，超电，保持底盘跟随云台
-  else if (switch_is_up(rc_data[TEMP].rc.switch_right)) {
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    if (abs(rc_data[TEMP].rc.dial) > 20) {
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-    } else
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
-  }
-  // 左[中],云台启动，摩擦轮启动，拨弹盘启动，准备射击
-  if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    // 待添加,视觉会发来和目标的误差,同样将其转化为total angle的增量进行控制
-    // ...
-  } else if (switch_is_up(rc_data[TEMP].rc.switch_left))  // 开火，发射，根据时间判断单发或者连发
-  {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    if (switch_is_mid(rc_data_last[TEMP].rc.switch_left)) {
-      trigger_time = DWT_GetTimeline_s();
-    }
-    if (DWT_GetTimeline_s() - trigger_time > 1.0f) {
-      shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-    } else {
-      shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
-    }
-  }
-  // 云台使能,或视觉未识别到目标,纯遥控器拨杆控制
-  if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_ON) {  // 按照摇杆的输出大小进行角度增量,增益系数需调整
-    gimbal_ctrl_cmd->yaw -= -0.003f * (float)rc_data[TEMP].rc.rocker_r_;
-    gimbal_ctrl_cmd->pitch += 0.0006f * (float)rc_data[TEMP].rc.rocker_r1;
-  }
-
-  // 云台PITCH轴软件限位 todo:没在云台有点不好
-  if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
-  } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
-  }
-
-  // 底盘参数,系数需要调整
-  chassis_ctrl_cmd->vx = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;  // _水平方向
-  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;  // 1数值方向
-  // if (chassis_ctrl_cmd->vx<50) chassis_ctrl_cmd->vx = 0;//加个死区防止舵轮乱抖
-  // if (chassis_ctrl_cmd->vy<50) chassis_ctrl_cmd->vy = 0;
-  // if (chassis_ctrl_cmd->wz<50) chassis_ctrl_cmd->wz = 0;
-  if (chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE) {
-    chassis_ctrl_cmd->wz =
-        60.0f * (float)rc_data[TEMP].rc.dial;  // 小陀螺模式下的旋转分量，如果是跟随，则在底盘任务中计算旋转分量
-  }
-  if (chassis_ctrl_cmd->chassis_mode == CHASSIS_FOLLOW) {
-    chassis_ctrl_cmd->wz =
-        (60.0f) *
-        (float)rc_data[TEMP]
-            .rc.rocker_r_;  // 主动跟随量，todo：但是感觉一个变量拆成两段写好像有点抽象，这里有一段，chassis还有另一段
-  }
-
-  *rc_data_last = *rc_data;
+  chassis_ctrl_cmd->vx = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;   // _水平方向
+  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;   // 1数值方向
+  chassis_ctrl_cmd->wz = 42.0f * (float)rc_data[TEMP].rc.rocker_r_;
 }
 // 解析底盘板收到的遥控数据
 static void DualBoardCtrlSet() {
@@ -223,49 +165,26 @@ static void MouseKeySet() {
  *
  */
 static void EmergencyHandler() {
-  // 底盘侧双板通信离线,好痛
+#if USECANREMOTE
+  // 依赖云台板数据:双板通信离线则底盘失能
   if (!CANCommIsOnline(can_comm_instance)) {
     chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
     LOGERROR("[CMD] Emergency Stop! DualBoardComm Lost");
-  } else
-    LOGINFO("[CMD]DualBoardComm is Online");
-  // 两switch都在下断电
-  switch (USECANREMOTE)  // 急停信号源
-  {
-    case 0:
-      if ((switch_is_down(rc_data[TEMP].rc.switch_right) && switch_is_down(rc_data[TEMP].rc.switch_left)))  // 全部失能
-      {
-        robot->robot_mode = ROBOT_POWER_ON;
-        gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-        shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
-        shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-        shoot_ctrl_cmd->load_mode = LOAD_STOP;
-        LOGERROR("[CMD] emergency stop!");
-      } else {
-        LOGINFO("[CMD] reinstate, robot ready");
-      }
-      if (switch_is_down(rc_data[TEMP].rc.switch_right))  // 底盘失能
-      {
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-      }
-      if (switch_is_down(rc_data[TEMP].rc.switch_left))  // 发射失能
-      {
-        shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
-        shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-        shoot_ctrl_cmd->load_mode = LOAD_STOP;
-      }
-      // 遥控器右侧开关为[上],恢复正常运行
-      break;
-    case 1:
-
-      if (switch_is_down(rx->switch_right))  // 底盘失能
-      {
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-      }
-      // 遥控器右侧开关为[上],恢复正常运行
-      break;
   }
+  // 云台板右拨杆向下 -> 底盘失能
+  if (switch_is_down(rx->switch_right)) {
+    chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
+  }
+#else
+  // 台架阶段:本地遥控器右拨杆向下 -> 底盘失能
+  static uint8_t last_down = 0;
+  uint8_t down = switch_is_down(rc_data[TEMP].rc.switch_right);
+  if (down) {
+    chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
+    if (!last_down) LOGERROR("[CMD] emergency stop!");
+  }
+  last_down = down;
+#endif
 }
 
 void RobotInit() {
@@ -278,12 +197,9 @@ void RobotInit() {
 
 #ifdef STM32F407xx
   robot->rc_data = RemoteControlInit(&huart3);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
-#elifdef STM32H723XX
+#elifdef STM32H7
   robot->rc_data = RemoteControlInit(&huart5);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
 #endif
-
-  rc_data_last = (RC_ctrl_t *)zmalloc(sizeof(RC_ctrl_t));
-  *rc_data_last = *robot->rc_data;  // 记录上一次遥控器的状态
 
   // robot->referee_data = RefereeInit(&huart6);  // 裁判系统初始化
 
@@ -298,8 +214,6 @@ void RobotInit() {
 
   // 初始化控制命令指针
   chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
-  gimbal_ctrl_cmd = &robot->gimbal->gimbal_ctrl_cmd;
-  shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;
   rc_data = robot->rc_data;
 }
 
@@ -307,7 +221,7 @@ void RobotInit() {
 void RobotCMDTask() {
   // 根据gimbal的反馈值计算云台和底盘正方向的夹角             ,不需要传参,通过static私有变量完成
   CalcOffsetAngle();
-  // RemoteControlSet();
+  RemoteControlSet();
   DualBoardCtrlSet();
   // MouseKeySet();
   EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
@@ -326,35 +240,11 @@ static void Chassis_CANCommSend() {
 }
 
 void RobotTask() {
-  if (DEVICE_ROLE_TX) {
-    // 云台发送板控制任务
-    // 测试数据,实际应用中这些数据应该来自其他模块
-    board_can_comm_data.tx_buff[0] = 1;                   // ui_flag
-    board_can_comm_data.tx_buff[1] = 0;                   // fric_flag
-    board_can_comm_data.tx_buff[2] = 100;                 // chassis_vx
-    board_can_comm_data.tx_buff[3] = 50;                  // chassis_vy
-    board_can_comm_data.tx_buff[4] = (3000 >> 8) & 0xFF;  // pitch_abs 高字节
-    board_can_comm_data.tx_buff[5] = 3000 & 0xFF;         // pitch_abs 低字节
-    board_can_comm_data.tx_buff[6] = 1;                   // chassis_behaviour
-    board_can_comm_data.tx_buff[7] = 0;                   // cap_flag
-
-    CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
-    // can数据数据发送
-    vTaskDelay(CAN_COMM_TASK_TIME);
-  } else {
-    // 底盘接收板控制任务
-    RobotCMDTask();
-    // GimbalTask();
-    // ShootTask();
-    ChassisTask();
-    if (DWT_GetTimeline_s() - last_send >= 0.01f) {
-      last_send = DWT_GetTimeline_s();
-      Chassis_CANCommSend();
-    }
-    // 将原本motortask的can发送改到这里，和pid计算同频，减少无用发送
-    // DJIMotorCANTransmit();
+  RobotCMDTask();
+  ChassisTask();
+    //进行了降频
+  if (DWT_GetTimeline_s() - last_send >= 0.01f) {
+    last_send = DWT_GetTimeline_s();
+    Chassis_CANCommSend();
   }
-
-  // 正确的赋值方式 - 直接赋值指针值
-  // robot->shoot->friction_motor[1];
 }

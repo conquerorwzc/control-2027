@@ -150,16 +150,16 @@ static Chassis_Init_Config_s chassis_init_config = {
             .power_param.k5 = 2.896721772539512e-05f,
 
             // 6020舵机电机零位偏移值，用于校准安装后的零偏
-            .rudder_motor_offset = {6844, 3443,13, 3388}  // 根据实际安装情况设置每个舵机的零偏值LFLBRBRF
+            .rudder_motor_offset = {5880, 5109, 3064, 3637}  // 根据实际安装情况设置每个舵机的零偏值LFLBRBRF
         },
-     .wheel_motor_config[0] = WHEEL_MOTOR_CONFIG(&hcan1, 1,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan1, 4,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan1, 2,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[1] = WHEEL_MOTOR_CONFIG(&hcan1, 3,MOTOR_DIRECTION_REVERSE),
+     .wheel_motor_config[0] = WHEEL_MOTOR_CONFIG(&hcan1, 1,MOTOR_DIRECTION_REVERSE),   // LF
+     .wheel_motor_config[1] = WHEEL_MOTOR_CONFIG(&hcan1, 4,MOTOR_DIRECTION_REVERSE),   // LB
+     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan1, 2,MOTOR_DIRECTION_NORMAL),   // RB
+     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan1, 3,MOTOR_DIRECTION_NORMAL),   // RF
     .rudder_motor_config[0] = RUDDER_MOTOR_CONFIG(&hcan2, 1),
-    .rudder_motor_config[1] = RUDDER_MOTOR_CONFIG(&hcan2, 3),
-    .rudder_motor_config[2] = RUDDER_MOTOR_CONFIG(&hcan2, 4),
-    .rudder_motor_config[3] = RUDDER_MOTOR_CONFIG(&hcan2, 2),
+    .rudder_motor_config[1] = RUDDER_MOTOR_CONFIG(&hcan2, 2),
+    .rudder_motor_config[2] = RUDDER_MOTOR_CONFIG(&hcan2, 3),
+    .rudder_motor_config[3] = RUDDER_MOTOR_CONFIG(&hcan2, 4),
   .yaw_motor_config=RUDDER_MOTOR_CONFIG(&hcan1, 1),
     //跟随PID
     .follow_pid={
@@ -355,16 +355,4 @@ static CANComm_Init_Config_s comm_config = {
   }
 };
 
-// CAN实例配置（用于数据存储）
-static CANInstance board_can_comm_data = {
-  .can_handle = &BOARD_CAN,
-  .tx_id = BOARD_TX_ID,          // 与comm_config中的ID保持一致
-  .rx_id = BOARD_RX_ID,
-  .txconf = {
-    .StdId = BOARD_TX_ID,      // 发送ID
-    .IDE = CAN_ID_STD,   // 标准帧
-    .RTR = CAN_RTR_DATA, // 数据帧
-    .DLC = 0x08,         // 数据长度8字节
-  }
-};
 #endif  // CONTROL_2026_ROBOT_CONFIG_H

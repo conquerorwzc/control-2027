@@ -214,12 +214,22 @@ static void EnableChassisMotors(uint8_t enable)
 /**
  * @brief 将轮电机强制配置为速度环，同时保留 PID/CAN 配置。
  */
-static void ConfigureWheelMotor(Motor_Init_Config_s *config)
+static void ConfigureWheelMotor(Motor_Init_Config_s *config, uint8_t idx)
 {
     config->controller_setting_init_config.angle_feedback_source = MOTOR_FEED;
     config->controller_setting_init_config.speed_feedback_source = MOTOR_FEED;
     config->controller_setting_init_config.outer_loop_type = SPEED_LOOP;
     config->controller_setting_init_config.close_loop_type = SPEED_LOOP;
+
+    //轮电机物理方向单独标定
+    static const Motor_Reverse_Flag_e k_wheel_dir[WHEEL_COUNT] = {
+        [LF] = MOTOR_DIRECTION_REVERSE,
+        [LB] = MOTOR_DIRECTION_REVERSE,
+        [RB] = MOTOR_DIRECTION_NORMAL,
+        [RF] = MOTOR_DIRECTION_NORMAL,
+    };
+    config->controller_setting_init_config.motor_reverse_flag = k_wheel_dir[idx];
+    config->controller_setting_init_config.feedback_reverse_flag = (Feedback_Reverse_Flag_e)k_wheel_dir[idx];
 }
 
 /**
@@ -609,6 +619,18 @@ static void SteeringCalculate(void)
                 AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
         }
     }
+    else
+    {
+       //修了bug，不加这段上电之后会向编码器极限位跑
+        for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
+        {
+            rudder_angle_ref[i] = -(float)chassis->rudder_offset[i] * ECD_ANGLE_COEF_DJI;
+
+            float current_angle = chassis->rudder_motor[i]->measure.total_angle;
+            rudder_angle_ref[i] =
+                AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
+        }
+    }
 
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
     {
@@ -797,7 +819,7 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *chassis_init_config)
 
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
     {
-        ConfigureWheelMotor(&chassis_init_config->wheel_motor_config[i]);
+        ConfigureWheelMotor(&chassis_init_config->wheel_motor_config[i], i);
         chassis_instance->wheel_motor[i] = DJIMotorInit(&chassis_init_config->wheel_motor_config[i]);
     }
 
