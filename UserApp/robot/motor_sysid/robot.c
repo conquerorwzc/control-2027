@@ -90,24 +90,15 @@ static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIP
 static const bool kBaselineFirst = SYSID_MULTIPOSE && SYSID_EXPERIMENT == SYSID_HIP_BATCH &&
                                    ((SYSID_TEST_SIDES == 1u && SYSID_LEFT_BASELINE_FIRST && !SYSID_REPEAT_MISSING_1818) ||
                                     (SYSID_TEST_SIDES == 2u && SYSID_RIGHT_BASELINE_FIRST));
-static const bool kSplitLeft = SYSID_RESUME_LEFT_11291543 && SYSID_MULTIPOSE && SYSID_LEFT_BASELINE_FIRST &&
-                               !SYSID_REPEAT_MISSING_1818 && SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 1u;
-_Static_assert(SYSID_RESUME_LEFT_11291543 >= 0 && SYSID_RESUME_LEFT_11291543 <= 3, "Select batch 0..3");
-static const struct { unsigned first, last; } kLeftPoseRange[] = {
+static const bool kSplitBatch = SYSID_BATCH_PART && kBaselineFirst && !kRepeatMissing1818;
+_Static_assert(SYSID_BATCH_PART >= 0 && SYSID_BATCH_PART <= 3, "Select batch 0..3");
+static const struct { unsigned first, last; } kBatchPoseRange[] = {
     {0, 0}, {0, 1}, {2, 3}, {4, 6}
 };
 
-static void StartLeftContinuation(void)
+static void StartSplitBatch(void)
 {
-    // Actual relative angles and differential CAN holding torques from the loaded left leg, 11291543.csv.
-    static const float delta[] = {-2.677443f,-2.550052f,-2.438968f,-2.330925f,-2.222657f,
-                                  -2.110764f,-2.006143f,-1.893411f,-1.781837f,-1.659765f};
-    static const float torque[] = {-15.057326f,-15.711514f,-16.807072f,-17.591959f,-17.708379f,
-                                   -18.207420f,-18.047989f,-18.151095f,-17.538262f,-17.513248f};
-    memcpy(load_delta, delta, sizeof(delta));
-    memcpy(load_torque, torque, sizeof(torque));
-    load_points = sizeof(delta) / sizeof(delta[0]);
-    robot.workpoint_id = kLeftPoseRange[SYSID_RESUME_LEFT_11291543].first;
+    robot.workpoint_id = kBatchPoseRange[SYSID_BATCH_PART].first;
     cold_grid_pending = SYSID_REAL_HARDWARE;
     cold_grid_running = false;
 }
@@ -127,7 +118,7 @@ static float WorkpointSwingRad(void)
 static bool IncludeBatchTest(unsigned index)
 {
     if (!robot.workpoint_id)
-        return !kSplitLeft || index >= 14u; // Repeat anti-phase triangles, sweeps and steps at baseline.
+        return !kSplitBatch || index != 0u; // The complete static grid is distributed across all three runs.
     const HipTest *test = &kHipTests[index];
     if (kRepeatMissing1818 && robot.workpoint_id == 4u && test->trial == SYSID_HIP_STEP)
         return false;
@@ -222,7 +213,7 @@ static float TrialParameter(SysIdMode mode)
         return 1.0f;
     case SYSID_MODE_HIP_IN_PHASE:
     case SYSID_MODE_HIP_ANTI_PHASE:
-        if (kSplitLeft)
+        if (kSplitBatch)
             return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.09f : 0.08f;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
             return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.04f : 0.05f;
@@ -265,7 +256,8 @@ static float DeltaAtLength(float length)
 
 static float SplitExcursion(float position, float center_delta)
 {
-    const int differential = JointPhase(CHASSIS_LEFT_FRONT) - JointPhase(CHASSIS_LEFT_REAR);
+    const unsigned first = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT_FRONT : CHASSIS_RIGHT_FRONT;
+    const int differential = JointPhase(first) - JointPhase(first + 1u);
     if (!differential)
         return position;
     // Leave 9.8 mm at the long stop and 10 mm at the short stop for tracking overshoot.
@@ -284,16 +276,18 @@ static void BuildSplitExcitation(ChassisRequest *request, float position, float 
     BuildHipRequest(request, position);
     if (robot.workpoint_id || !SYSID_REAL_HARDWARE)
         return;
-    // Measured baseline breakaway increments: front +1.17/-4.05 Nm, rear +1.78/-2.02 Nm.
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const unsigned first = 2u * side;
+    // Same test settings on both legs; assistance magnitude is based on left-leg startup data.
     // Assist toward the reference, tapering to zero as the measured position reaches it.
     for (unsigned j = 0; j < 2u; ++j)
     {
-        const float offset = JointPhase(j) * position;
-        const ChassisJointFeedback *fb = &robot.chassis->legs[CHASSIS_LEFT].joint[j];
-        const float error = remainderf(request->hip_position_rad[j] - fb->q_rad, 2.0f * PI);
+        const float offset = JointPhase(first + j) * position;
+        const ChassisJointFeedback *fb = &robot.chassis->legs[side].joint[j];
+        const float error = remainderf(request->hip_position_rad[first + j] - fb->q_rad, 2.0f * PI);
         const float limit = j == CHASSIS_FRONT && offset < 0.0f ? 1.2f : 0.8f;
         if (offset * error > 0.0f)
-            request->hip_torque_nm[j] += copysignf(limit * fminf(fabsf(error) / 0.05f, 1.0f), offset);
+            request->hip_torque_nm[first + j] += copysignf(limit * fminf(fabsf(error) / 0.05f, 1.0f), offset);
     }
 }
 
@@ -310,8 +304,8 @@ static bool SweepFitsTravel(unsigned side, float amplitude)
         return false;
     for (int sign = -1; sign <= 1; sign += 2)
     {
-        const float delta = kSplitLeft ? DeltaAtLength(PositionLength()) : leg->hip_delta_rad;
-        const float offset = kSplitLeft
+        const float delta = kSplitBatch ? DeltaAtLength(PositionLength()) : leg->hip_delta_rad;
+        const float offset = kSplitBatch
                                  ? SplitExcursion(sign * amplitude, delta) * (JointPhase(front) - JointPhase(front + 1u))
                                  : sign * excursion;
         const float q[2] = {delta + offset, 0.0f};
@@ -667,8 +661,9 @@ static void FinishLoadMap(void)
     for (unsigned row = 0; row < 10u; ++row)
     {
         const GridLoadSamples *a = &grid_load[row][0], *b = &grid_load[row][1];
-        // Each direction has ten 0.5 s tails per row. Require at least one tail's worth per direction.
-        if (a->count < SYSID_CONTROL_HZ / 2u || b->count < SYSID_CONTROL_HZ / 2u)
+        // The split protocol counts complete holds; the continuous protocol counts fresh frames.
+        const unsigned minimum = kSplitBatch ? 1u : SYSID_CONTROL_HZ / 2u;
+        if (a->count < minimum || b->count < minimum)
             continue;
         const float delta = 0.5f * (a->delta_sum / a->count + b->delta_sum / b->count);
         if (load_points && delta <= load_delta[load_points - 1u])
@@ -849,14 +844,14 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
             const float hz = SWEEP_START_HZ + f_rate_hz_s * sweep_s;
             const float u = float_constrain((hz - HIP_SWEEP_BOOST_START_HZ) /
                                             (SWEEP_END_HZ - HIP_SWEEP_BOOST_START_HZ), 0.0f, 1.0f);
-            const float gain = kSplitLeft ? 1.5f :
+            const float gain = kSplitBatch ? 1.5f :
                                SYSID_EXPERIMENT == SYSID_HIP_BATCH && robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE
                                    ? 1.25f : HIP_SWEEP_HIGH_GAIN;
             amplitude *= 1.0f + (gain - 1.0f) * u * u * (3.0f - 2.0f * u);
         }
         const float reference =
             direction * amplitude * float_constrain(edge_s / SWEEP_EDGE_S, 0.0f, 1.0f) * sinf(phase_rad);
-        if (trial == SYSID_HIP && kSplitLeft)
+        if (trial == SYSID_HIP && kSplitBatch)
             BuildSplitExcitation(request, reference, amplitude);
         else if (trial == SYSID_HIP)
             BuildHipRequest(request, reference);
@@ -865,7 +860,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         return;
     }
     case SYSID_HIP_TRIANGLE: {
-        const float peak = kSplitLeft ? (robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.11f : 0.12f) :
+        const float peak = kSplitBatch ? (robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.11f : 0.12f) :
                            robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE && SYSID_EXPERIMENT == SYSID_HIP_BATCH
                                ? HIP_TRIANGLE_RAD * 0.5f : HIP_TRIANGLE_RAD;
         const float cycle_rad = 4.0f * peak;
@@ -875,7 +870,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         robot.phase = distance_rad < 0.0f ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
         const float within_cycle = fmodf(fmaxf(0.0f, distance_rad) + peak, cycle_rad);
         const float offset = within_cycle <= 2.0f * peak ? within_cycle - peak : 3.0f * peak - within_cycle;
-        if (kSplitLeft && robot.phase == SYSID_PHASE_EXCITE)
+        if (kSplitBatch && robot.phase == SYSID_PHASE_EXCITE)
             BuildSplitExcitation(request, direction * offset, peak);
         else
             BuildHipRequest(request, direction * offset);
@@ -896,7 +891,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
                       : elapsed_s < STEP_BASELINE_S ? SYSID_PHASE_BASELINE
                                                     : SYSID_PHASE_RECOVERY;
         const float reference = moving ? direction * parameter : 0.0f;
-        if (trial == SYSID_HIP_STEP && kSplitLeft && moving)
+        if (trial == SYSID_HIP_STEP && kSplitBatch && moving)
             BuildSplitExcitation(request, reference, parameter);
         else if (trial == SYSID_HIP_STEP)
             BuildHipRequest(request, reference);
@@ -921,8 +916,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
     const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
     const unsigned first = 2u * side;
     const float span = fmaxf(HIP_TRIANGLE_RAD, HIP_STEP_RAD);
-    // The continuation starts with an anti-phase triangle: both axes move by half the differential span.
-    const float positioning_span = kSplitLeft ? 0.135f :
+    const float positioning_span = kSplitBatch ? 0.135f :
                                    robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
     if (robot.phase == SYSID_PHASE_POSITIONING)
     {
@@ -930,7 +924,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         if (cold_grid_pending && robot.phase == SYSID_PHASE_BASELINE)
         {
             PairedGridReset(&cold_grid, now_us, &robot.chassis->legs[side]);
-            robot.static_visit_id = 7u + (SYSID_RESUME_LEFT_11291543 - 1u) * PAIRED_GRID_VISITS;
+            robot.static_visit_id = PairedGridVisitId(SYSID_BATCH_PART - 1u, 0u);
             robot.phase = SYSID_PHASE_EXCITE;
             cold_grid_pending = false;
             cold_grid_running = true;
@@ -950,16 +944,40 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
     if (cold_grid_running)
     {
         const ChassisLeg *leg = &robot.chassis->legs[side];
+        static GridLoadSamples visit_load;
+        const unsigned visit = cold_grid.visit;
         request->enabled = true;
-        if (!PairedGridRun(&cold_grid, SYSID_RESUME_LEFT_11291543 - 1u, now_us, leg, robot.chassis->clipped,
-                           &request->hip_position_rad[first], &request->hip_torque_nm[first]))
+        const bool done = PairedGridRun(&cold_grid, SYSID_BATCH_PART - 1u, now_us, leg, robot.chassis->clipped,
+                                        &request->hip_position_rad[first], &request->hip_torque_nm[first]);
+        if (cold_grid.visit != visit)
         {
-            robot.static_visit_id = 7u + (SYSID_RESUME_LEFT_11291543 - 1u) * PAIRED_GRID_VISITS + cold_grid.visit;
+            // Commit one equally weighted mean per completed, accepted hold. Discard partial retries.
+            if (visit_load.count && robot.phase == SYSID_PHASE_BASELINE)
+            {
+                GridLoadSamples *bin = &grid_load[PairedGridRow(SYSID_BATCH_PART - 1u, visit)][visit % 2u];
+                bin->delta_sum += visit_load.delta_sum / visit_load.count;
+                bin->torque_sum += visit_load.torque_sum / visit_load.count;
+                ++bin->count;
+            }
+            visit_load = (GridLoadSamples){0};
+        }
+        else if (cold_grid.phase == PAIRED_GRID_ACCEPTED && isfinite(leg->joint[0].tau_nm) && isfinite(leg->joint[1].tau_nm))
+        {
+            visit_load.delta_sum += leg->hip_delta_rad;
+            visit_load.torque_sum += 0.5f * (leg->joint[0].tau_nm - leg->joint[1].tau_nm);
+            ++visit_load.count;
+        }
+        else
+            visit_load = (GridLoadSamples){0};
+        if (!done)
+        {
+            robot.static_visit_id = PairedGridVisitId(SYSID_BATCH_PART - 1u, cold_grid.visit);
             robot.phase = cold_grid.phase == PAIRED_GRID_ACCEPTED ? SYSID_PHASE_BASELINE :
                           cold_grid.phase == PAIRED_GRID_REJECTED ? SYSID_PHASE_UNSETTLED : SYSID_PHASE_EXCITE;
             return;
         }
         cold_grid_running = false;
+        FinishLoadMap();
         for (unsigned j = 0; j < 2u; ++j)
             sweep_hold_bias_nm[j] = leg->joint[j].command_torque_nm;
         if (!TrialCanStart(span))
@@ -987,7 +1005,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         {
             const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
             if ((!robot.workpoint_id && !kBaselineFirst) ||
-                robot.workpoint_id == (kSplitLeft ? kLeftPoseRange[SYSID_RESUME_LEFT_11291543].last : last_pose))
+                robot.workpoint_id == (kSplitBatch ? kBatchPoseRange[SYSID_BATCH_PART].last : last_pose))
             {
                 robot.state = SYSID_STATE_FINISHED;
                 return;
@@ -1022,7 +1040,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
                 return;
             }
         }
-        const float stage_span = kSplitLeft ? 0.135f :
+        const float stage_span = kSplitBatch ? 0.135f :
                                  robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
         if (SYSID_REAL_HARDWARE && !SweepFitsTravel(side, stage_span))
         {
@@ -1119,8 +1137,8 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
             memset(grid_load, 0, sizeof(grid_load));
             load_points = 0;
             robot.workpoint_id = SYSID_MULTIPOSE && !kBaselineFirst ? 1u : 0u;
-            if (kSplitLeft)
-                StartLeftContinuation();
+            if (kSplitBatch)
+                StartSplitBatch();
             batch_index = 0;
             while (!IncludeBatchTest(batch_index))
                 ++batch_index;
