@@ -17,6 +17,9 @@ static LegLengthState length_state[CHASSIS_LEG_COUNT];
 static float hold_sum_nm[CHASSIS_JOINT_COUNT];
 static unsigned hold_samples;
 static unsigned moving_mask;
+static uint64_t probe_start_us;
+static float probe_start_length, probe_start_angle;
+static unsigned probe_motion_frames;
 static uint64_t stable_since_us;
 static uint64_t moving_since_us;
 static uint64_t start_us;
@@ -571,10 +574,83 @@ static bool MotionDetected(bool hip, int direction, uint64_t now_us)
     return (float)(now_us - moving_since_us) * 1.0e-6f >= MOTION_CONFIRMATION_S;
 }
 
+// Each split-batch breakaway direction starts from a freshly balanced workpoint.
+static bool PrepareSplitRamp(ChassisRequest *request, uint64_t now_us)
+{
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const unsigned first = 2u * side;
+    const ChassisLeg *leg = &robot.chassis->legs[side];
+    const float dt = BiasUpdateInterval(now_us);
+    bool at_target = fabsf(leg->length_m - PositionLength()) <= 0.003f;
+    BuildHipRequest(request, 0.0f);
+    for (unsigned j = 0; j < 2u; ++j)
+    {
+        const float ref = request->hip_position_rad[first + j];
+        sweep_hold_bias_nm[j] = UpdateHoldingBias(first + j, ref, sweep_hold_bias_nm[j], dt);
+        at_target = at_target && fabsf(remainderf(ref - leg->joint[j].q_rad, 2.0f * PI)) <= 0.020f;
+    }
+    robot.phase = SYSID_PHASE_BASELINE;
+    if (!at_target)
+    {
+        hold_samples = 0;
+        stable_since_us = 0;
+        memset(hold_sum_nm, 0, sizeof(hold_sum_nm));
+    }
+    else
+    {
+        if (!hold_samples)
+            stable_since_us = 0;
+        RecordHoldingTorque(now_us);
+    }
+    if (hold_samples && now_us - stable_since_us >= 250000u)
+    {
+        for (unsigned j = 0; j < 2u; ++j)
+            hold_sum_nm[first + j] /= hold_samples;
+        probe_start_length = leg->length_m;
+        probe_start_angle = leg->joint[robot.hip_pattern].q_rad;
+        probe_start_us = now_us;
+        return true;
+    }
+    if (now_us - start_us >= HIP_SWEEP_POSITION_TIMEOUT_US)
+    {
+        robot.phase = SYSID_PHASE_UNSETTLED;
+        robot.state = SYSID_STATE_FINISHED;
+    }
+    return false;
+}
+
+static bool EndSplitRamp(int direction)
+{
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const ChassisLeg *leg = &robot.chassis->legs[side];
+    const ChassisJointFeedback *fb = &leg->joint[robot.hip_pattern];
+    const int sign = JointPhase(2u * side + robot.hip_pattern) * direction;
+    const float displacement = sign * remainderf(fb->q_rad - probe_start_angle, 2.0f * PI);
+    if (fabsf(leg->length_m - probe_start_length) >= 0.005f)
+        robot.phase = SYSID_PHASE_UNSETTLED;
+    else
+    {
+        if (fb->updated)
+            probe_motion_frames = sign * fb->qd_rad_s >= HIP_MOTION_RAD_S ? probe_motion_frames + 1u : 0u;
+        if (probe_motion_frames < 3u || displacement < 0.002f)
+            return false;
+        robot.phase = SYSID_PHASE_MOTION_DETECTED;
+    }
+    robot.state = SYSID_STATE_FINISHED;
+    return true;
+}
+
 static void RunRamp(ChassisRequest *request, float parameter, float elapsed_s, uint64_t now_us, bool hip, int direction)
 {
-    const float ramp_s = elapsed_s - STEP_BASELINE_S;
-    if (ramp_s < 0.0f)
+    float ramp_s = elapsed_s - STEP_BASELINE_S;
+    const bool split_hip = hip && kSplitBatch && SYSID_REAL_HARDWARE;
+    if (split_hip)
+    {
+        if (!probe_start_us && !PrepareSplitRamp(request, now_us))
+            return;
+        ramp_s = (float)(now_us - probe_start_us) * 1.0e-6f;
+    }
+    else if (ramp_s < 0.0f)
     {
         robot.phase = SYSID_PHASE_BASELINE;
         if (hip)
@@ -589,7 +665,7 @@ static void RunRamp(ChassisRequest *request, float parameter, float elapsed_s, u
         return;
     }
 
-    if (robot.phase == SYSID_PHASE_BASELINE && hip && SYSID_REAL_HARDWARE)
+    if (!split_hip && robot.phase == SYSID_PHASE_BASELINE && hip && SYSID_REAL_HARDWARE)
     {
         RecordHoldingTorque(now_us);
         if (!hold_samples || (float)(now_us - stable_since_us) * 1.0e-6f < HIP_HOLD_AVERAGE_S)
@@ -607,7 +683,9 @@ static void RunRamp(ChassisRequest *request, float parameter, float elapsed_s, u
             hold_sum_nm[i] /= hold_samples;
     }
     robot.phase = SYSID_PHASE_EXCITE;
-    if (MotionDetected(hip, direction, now_us))
+    if (split_hip && EndSplitRamp(direction))
+        return;
+    if (!split_hip && MotionDetected(hip, direction, now_us))
     {
         robot.phase = SYSID_PHASE_MOTION_DETECTED;
         robot.state = SYSID_STATE_FINISHED;
@@ -905,6 +983,8 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
 
 static void ResetRampMeasurements(void)
 {
+    probe_start_us = 0;
+    probe_motion_frames = 0;
     hold_samples = moving_mask = 0u;
     stable_since_us = moving_since_us = 0u;
     for (unsigned i = 0; i < CHASSIS_JOINT_COUNT; ++i)
