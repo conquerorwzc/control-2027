@@ -21,6 +21,7 @@ static uint64_t start_us;
 static float sweep_half_delta_change;
 static float sweep_mean_change;
 static float sweep_hold_bias_nm[2];
+static float grid_hold_bias_nm[2];
 static uint64_t sweep_bias_time_us;
 typedef struct
 {
@@ -305,7 +306,6 @@ static bool TrialCanStart(float parameter)
                 return false;
             sweep_mean_change = remainderf(angle - leg->angle_rad, 2.0f * PI);
         }
-        sweep_hold_bias_nm[0] = sweep_hold_bias_nm[1] = 0.0f;
         return true;
     }
     if (SYSID_REAL_HARDWARE)
@@ -328,6 +328,26 @@ static void BuildHipRequest(ChassisRequest *request, float position)
             request->hip_position_rad[i] = robot.hip_workpoint_rad[i] + JointPhase(i) * position;
 }
 
+static float BiasUpdateInterval(uint64_t now_us)
+{
+    const float dt = fminf((float)(now_us - sweep_bias_time_us) * 1e-6f, 2.0f / SYSID_CONTROL_HZ);
+    sweep_bias_time_us = now_us;
+    return dt;
+}
+
+static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
+{
+    const ChassisJointFeedback *fb = &robot.chassis->legs[axis / 2u].joint[axis % 2u];
+    const float error = remainderf(ref - fb->q_rad, 2.0f * PI);
+    const float pd = chassis_init_config.hip[axis].kp_nm_per_rad * error -
+                     chassis_init_config.hip[axis].kd_nm_per_rad_s * fb->qd_rad_s;
+    const float limit = fminf(chassis_init_config.hip[axis].max_torque_nm, DM_T_MAX_J8009P);
+    // Integrate only into available command headroom; allow unwinding in the opposite direction.
+    const float change = float_constrain(HIP_SWEEP_BIAS_GAIN * dt * error,
+                                         fminf(0.0f, -limit - pd - bias), fmaxf(0.0f, limit - pd - bias));
+    return float_constrain(bias + change, -limit, limit);
+}
+
 static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float peak_amplitude)
 {
     const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
@@ -343,8 +363,7 @@ static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float pe
     float u = fminf((float)elapsed * 1e-6f / HIP_SWEEP_POSITIONING_S, 1.0f);
     const bool at_end = u >= 1.0f;
     u = u * u * (3.0f - 2.0f * u);
-    const float dt = fminf((float)(now_us - sweep_bias_time_us) * 1e-6f, 2.0f / SYSID_CONTROL_HZ);
-    sweep_bias_time_us = now_us;
+    const float dt = BiasUpdateInterval(now_us);
     bool settled = at_end && fabsf(leg->length_m - PositionLength()) <= 0.007f &&
                    !robot.chassis->clipped;
     if (HasFixedSwing())
@@ -355,10 +374,7 @@ static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float pe
         const float change = j == CHASSIS_FRONT ? sweep_half_delta_change : -sweep_half_delta_change;
         const float ref = robot.hip_workpoint_rad[first + j] + u * (sweep_mean_change + change);
         const ChassisJointFeedback *fb = &leg->joint[j];
-        const float error = remainderf(ref - fb->q_rad, 2.0f * PI);
-        const float limit = chassis_init_config.hip[first + j].max_torque_nm;
-        sweep_hold_bias_nm[j] = float_constrain(sweep_hold_bias_nm[j] + HIP_SWEEP_BIAS_GAIN * dt * error,
-                                                -limit, limit);
+        sweep_hold_bias_nm[j] = UpdateHoldingBias(first + j, ref, sweep_hold_bias_nm[j], dt);
         request->hip_position_rad[first + j] = ref;
         request->hip_torque_nm[first + j] = sweep_hold_bias_nm[j];
         settled = settled && fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
@@ -372,6 +388,8 @@ static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float pe
     {
         robot.hip_workpoint_rad[first] = request->hip_position_rad[first];
         robot.hip_workpoint_rad[first + 1u] = request->hip_position_rad[first + 1u];
+        for (unsigned j = 0; j < 2u; ++j)
+            grid_hold_bias_nm[j] = sweep_hold_bias_nm[j];
         robot.phase = SYSID_PHASE_BASELINE;
         start_us = now_us;
     }
@@ -582,7 +600,7 @@ static void GridPose(unsigned side, unsigned visit, bool approach, float target[
     target[1] = center[1] + swing - 0.5f * (delta - start_delta) - preload;
 }
 
-static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode)
+static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode, uint64_t now_us)
 {
     if (mode == SYSID_MODE_STATIC_HOLD)
     {
@@ -603,7 +621,11 @@ static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode)
             u = u*u*(3.0f - 2.0f*u);
             BuildHipRequest(request, 0.0f);
             for (unsigned j = 0; j < 2u; ++j)
+            {
                 request->hip_position_rad[2u*s+j] = last[j] + u*(robot.hip_workpoint_rad[2u*s+j] - last[j]);
+                // RunHipBatch adds the workpoint bias. Fade only the extra grid bias on the return.
+                request->hip_torque_nm[2u*s+j] = (1.0f - u) * (grid_hold_bias_nm[j] - sweep_hold_bias_nm[j]);
+            }
             robot.phase = SYSID_PHASE_RECOVERY;
             return;
         }
@@ -613,6 +635,8 @@ static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode)
     const float within = elapsed_s - 5.0f * (float)visit;
     robot.phase = within < 3.0f ? SYSID_PHASE_EXCITE : SYSID_PHASE_BASELINE;
     request->enabled = SYSID_REAL_HARDWARE;
+    const bool balance_grid = SYSID_REAL_HARDWARE && SYSID_EXPERIMENT == SYSID_HIP_BATCH && kBaselineFirst;
+    const float dt = balance_grid ? BiasUpdateInterval(now_us) : 0.0f;
     for (unsigned s = 0; s < CHASSIS_LEG_COUNT; ++s)
     {
         if (!(SYSID_TEST_SIDES & (1u << s)))
@@ -631,7 +655,18 @@ static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode)
         float u = within < 2.0f ? within * 0.5f : fminf(within - 2.0f, 1.0f);
         u = u*u*(3.0f - 2.0f*u);
         for (unsigned j = 0; j < 2u; ++j)
-            request->hip_position_rad[2u*s+j] = from[j] + u*(to[j] - from[j]);
+        {
+            const unsigned axis = 2u*s+j;
+            const float ref = from[j] + u*(to[j] - from[j]);
+            request->hip_position_rad[axis] = ref;
+            if (balance_grid)
+            {
+                // Freeze the last second of each hold, including the entire 0.5 s analysis window.
+                if (within < 4.0f)
+                    grid_hold_bias_nm[j] = UpdateHoldingBias(axis, ref, grid_hold_bias_nm[j], dt);
+                request->hip_torque_nm[axis] = grid_hold_bias_nm[j] - sweep_hold_bias_nm[j];
+            }
+        }
     }
 }
 
@@ -644,7 +679,8 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         robot.state = SYSID_STATE_FAULT;
         return;
     case SYSID_HIP_STATIC:
-        RunStatic(request, elapsed_s, SYSID_EXPERIMENT == SYSID_HIP_BATCH ? kHipTests[batch_index].mode : robot.mode);
+        RunStatic(request, elapsed_s, SYSID_EXPERIMENT == SYSID_HIP_BATCH ? kHipTests[batch_index].mode : robot.mode,
+                  now_us);
         return;
     case SYSID_HIP_RAMP:
     case SYSID_WHEEL_CURRENT_RAMP:
@@ -794,6 +830,10 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         ResetRampMeasurements();
         if (reposition)
         {
+            // The new reference starts at the measured angles. Carry the applied holding command across poses.
+            if (SYSID_REAL_HARDWARE)
+                for (unsigned j = 0; j < 2u; ++j)
+                    sweep_hold_bias_nm[j] = robot.chassis->legs[side].joint[j].command_torque_nm;
             if (!TrialCanStart(span))
             {
                 robot.state = SYSID_STATE_FAULT;
@@ -885,6 +925,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
     const float parameter = TrialParameter(selected);
     if (robot.state == SYSID_STATE_READY)
     {
+        sweep_hold_bias_nm[0] = sweep_hold_bias_nm[1] = 0.0f;
         robot.hip_pattern = SYSID_HIP_PATTERN;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
         {
