@@ -87,6 +87,36 @@ static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIP
 static const bool kBaselineFirst = SYSID_MULTIPOSE && SYSID_EXPERIMENT == SYSID_HIP_BATCH &&
                                    ((SYSID_TEST_SIDES == 1u && SYSID_LEFT_BASELINE_FIRST && !SYSID_REPEAT_MISSING_1818) ||
                                     (SYSID_TEST_SIDES == 2u && SYSID_RIGHT_BASELINE_FIRST));
+static const bool kSplitLeft = SYSID_RESUME_LEFT_11291543 && SYSID_MULTIPOSE && SYSID_LEFT_BASELINE_FIRST &&
+                               !SYSID_REPEAT_MISSING_1818 && SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 1u;
+static unsigned split_last_pose;
+
+static void StartLeftContinuation(float dial)
+{
+    // Actual relative angles and differential CAN holding torques from the loaded left leg, 11291543.csv.
+    static const float delta[] = {-2.677443f,-2.550052f,-2.438968f,-2.330925f,-2.222657f,
+                                  -2.110764f,-2.006143f,-1.893411f,-1.781837f,-1.659765f};
+    static const float torque[] = {-15.057326f,-15.711514f,-16.807072f,-17.591959f,-17.708379f,
+                                   -18.207420f,-18.047989f,-18.151095f,-17.538262f,-17.513248f};
+    memcpy(load_delta, delta, sizeof(delta));
+    memcpy(load_torque, torque, sizeof(torque));
+    load_points = sizeof(delta) / sizeof(delta[0]);
+    if (dial < -0.5f * kRemoteDialFullScale)
+    {
+        robot.workpoint_id = 2;
+        split_last_pose = 3;
+    }
+    else if (dial > 0.5f * kRemoteDialFullScale)
+    {
+        robot.workpoint_id = 4;
+        split_last_pose = 6;
+    }
+    else
+    {
+        robot.workpoint_id = 0;
+        split_last_pose = 1;
+    }
+}
 
 static bool HasFixedSwing(void)
 {
@@ -103,7 +133,7 @@ static float WorkpointSwingRad(void)
 static bool IncludeBatchTest(unsigned index)
 {
     if (!robot.workpoint_id)
-        return true;
+        return !kSplitLeft || index >= 14u; // Repeat anti-phase triangles, sweeps and steps at baseline.
     const HipTest *test = &kHipTests[index];
     if (kRepeatMissing1818 && robot.workpoint_id == 4u && test->trial == SYSID_HIP_STEP)
         return false;
@@ -842,9 +872,11 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
     const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
     const unsigned first = 2u * side;
     const float span = fmaxf(HIP_TRIANGLE_RAD, HIP_STEP_RAD);
+    // The continuation starts with an anti-phase triangle: both axes move by half the differential span.
+    const float positioning_span = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
     if (robot.phase == SYSID_PHASE_POSITIONING)
     {
-        PositionSingleLeg(request, now_us, span);
+        PositionSingleLeg(request, now_us, positioning_span);
         return;
     }
     if (SYSID_REAL_HARDWARE)
@@ -869,7 +901,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         if (next == count)
         {
             const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
-            if ((!robot.workpoint_id && !kBaselineFirst) || robot.workpoint_id == last_pose)
+            if ((!robot.workpoint_id && !kBaselineFirst) || robot.workpoint_id == (kSplitLeft ? split_last_pose : last_pose))
             {
                 robot.state = SYSID_STATE_FINISHED;
                 return;
@@ -1000,6 +1032,8 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
             memset(grid_load, 0, sizeof(grid_load));
             load_points = 0;
             robot.workpoint_id = SYSID_MULTIPOSE && !kBaselineFirst ? 1u : 0u;
+            if (kSplitLeft)
+                StartLeftContinuation(dial);
             batch_index = 0;
             while (!IncludeBatchTest(batch_index))
                 ++batch_index;
