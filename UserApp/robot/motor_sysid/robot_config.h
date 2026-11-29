@@ -20,18 +20,22 @@
 #ifndef SYSID_REPEAT_MISSING_1818
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
+#ifndef SYSID_LEFT_BASELINE_FIRST
+#define SYSID_LEFT_BASELINE_FIRST 1 // Start the left-leg batch with the grid recorded in 1739.csv.
+#endif
 #ifndef SYSID_RIGHT_BASELINE_FIRST
 #define SYSID_RIGHT_BASELINE_FIRST 1 // Start right-leg multipose capture with its spring-off baseline batch.
 #endif
 #ifndef SYSID_REPEAT_RIGHT_1939
 #define SYSID_REPEAT_RIGHT_1939 1 // Repeat the spring-off right-leg grid at its recorded body-frame angle.
 #endif
+#define HIP_LEFT_1739_SWING_DEG 14.23391f
 #define HIP_RIGHT_1939_SWING_DEG 27.54124f
 #ifndef SYSID_HIP_PATTERN
 #define SYSID_HIP_PATTERN (SYSID_EXPERIMENT == SYSID_HIP ? SYSID_HIP_BOTH_ANTI_PHASE : SYSID_HIP_FRONT)
 #endif
 #ifndef SYSID_TEST_SIDES
-#define SYSID_TEST_SIDES (1u << CHASSIS_RIGHT) // 左=1，右=2，双侧=3。
+#define SYSID_TEST_SIDES (1u << CHASSIS_LEFT) // 左=1，右=2，双侧=3。
 #endif
 #ifndef SYSID_TRIAL_DIRECTION
 #define SYSID_TRIAL_DIRECTION 1

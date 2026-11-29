@@ -73,17 +73,19 @@ static const HipWorkpoint kDynamicPoses[] = {
 
 static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIPOSE &&
                                        SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 1u;
-static const bool kRightBaselineFirst = SYSID_RIGHT_BASELINE_FIRST && SYSID_MULTIPOSE &&
-                                        SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 2u;
+static const bool kBaselineFirst = SYSID_MULTIPOSE && SYSID_EXPERIMENT == SYSID_HIP_BATCH &&
+                                   ((SYSID_TEST_SIDES == 1u && SYSID_LEFT_BASELINE_FIRST && !SYSID_REPEAT_MISSING_1818) ||
+                                    (SYSID_TEST_SIDES == 2u && SYSID_RIGHT_BASELINE_FIRST));
 
 static bool HasFixedSwing(void)
 {
-    return robot.workpoint_id || (kRightBaselineFirst && SYSID_REPEAT_RIGHT_1939);
+    return robot.workpoint_id || (kBaselineFirst && (SYSID_TEST_SIDES == 1u || SYSID_REPEAT_RIGHT_1939));
 }
 
 static float WorkpointSwingRad(void)
 {
-    const float degrees = robot.workpoint_id ? kDynamicPoses[robot.workpoint_id - 1u].swing_deg : HIP_RIGHT_1939_SWING_DEG;
+    const float baseline = SYSID_TEST_SIDES == 1u ? HIP_LEFT_1739_SWING_DEG : HIP_RIGHT_1939_SWING_DEG;
+    const float degrees = robot.workpoint_id ? kDynamicPoses[robot.workpoint_id - 1u].swing_deg : baseline;
     return degrees * (PI / 180.0f);
 }
 
@@ -774,7 +776,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         if (next == count)
         {
             const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
-            if ((!robot.workpoint_id && !kRightBaselineFirst) || robot.workpoint_id == last_pose)
+            if ((!robot.workpoint_id && !kBaselineFirst) || robot.workpoint_id == last_pose)
             {
                 robot.state = SYSID_STATE_FINISHED;
                 return;
@@ -886,7 +888,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
         robot.hip_pattern = SYSID_HIP_PATTERN;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
         {
-            robot.workpoint_id = SYSID_MULTIPOSE && !kRightBaselineFirst ? 1u : 0u;
+            robot.workpoint_id = SYSID_MULTIPOSE && !kBaselineFirst ? 1u : 0u;
             batch_index = 0;
             while (!IncludeBatchTest(batch_index))
                 ++batch_index;
