@@ -20,6 +20,9 @@
 #ifndef SYSID_REPEAT_MISSING_1818
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
+#ifndef SYSID_RIGHT_SHORT_RETEST
+#define SYSID_RIGHT_SHORT_RETEST 1 // Right part 3: 260 mm makeup and one 200 mm front triangle.
+#endif
 #ifndef SYSID_BATCH_PART
 #define SYSID_BATCH_PART 3 // 1..3 selects a complete three-part campaign for either leg; 0 selects the continuous batch.
 #endif

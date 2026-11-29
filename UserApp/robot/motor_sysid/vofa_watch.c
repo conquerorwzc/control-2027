@@ -6,7 +6,7 @@
 enum
 {
     kBaudRate = 921600u,
-    kChannelCount = 25,
+    kChannelCount = 27,
     kFormatVersion = 3,
     kFourHips = 0,
     kSingleLeg = 1,
@@ -144,5 +144,7 @@ void VofaTick(const ChassisRequest *command, uint64_t now_us, bool online, unsig
                          ((unsigned)(chassis && chassis->clipped) << 8) |
                          ((unsigned)(robot->state == SYSID_STATE_FAULT) << 9) | (valid << 12) | (applied << 18));
 
-    VOFAJustFloatSend(channel, kChannelCount);
+    channel[25] = robot->hold_bias_nm[0];
+    channel[26] = robot->hold_bias_nm[1];
+    VOFAJustFloatSend(channel, layout == kSingleLeg ? kChannelCount : 25u);
 }
