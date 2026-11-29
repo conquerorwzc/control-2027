@@ -89,9 +89,12 @@ static const bool kBaselineFirst = SYSID_MULTIPOSE && SYSID_EXPERIMENT == SYSID_
                                     (SYSID_TEST_SIDES == 2u && SYSID_RIGHT_BASELINE_FIRST));
 static const bool kSplitLeft = SYSID_RESUME_LEFT_11291543 && SYSID_MULTIPOSE && SYSID_LEFT_BASELINE_FIRST &&
                                !SYSID_REPEAT_MISSING_1818 && SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 1u;
-static unsigned split_last_pose;
+_Static_assert(SYSID_RESUME_LEFT_11291543 >= 0 && SYSID_RESUME_LEFT_11291543 <= 3, "Select batch 0..3");
+static const struct { unsigned first, last; } kLeftPoseRange[] = {
+    {0, 0}, {0, 1}, {2, 3}, {4, 6}
+};
 
-static void StartLeftContinuation(float dial)
+static void StartLeftContinuation(void)
 {
     // Actual relative angles and differential CAN holding torques from the loaded left leg, 11291543.csv.
     static const float delta[] = {-2.677443f,-2.550052f,-2.438968f,-2.330925f,-2.222657f,
@@ -101,21 +104,7 @@ static void StartLeftContinuation(float dial)
     memcpy(load_delta, delta, sizeof(delta));
     memcpy(load_torque, torque, sizeof(torque));
     load_points = sizeof(delta) / sizeof(delta[0]);
-    if (dial < -0.5f * kRemoteDialFullScale)
-    {
-        robot.workpoint_id = 2;
-        split_last_pose = 3;
-    }
-    else if (dial > 0.5f * kRemoteDialFullScale)
-    {
-        robot.workpoint_id = 4;
-        split_last_pose = 6;
-    }
-    else
-    {
-        robot.workpoint_id = 0;
-        split_last_pose = 1;
-    }
+    robot.workpoint_id = kLeftPoseRange[SYSID_RESUME_LEFT_11291543].first;
 }
 
 static bool HasFixedSwing(void)
@@ -901,7 +890,8 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         if (next == count)
         {
             const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
-            if ((!robot.workpoint_id && !kBaselineFirst) || robot.workpoint_id == (kSplitLeft ? split_last_pose : last_pose))
+            if ((!robot.workpoint_id && !kBaselineFirst) ||
+                robot.workpoint_id == (kSplitLeft ? kLeftPoseRange[SYSID_RESUME_LEFT_11291543].last : last_pose))
             {
                 robot.state = SYSID_STATE_FINISHED;
                 return;
@@ -1033,7 +1023,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
             load_points = 0;
             robot.workpoint_id = SYSID_MULTIPOSE && !kBaselineFirst ? 1u : 0u;
             if (kSplitLeft)
-                StartLeftContinuation(dial);
+                StartLeftContinuation();
             batch_index = 0;
             while (!IncludeBatchTest(batch_index))
                 ++batch_index;

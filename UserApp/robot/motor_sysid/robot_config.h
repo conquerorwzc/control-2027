@@ -21,7 +21,7 @@
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
 #ifndef SYSID_RESUME_LEFT_11291543
-#define SYSID_RESUME_LEFT_11291543 1 // Dial selects a short left-leg batch using the recorded loaded grid.
+#define SYSID_RESUME_LEFT_11291543 1 // 0 = full batch, 1..3 = left-leg continuation test to build.
 #endif
 #ifndef SYSID_LEFT_BASELINE_FIRST
 #define SYSID_LEFT_BASELINE_FIRST 1 // Start the left-leg batch with the grid recorded in 1739.csv.
