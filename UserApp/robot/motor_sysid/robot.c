@@ -7,6 +7,7 @@
 #include "bsp_dwt.h"
 #include "bsp_log.h"
 #include "robot_config.h"
+#include "paired_grid.h"
 #include "task.h"
 #include "user_lib.h"
 #include "vofa_watch.h"
@@ -70,6 +71,8 @@ static const HipTest kHipTests[] = {
     {SYSID_HIP_STEP, SYSID_MODE_HIP_STEP, SYSID_HIP_REAR, -1},
 };
 static unsigned batch_index;
+static PairedGrid cold_grid;
+static bool cold_grid_pending, cold_grid_running;
 typedef struct
 {
     float length_m;
@@ -105,6 +108,8 @@ static void StartLeftContinuation(void)
     memcpy(load_torque, torque, sizeof(torque));
     load_points = sizeof(delta) / sizeof(delta[0]);
     robot.workpoint_id = kLeftPoseRange[SYSID_RESUME_LEFT_11291543].first;
+    cold_grid_pending = SYSID_REAL_HARDWARE;
+    cold_grid_running = false;
 }
 
 static bool HasFixedSwing(void)
@@ -217,6 +222,8 @@ static float TrialParameter(SysIdMode mode)
         return 1.0f;
     case SYSID_MODE_HIP_IN_PHASE:
     case SYSID_MODE_HIP_ANTI_PHASE:
+        if (kSplitLeft)
+            return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.09f : 0.08f;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
             return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.04f : 0.05f;
         return HIP_SWEEP_AMPLITUDE_RAD;
@@ -250,6 +257,46 @@ static int JointPhase(unsigned joint)
     return joint >= 2u && robot.mode == SYSID_MODE_HIP_ANTI_PHASE ? -axis : axis;
 }
 
+static float DeltaAtLength(float length)
+{
+    const float a = length_pid_config.first_m, b = length_pid_config.second_m;
+    return -2.0f * acosf((length * length + a * a - b * b) / (2.0f * length * a));
+}
+
+static float SplitExcursion(float position, float center_delta)
+{
+    const int differential = JointPhase(CHASSIS_LEFT_FRONT) - JointPhase(CHASSIS_LEFT_REAR);
+    if (!differential)
+        return position;
+    // Leave 9.8 mm at the long stop and 10 mm at the short stop for tracking overshoot.
+    const float shortward = DeltaAtLength(0.170f) - center_delta;
+    const float longward = DeltaAtLength(0.355f) - center_delta;
+    return float_constrain(position * differential, shortward, longward) / differential;
+}
+
+static void BuildHipRequest(ChassisRequest *request, float position);
+
+static void BuildSplitExcitation(ChassisRequest *request, float position, float peak)
+{
+    const float center_delta = DeltaAtLength(PositionLength());
+    if (peak > 0.0f)
+        position *= fabsf(SplitExcursion(copysignf(peak, position), center_delta)) / peak;
+    BuildHipRequest(request, position);
+    if (robot.workpoint_id || !SYSID_REAL_HARDWARE)
+        return;
+    // Measured baseline breakaway increments: front +1.17/-4.05 Nm, rear +1.78/-2.02 Nm.
+    // Assist toward the reference, tapering to zero as the measured position reaches it.
+    for (unsigned j = 0; j < 2u; ++j)
+    {
+        const float offset = JointPhase(j) * position;
+        const ChassisJointFeedback *fb = &robot.chassis->legs[CHASSIS_LEFT].joint[j];
+        const float error = remainderf(request->hip_position_rad[j] - fb->q_rad, 2.0f * PI);
+        const float limit = j == CHASSIS_FRONT && offset < 0.0f ? 1.2f : 0.8f;
+        if (offset * error > 0.0f)
+            request->hip_torque_nm[j] += copysignf(limit * fminf(fabsf(error) / 0.05f, 1.0f), offset);
+    }
+}
+
 // 台架只在启动时检查目标轨迹的相对角行程；整腿转动不改变这个角差。
 static bool SweepFitsTravel(unsigned side, float amplitude)
 {
@@ -263,7 +310,11 @@ static bool SweepFitsTravel(unsigned side, float amplitude)
         return false;
     for (int sign = -1; sign <= 1; sign += 2)
     {
-        const float q[2] = {leg->hip_delta_rad + sign * excursion, 0.0f};
+        const float delta = kSplitLeft ? DeltaAtLength(PositionLength()) : leg->hip_delta_rad;
+        const float offset = kSplitLeft
+                                 ? SplitExcursion(sign * amplitude, delta) * (JointPhase(front) - JointPhase(front + 1u))
+                                 : sign * excursion;
+        const float q[2] = {delta + offset, 0.0f};
         LegLengthState endpoint;
         if (!LegLengthGeometry(&length_pid_config, q, zero_speed, &endpoint) ||
             !(endpoint.length_m > lower && endpoint.length_m < upper))
@@ -798,20 +849,24 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
             const float hz = SWEEP_START_HZ + f_rate_hz_s * sweep_s;
             const float u = float_constrain((hz - HIP_SWEEP_BOOST_START_HZ) /
                                             (SWEEP_END_HZ - HIP_SWEEP_BOOST_START_HZ), 0.0f, 1.0f);
-            const float gain = SYSID_EXPERIMENT == SYSID_HIP_BATCH && robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE
+            const float gain = kSplitLeft ? 1.5f :
+                               SYSID_EXPERIMENT == SYSID_HIP_BATCH && robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE
                                    ? 1.25f : HIP_SWEEP_HIGH_GAIN;
             amplitude *= 1.0f + (gain - 1.0f) * u * u * (3.0f - 2.0f * u);
         }
         const float reference =
             direction * amplitude * float_constrain(edge_s / SWEEP_EDGE_S, 0.0f, 1.0f) * sinf(phase_rad);
-        if (trial == SYSID_HIP)
+        if (trial == SYSID_HIP && kSplitLeft)
+            BuildSplitExcitation(request, reference, amplitude);
+        else if (trial == SYSID_HIP)
             BuildHipRequest(request, reference);
         else
             BuildWheelRequest(request, reference, false);
         return;
     }
     case SYSID_HIP_TRIANGLE: {
-        const float peak = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE && SYSID_EXPERIMENT == SYSID_HIP_BATCH
+        const float peak = kSplitLeft ? (robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.11f : 0.12f) :
+                           robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE && SYSID_EXPERIMENT == SYSID_HIP_BATCH
                                ? HIP_TRIANGLE_RAD * 0.5f : HIP_TRIANGLE_RAD;
         const float cycle_rad = 4.0f * peak;
         const float distance_rad = parameter * (elapsed_s - STEP_BASELINE_S);
@@ -820,7 +875,10 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         robot.phase = distance_rad < 0.0f ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
         const float within_cycle = fmodf(fmaxf(0.0f, distance_rad) + peak, cycle_rad);
         const float offset = within_cycle <= 2.0f * peak ? within_cycle - peak : 3.0f * peak - within_cycle;
-        BuildHipRequest(request, direction * offset);
+        if (kSplitLeft && robot.phase == SYSID_PHASE_EXCITE)
+            BuildSplitExcitation(request, direction * offset, peak);
+        else
+            BuildHipRequest(request, direction * offset);
         return;
     }
     case SYSID_HIP_STEP:
@@ -838,7 +896,9 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
                       : elapsed_s < STEP_BASELINE_S ? SYSID_PHASE_BASELINE
                                                     : SYSID_PHASE_RECOVERY;
         const float reference = moving ? direction * parameter : 0.0f;
-        if (trial == SYSID_HIP_STEP)
+        if (trial == SYSID_HIP_STEP && kSplitLeft && moving)
+            BuildSplitExcitation(request, reference, parameter);
+        else if (trial == SYSID_HIP_STEP)
             BuildHipRequest(request, reference);
         else
             BuildWheelRequest(request, reference, coast && robot.phase == SYSID_PHASE_RECOVERY);
@@ -862,10 +922,19 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
     const unsigned first = 2u * side;
     const float span = fmaxf(HIP_TRIANGLE_RAD, HIP_STEP_RAD);
     // The continuation starts with an anti-phase triangle: both axes move by half the differential span.
-    const float positioning_span = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
+    const float positioning_span = kSplitLeft ? 0.135f :
+                                   robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
     if (robot.phase == SYSID_PHASE_POSITIONING)
     {
         PositionSingleLeg(request, now_us, positioning_span);
+        if (cold_grid_pending && robot.phase == SYSID_PHASE_BASELINE)
+        {
+            PairedGridReset(&cold_grid, now_us, &robot.chassis->legs[side]);
+            robot.static_visit_id = 7u + (SYSID_RESUME_LEFT_11291543 - 1u) * PAIRED_GRID_VISITS;
+            robot.phase = SYSID_PHASE_EXCITE;
+            cold_grid_pending = false;
+            cold_grid_running = true;
+        }
         return;
     }
     if (SYSID_REAL_HARDWARE)
@@ -877,6 +946,33 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
             robot.state = SYSID_STATE_FAULT;
             return;
         }
+    }
+    if (cold_grid_running)
+    {
+        const ChassisLeg *leg = &robot.chassis->legs[side];
+        request->enabled = true;
+        if (!PairedGridRun(&cold_grid, SYSID_RESUME_LEFT_11291543 - 1u, now_us, leg, robot.chassis->clipped,
+                           &request->hip_position_rad[first], &request->hip_torque_nm[first]))
+        {
+            robot.static_visit_id = 7u + (SYSID_RESUME_LEFT_11291543 - 1u) * PAIRED_GRID_VISITS + cold_grid.visit;
+            robot.phase = cold_grid.phase == PAIRED_GRID_ACCEPTED ? SYSID_PHASE_BASELINE :
+                          cold_grid.phase == PAIRED_GRID_REJECTED ? SYSID_PHASE_UNSETTLED : SYSID_PHASE_EXCITE;
+            return;
+        }
+        cold_grid_running = false;
+        for (unsigned j = 0; j < 2u; ++j)
+            sweep_hold_bias_nm[j] = leg->joint[j].command_torque_nm;
+        if (!TrialCanStart(span))
+        {
+            request->enabled = false;
+            robot.state = SYSID_STATE_FAULT;
+            return;
+        }
+        ResetRampMeasurements();
+        start_us = sweep_bias_time_us = now_us;
+        robot.phase = SYSID_PHASE_POSITIONING;
+        PositionSingleLeg(request, now_us, positioning_span);
+        return;
     }
     if (batch_recover_until_us && now_us >= batch_recover_until_us)
     {
@@ -926,7 +1022,8 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
                 return;
             }
         }
-        const float stage_span = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
+        const float stage_span = kSplitLeft ? 0.135f :
+                                 robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
         if (SYSID_REAL_HARDWARE && !SweepFitsTravel(side, stage_span))
         {
             robot.state = SYSID_STATE_FAULT;
@@ -1135,7 +1232,12 @@ void RobotTask(void)
         if (command.enabled && !robot.chassis->enabled)
             robot.state = SYSID_STATE_FAULT;
     }
-    if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
+    if (cold_grid_running && robot.state == SYSID_STATE_RUNNING)
+    {
+        VofaTick(&command, now_us, online, SYSID_JOINT_MASK, SYSID_HIP_STATIC, SYSID_MODE_STATIC_HOLD,
+                 SYSID_HIP_FRONT, cold_grid.visit % 2u ? 1 : -1);
+    }
+    else if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
     {
         const HipTest *test = &kHipTests[batch_index];
         VofaTick(&command, now_us, online, SYSID_JOINT_MASK, test->trial,

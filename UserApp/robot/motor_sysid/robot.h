@@ -86,6 +86,7 @@ typedef struct
     float hip_workpoint_rad[CHASSIS_JOINT_COUNT];
     float length_target_m;
     uint8_t workpoint_id; // 0 = baseline batch, 1–6 = dynamic workpoints.
+    uint8_t static_visit_id; // 7..66 identify the three cold paired-grid batches in static-hold telemetry.
 } RobotInstance;
 
 void RobotInit(void);
