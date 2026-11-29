@@ -103,6 +103,8 @@ static const bool kResumeRightPart3 = SYSID_RESUME_RIGHT_PART3 && SYSID_BATCH_PA
 static uint64_t length_sample_us;
 static float length_sample_m;
 static bool returning_short_trial;
+static bool triangle_center_ready;
+static uint64_t triangle_center_since_us;
 static float return_ref[2], return_feedforward[2];
 
 static void StartSplitBatch(void)
@@ -888,6 +890,48 @@ static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode, 
     }
 }
 
+static bool ShortTriangle(void)
+{
+    return kSplitBatch && SYSID_REAL_HARDWARE && (robot.workpoint_id == 3u || robot.workpoint_id == 4u);
+}
+
+// Rebalance BOTH axes at the actual center before starting the waveform clock.
+static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
+{
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const unsigned first = 2u * side;
+    const ChassisLeg *leg = &robot.chassis->legs[side];
+    BuildHipRequest(request, 0.0f);
+    robot.phase = SYSID_PHASE_BASELINE;
+    const float dt = BiasUpdateInterval(now_us);
+    bool settled = fabsf(leg->length_m - PositionLength()) <= 0.004f && !robot.chassis->clipped;
+    for (unsigned j = 0; j < 2u; ++j)
+    {
+        const ChassisJointFeedback *fb = &leg->joint[j];
+        const float ref = request->hip_position_rad[first + j];
+        if (fb->updated)
+            robot.hold_bias_nm[j] = UpdateHoldingBias(first + j, ref, robot.hold_bias_nm[j], dt);
+        settled = settled && fb->updated && fabsf(remainderf(ref - fb->q_rad, 2.0f * PI)) <= 0.020f &&
+                  fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
+    }
+    if (!settled)
+        triangle_center_since_us = 0;
+    else if (!triangle_center_since_us)
+        triangle_center_since_us = now_us;
+    else if (now_us - triangle_center_since_us >= 250000u)
+    {
+        triangle_center_ready = true;
+        start_us = now_us;
+        return true;
+    }
+    if (now_us - start_us >= HIP_SWEEP_POSITION_TIMEOUT_US)
+    {
+        robot.phase = SYSID_PHASE_UNSETTLED;
+        robot.state = SYSID_STATE_FINISHED;
+    }
+    return false;
+}
+
 static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now_us, SysIdTrial trial, int direction)
 {
     const float elapsed_s = (float)(now_us - start_us) * 1.0e-6f;
@@ -962,7 +1006,11 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
                            robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE && SYSID_EXPERIMENT == SYSID_HIP_BATCH
                                ? HIP_TRIANGLE_RAD * 0.5f : HIP_TRIANGLE_RAD;
         const float cycle_rad = 4.0f * peak;
-        const float distance_rad = parameter * (elapsed_s - STEP_BASELINE_S);
+        const bool centered = ShortTriangle();
+        if (centered && !triangle_center_ready && !PrepareTriangleCenter(request, now_us))
+            return;
+        const float triangle_s = centered ? (float)(now_us - start_us) * 1e-6f : elapsed_s - STEP_BASELINE_S;
+        const float distance_rad = parameter * triangle_s;
         if (distance_rad >= TRIANGLE_CYCLES * cycle_rad)
             break;
         robot.phase = distance_rad < 0.0f ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
@@ -1003,6 +1051,8 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
 
 static void ResetRampMeasurements(void)
 {
+    triangle_center_ready = false;
+    triangle_center_since_us = 0;
     probe_start_us = 0;
     probe_motion_frames = 0;
     hold_samples = moving_mask = 0u;
@@ -1024,9 +1074,28 @@ static bool ShorteningBeyondTarget(const ChassisLeg *leg, const float ref[2], ui
     }
     if (now_us - length_sample_us < 20000u)
         return false;
+    const float dt = (float)(now_us - length_sample_us) * 1e-6f;
     const float change = leg->length_m - length_sample_m;
     length_sample_us = now_us;
     length_sample_m = leg->length_m;
+    if (kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE)
+    {
+        // Use the short end of the commanded envelope, not the instantaneous
+        // tracking error during reversal. Allow 50 ms for the measured shortening speed.
+        const float center = DeltaAtLength(PositionLength());
+        const float peak = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.11f : 0.12f;
+        const unsigned first = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT_FRONT : CHASSIS_RIGHT_FRONT;
+        const int differential = JointPhase(first) - JointPhase(first + 1u);
+        const float offset = differential >= 0 ? -peak : peak;
+        const float endpoint[2] = {center + differential * SplitExcursion(offset, center), 0.0f};
+        const float zero_speed[2] = {0};
+        LegLengthState envelope;
+        if (!LegLengthGeometry(&length_pid_config, endpoint, zero_speed, &envelope))
+            return true;
+        const float floor_m = fmaxf(0.175f, envelope.length_m - 0.005f);
+        return leg->length_m <= floor_m ||
+               (change < -0.0004f && leg->length_m + 0.050f * change / dt <= floor_m);
+    }
     const float q[2] = {leg->hip_delta_rad + remainderf(ref[0] - ref[1] - leg->hip_delta_rad, 2.0f * PI), 0.0f};
     const float zero_speed[2] = {0};
     LegLengthState target;
