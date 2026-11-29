@@ -1,6 +1,7 @@
 #include "robot.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "FreeRTOS.h"
 #include "bsp_dwt.h"
@@ -22,6 +23,15 @@ static float sweep_half_delta_change;
 static float sweep_mean_change;
 static float sweep_hold_bias_nm[2];
 static float grid_hold_bias_nm[2];
+// Average the two approach directions with equal weight. Abscissa is the measured front-minus-rear angle.
+typedef struct
+{
+    float delta_sum, torque_sum;
+    unsigned count;
+} GridLoadSamples;
+static GridLoadSamples grid_load[10][2];
+static float load_delta[10], load_torque[10];
+static unsigned load_points;
 static uint64_t sweep_bias_time_us;
 typedef struct
 {
@@ -581,6 +591,37 @@ static void RunRamp(ChassisRequest *request, float parameter, float elapsed_s, u
     }
 }
 
+static void FinishLoadMap(void)
+{
+    load_points = 0;
+    for (unsigned row = 0; row < 10u; ++row)
+    {
+        const GridLoadSamples *a = &grid_load[row][0], *b = &grid_load[row][1];
+        // Each direction has ten 0.5 s tails per row. Require at least one tail's worth per direction.
+        if (a->count < SYSID_CONTROL_HZ / 2u || b->count < SYSID_CONTROL_HZ / 2u)
+            continue;
+        const float delta = 0.5f * (a->delta_sum / a->count + b->delta_sum / b->count);
+        if (load_points && delta <= load_delta[load_points - 1u])
+            continue;
+        load_delta[load_points] = delta;
+        load_torque[load_points++] = 0.5f * (a->torque_sum / a->count + b->torque_sum / b->count);
+    }
+}
+
+static float GridDifferentialTorque(float delta)
+{
+    delta = load_delta[0] + remainderf(delta - load_delta[0], 2.0f * PI);
+    if (delta <= load_delta[0])
+        return load_torque[0];
+    for (unsigned i = 1; i < load_points; ++i)
+        if (delta <= load_delta[i])
+        {
+            const float u = (delta - load_delta[i - 1u]) / (load_delta[i] - load_delta[i - 1u]);
+            return load_torque[i - 1u] + u * (load_torque[i] - load_torque[i - 1u]);
+        }
+    return load_torque[load_points - 1u];
+}
+
 // Each of 100 poses has two 2 s holds, approached from opposite relative-angle directions.
 static void GridPose(unsigned side, unsigned visit, bool approach, float target[2])
 {
@@ -665,6 +706,20 @@ static void RunStatic(ChassisRequest *request, float elapsed_s, SysIdMode mode, 
                 if (within < 4.0f)
                     grid_hold_bias_nm[j] = UpdateHoldingBias(axis, ref, grid_hold_bias_nm[j], dt);
                 request->hip_torque_nm[axis] = grid_hold_bias_nm[j] - sweep_hold_bias_nm[j];
+            }
+        }
+        if (balance_grid && within >= 4.5f)
+        {
+            const ChassisLeg *leg = &robot.chassis->legs[s];
+            const ChassisJointFeedback *f = &leg->joint[0], *r = &leg->joint[1];
+            if (leg->geometry_valid && !robot.chassis->clipped && f->updated && r->updated &&
+                fabsf(f->qd_rad_s) < HIP_MOTION_RAD_S && fabsf(r->qd_rad_s) < HIP_MOTION_RAD_S &&
+                isfinite(leg->hip_delta_rad) && isfinite(f->tau_nm) && isfinite(r->tau_nm))
+            {
+                GridLoadSamples *bin = &grid_load[visit / 20u][visit % 2u];
+                bin->delta_sum += leg->hip_delta_rad;
+                bin->torque_sum += 0.5f * (f->tau_nm - r->tau_nm);
+                ++bin->count;
             }
         }
     }
@@ -804,6 +859,8 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
     }
     if (batch_recover_until_us && now_us >= batch_recover_until_us)
     {
+        if (kBaselineFirst && !robot.workpoint_id && batch_index == 0u)
+            FinishLoadMap();
         unsigned next = batch_index + 1u;
         const unsigned count = sizeof(kHipTests) / sizeof(kHipTests[0]);
         while (next < count && !IncludeBatchTest(next))
@@ -873,6 +930,17 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         robot.phase = SYSID_PHASE_RECOVERY;
     if (batch_recover_until_us)
         BuildHipRequest(request, 0.0f);
+    // Position excitation only: retain the independently balanced center and add the measured
+    // change in differential load. Direct breakaway ramps retain their original torque waveform.
+    if (load_points >= 2u && robot.phase == SYSID_PHASE_EXCITE && !request->hip_torque_mask &&
+        (kHipTests[batch_index].trial == SYSID_HIP || kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE ||
+         kHipTests[batch_index].trial == SYSID_HIP_STEP))
+    {
+        const float *ref = &request->hip_position_rad[first], *center = &robot.hip_workpoint_rad[first];
+        const float change = GridDifferentialTorque(ref[0] - ref[1]) - GridDifferentialTorque(center[0] - center[1]);
+        request->hip_torque_nm[first] += change;
+        request->hip_torque_nm[first + 1u] -= change;
+    }
     for (unsigned j = 0; j < 2u; ++j)
         if (!(request->hip_torque_mask & (1u << (first + j))))
             request->hip_torque_nm[first + j] += sweep_hold_bias_nm[j];
@@ -929,6 +997,8 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
         robot.hip_pattern = SYSID_HIP_PATTERN;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
         {
+            memset(grid_load, 0, sizeof(grid_load));
+            load_points = 0;
             robot.workpoint_id = SYSID_MULTIPOSE && !kBaselineFirst ? 1u : 0u;
             batch_index = 0;
             while (!IncludeBatchTest(batch_index))
