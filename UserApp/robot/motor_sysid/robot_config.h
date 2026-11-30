@@ -184,7 +184,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = M3508,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 1u},
                 },
-            .direction = 1.0f, // 台架两轮分别以本机编码器为正，电流与速度反馈同号。
+            .direction = -1.0f, // 车体前进为正；前进时左轮 C620 原始转速为负。
             .reduction = WHEEL_REDUCTION,
             .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
             .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
@@ -198,7 +198,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = M3508,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 2u},
                 },
-            .direction = 1.0f,
+            .direction = 1.0f, // 车体前进时右轮 C620 原始转速为正。
             .reduction = WHEEL_REDUCTION,
             .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
             .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
