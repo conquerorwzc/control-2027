@@ -1,5 +1,5 @@
 #include "robot.h"
-#include "validation_path.h"
+#include "radial_validation_path.h"
 
 #include <math.h>
 #include <string.h>
@@ -128,12 +128,12 @@ static void StartSplitBatch(void)
 
 static bool HasFixedSwing(void)
 {
-    return SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION || robot.workpoint_id || (kBaselineFirst && (SYSID_TEST_SIDES == 1u || SYSID_REPEAT_RIGHT_1939));
+    return SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) || robot.workpoint_id || (kBaselineFirst && (SYSID_TEST_SIDES == 1u || SYSID_REPEAT_RIGHT_1939));
 }
 
 static float WorkpointSwingRad(void)
 {
-    if (SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION)
+    if (SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT))
         return kPathSwingRad;
     const float baseline = SYSID_TEST_SIDES == 1u ? HIP_LEFT_1739_SWING_DEG : HIP_RIGHT_1939_SWING_DEG;
     const float degrees = robot.workpoint_id ? kDynamicPoses[robot.workpoint_id - 1u].swing_deg : baseline;
@@ -159,7 +159,7 @@ static bool IncludeBatchTest(unsigned index)
 
 static float PositionLength(void)
 {
-    if (SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION)
+    if (SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT))
         return kPathCenterM;
     return robot.workpoint_id ? kDynamicPoses[robot.workpoint_id - 1u].length_m : HIP_SWEEP_WORK_LENGTH_M;
 }
@@ -168,8 +168,8 @@ static const unsigned kAllJoints = (1u << CHASSIS_JOINT_COUNT) - 1u;
 _Static_assert(SYSID_TEST_SIDES >= 1u && SYSID_TEST_SIDES <= 3u, "Select left, right or both legs");
 _Static_assert(SYSID_TRIAL_DIRECTION == 1 || SYSID_TRIAL_DIRECTION == -1, "Select a trial direction");
 _Static_assert(SYSID_EXPERIMENT != SYSID_HIP_BATCH || SYSID_TEST_SIDES != 3u, "Batch requires a single leg");
-_Static_assert(SYSID_EXPERIMENT != SYSID_HIP_PATH_VALIDATION || SYSID_TEST_SIDES == 1u, "Path validation requires the left leg");
-_Static_assert(SYSID_EXPERIMENT <= SYSID_HIP_PATH_VALIDATION && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
+_Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) || SYSID_TEST_SIDES == 1u, "Path validation requires the left leg");
+_Static_assert(SYSID_EXPERIMENT <= SYSID_HIP_RADIAL_VALIDATION && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
                "Select a valid trial and hip pattern");
 
 static bool WheelsConfigured(void)
@@ -191,6 +191,7 @@ static SysIdMode SelectMode(uint8_t right)
 {
     switch (SYSID_EXPERIMENT)
     {
+    case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
     case SYSID_HIP_BATCH:
         return switch_is_up(right) ? SYSID_MODE_HIP_IN_PHASE : SYSID_MODE_NONE;
@@ -391,7 +392,7 @@ static bool TrialCanStart(float parameter)
         return isfinite(half_delta);
     }
     if (SYSID_REAL_HARDWARE && (SYSID_EXPERIMENT == SYSID_HIP || SYSID_EXPERIMENT == SYSID_HIP_BATCH ||
-                               SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION) &&
+                               SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT)) &&
         SYSID_JOINT_MASK != kAllJoints)
     {
         const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
@@ -945,6 +946,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
     const float elapsed_s = (float)(now_us - start_us) * 1.0e-6f;
     switch (trial)
     {
+    case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
     case SYSID_HIP_BATCH: // The batch runner dispatches individual trials.
         robot.state = SYSID_STATE_FAULT;
@@ -1362,10 +1364,11 @@ static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
     }
     robot.workpoint_id = 1u + elapsed / kPathBlockUs;
     const float seconds = (float)(elapsed % kPathBlockUs) * 1e-6f;
-    const ValidationPose pose = ValidationPath(seconds);
+    const bool radial = SYSID_EXPERIMENT == SYSID_HIP_RADIAL_VALIDATION;
+    const ValidationPose pose = radial ? RadialValidationPath(seconds, robot.workpoint_id) : ValidationPath(seconds);
     robot.phase = pose.moving ? SYSID_PHASE_EXCITE : SYSID_PHASE_BASELINE;
     const float half_delta = 0.5f * (DeltaAtLength(kPathCenterM + pose.length_offset_m) - DeltaAtLength(kPathCenterM));
-    const bool candidate = robot.workpoint_id == 2u || robot.workpoint_id == 3u;
+    const bool candidate = radial || robot.workpoint_id == 2u || robot.workpoint_id == 3u;
     request->enabled = SYSID_REAL_HARDWARE;
     for (unsigned j = 0; j < 2u; ++j)
     {
@@ -1385,7 +1388,7 @@ static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
 static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode selected, float dial, uint64_t now_us)
 {
     const bool single_leg_sweep = (SYSID_EXPERIMENT == SYSID_HIP || SYSID_EXPERIMENT == SYSID_HIP_BATCH ||
-                                   SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION) &&
+                                   SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT)) &&
                                   SYSID_JOINT_MASK != kAllJoints;
     if (single_leg_sweep)
     {
@@ -1452,7 +1455,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
             else if (dial > 0.5f * kRemoteDialFullScale)
                 robot.hip_pattern = SYSID_HIP_BOTH_ANTI_PHASE;
         }
-        if (SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION)
+        if (SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT))
             robot.workpoint_id = 1u;
         if (!length_mode && !TrialCanStart(parameter))
         {
@@ -1468,7 +1471,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
                 PIDClear(&length_state[side].pid);
         robot.state = SYSID_REAL_HARDWARE ? SYSID_STATE_RUNNING : SYSID_STATE_DRY_RUNNING;
     }
-    if (SYSID_EXPERIMENT == SYSID_HIP_PATH_VALIDATION)
+    if (SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT))
         RunPathValidation(request, now_us);
     else if (length_mode)
         RunLegLength(request, dial);

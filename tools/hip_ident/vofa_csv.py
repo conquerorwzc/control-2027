@@ -23,7 +23,7 @@ SINGLE_HIP_SIGNALS = ("q_ref_rad", "q_rad", "qd_rad_s", "tau_preclip_nm", "tau_c
                       "tau_fb_raw", "temperature_c", "feedback_offset_us")
 WHEEL_SIGNALS = ("speed_ref_rad_s", "current_ref_a", "speed_rad_s", "current_preclip_a", "current_cmd_a",
                  "current_fb_raw", "temperature_c", "feedback_offset_us", "direct_current_mode")
-EXPERIMENT_MODES = ((1, 2, 3), (4, 5, 6), (7,), (3,), (8,), (9, 10, 11), (12,), (4, 5, 6), (4, 5, 6), (14, 15), (), (1,))
+EXPERIMENT_MODES = ((1, 2, 3), (4, 5, 6), (7,), (3,), (8,), (9, 10, 11), (12,), (4, 5, 6), (4, 5, 6), (14, 15), (), (1,), (1,))
 CONFIG_NAMES = (
     ("workpoint_hi", "workpoint_lo", "direction", "selected_parameter", "real_hardware", "config_valid",
      "joint_mask", "wheel_mask"),
@@ -248,7 +248,7 @@ def scan(reader, indices, width, start, end, keep_rows, capture_format, required
             mask = 0
         else:
             hip = capture_format == "sysid-hip"
-            experiments = (0, 3, 4, 5, 9, 11) if hip else (1, 2, 6, 7, 8)
+            experiments = (0, 3, 4, 5, 9, 11, 12) if hip else (1, 2, 6, 7, 8)
             expected_layouts = (0, 1) if hip else (2,)
             if frame.version != 3 or frame.experiment not in experiments or frame.layout not in expected_layouts:
                 note("format-mismatch",

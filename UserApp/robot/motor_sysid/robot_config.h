@@ -12,7 +12,7 @@
 #define SYSID_REAL_HARDWARE 1
 #endif
 #ifndef SYSID_EXPERIMENT
-#define SYSID_EXPERIMENT SYSID_HIP_PATH_VALIDATION // Restore SYSID_HIP_BATCH for the identification campaign.
+#define SYSID_EXPERIMENT SYSID_HIP_RADIAL_VALIDATION // Restore SYSID_HIP_BATCH for the identification campaign.
 #endif
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
