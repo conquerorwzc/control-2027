@@ -987,11 +987,17 @@ static void RunTrackedMakeup(ChassisRequest *request, float speed, uint64_t now_
     const unsigned first = CHASSIS_RIGHT_FRONT;
     const float front_error = remainderf(request->hip_position_rad[first] - leg->joint[0].q_rad, 2.0f * PI);
     const float rear_error = remainderf(request->hip_position_rad[first + 1u] - leg->joint[1].q_rad, 2.0f * PI);
-    const float differential_error = front_error - rear_error;
-    const float worst = fmaxf(fabsf(front_error), fabsf(rear_error));
+    const float swing_error = 0.5f * (front_error + rear_error);
     const bool fresh = leg->joint[0].updated && leg->joint[1].updated;
     robot.phase = SYSID_PHASE_EXCITE;
-    if (fresh && makeup_offset == endpoint && worst <= 0.020f && fabsf(differential_error) <= 0.020f &&
+    // Length and swing jointly describe the endpoint. A shared hip angle error
+    // must not reject a stationary wheel already at the requested length.
+    const float target_delta = DeltaAtLength(PositionLength()) + endpoint;
+    const float endpoint_q[2] = {target_delta, 0.0f}, zero_speed[2] = {0};
+    LegLengthState target;
+    if (fresh && makeup_offset == endpoint &&
+        LegLengthGeometry(&length_pid_config, endpoint_q, zero_speed, &target) &&
+        fabsf(leg->length_m - target.length_m) <= 0.003f && fabsf(swing_error) <= 0.022f &&
         fabsf(leg->joint[0].qd_rad_s) < 0.12f && fabsf(leg->joint[1].qd_rad_s) < 0.12f)
     {
         if (makeup_leg == last)
@@ -1009,14 +1015,22 @@ static void RunTrackedMakeup(ChassisRequest *request, float speed, uint64_t now_
         robot.state = SYSID_STATE_FINISHED;
         return;
     }
-    // Reduce lead only if the next increment would increase an existing error.
+    // Traverse the interior at the specified reference speed. Wait for the measured
+    // endpoint before reversing; the short-travel guard and stroke timeout still apply.
     const float dir = endpoint >= makeup_offset ? 1.0f : -1.0f;
-    const float lag = fmaxf(dir * differential_error, dir * sign * (axis == CHASSIS_FRONT ? front_error : rear_error));
-    const float held_error = fabsf(axis == CHASSIS_FRONT ? rear_error : front_error);
-    const float factor = float_constrain((0.040f - fmaxf(lag, held_error)) / 0.020f, 0.0f, 1.0f);
-    const float step = fresh ? speed * dt * factor : 0.0f;
-    makeup_offset = fabsf(endpoint - makeup_offset) <= step ? endpoint : makeup_offset + dir * step;
+    const float remaining = fabsf(endpoint - makeup_offset);
+    const float step = fresh ? fminf(speed * dt, remaining) : 0.0f;
+    makeup_offset = step >= remaining ? endpoint : makeup_offset + dir * step;
     BuildHipRequest(request, sign * makeup_offset);
+    if (step > 0.0f && dt > 0.0f)
+    {
+        // Chassis applies -Kd*qdot. Add Kd*qdot_ref on the driven hip only and
+        // fade it during the last 0.02 rad so holding a vertex has zero velocity demand.
+        const unsigned driven = first + axis;
+        const float taper = fminf(remaining / 0.020f, 1.0f);
+        request->hip_torque_nm[driven] += chassis_init_config.hip[driven].kd_nm_per_rad_s *
+                                          sign * dir * (step / dt) * taper;
+    }
 }
 
 static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now_us, SysIdTrial trial, int direction)
