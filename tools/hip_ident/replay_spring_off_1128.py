@@ -106,7 +106,12 @@ def static_check(folder, model, side, joints, zero):
 def read_segments(folder, side, trials=(0, 3)):
     mask = 3 if side == "left" else 12
     for source, group in itertools.groupby(locate(folder, side, trials), key=lambda s: s[0]):
-        with (folder / f"{source}.csv").open("rb") as file:
+        path = folder / f"{source}.csv"
+        if not path.exists():
+            names = {1739: "左腿_无气弹簧_静态网格与基线动态", 1818: "左腿_无气弹簧_多姿态动态初测",
+                     1841: "左腿_无气弹簧_多姿态动态补测", 1939: "右腿_无气弹簧_静态网格与多姿态动态"}
+            path = folder / (names[source] + ".csv")
+        with path.open("rb") as file:
             cursor = 1
             for _, first, last, pose, trial, axis, direction in group:
                 for _ in itertools.islice(file, first - cursor):
