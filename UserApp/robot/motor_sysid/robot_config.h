@@ -21,7 +21,7 @@
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
 #ifndef SYSID_RESUME_RIGHT_PART3
-#define SYSID_RESUME_RIGHT_PART3 1 // Right part 3: reuse the recorded grid and skip the completed front triangle.
+#define SYSID_RESUME_RIGHT_PART3 0 // Right part 3: reuse the recorded grid and skip the completed front triangle.
 #endif
 #ifndef SYSID_BATCH_PART
 #define SYSID_BATCH_PART 3 // 1..3 selects a complete three-part campaign for either leg; 0 selects the continuous batch.
@@ -98,7 +98,7 @@ static const float kRemoteDialFullScale = 660.0f;
 
 // 拨轮目标范围。机械止挡的平面腿长实测为 160.08～364.86 mm。
 static LegLengthConfig length_pid_config = {
-    .minimum_m = 0.160f,
+    .minimum_m = 0.152f,
     .maximum_m = 0.3648f,
     .damping = 5.0f,
     .torque_limit_nm = DM_T_MAX_J8009P, // 最终限幅使用各髋电机的 max_torque_nm。
