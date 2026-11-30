@@ -13,6 +13,131 @@ PLATEAUS = (4, 5, 6, 9, 15, 16, 17, 18, 21, 27)
 COASTS = (10, 13, 22, 25)
 PULSES = (12, 24)
 CHIRPS = (8, 20)
+LEGACY_LAST_POINT = 2 * STAGES_PER_DIRECTION
+RELEASE_SPEEDS = (32, 32, 52, 52, 52, 52, 32, 32, 32, 32, 52, 52)
+RELEASE_POINTS = tuple(range(58, 81, 2))
+REPEAT_STAGES = (1, 2, 3, 12, 13, 14)
+LAST_POINT = 80 + 2 * len(REPEAT_STAGES)
+COOLING_POINTS = (93, 94, 95)
+COAST_THRESHOLDS = (20, 10, 5)
+
+
+def coast_validation(point, state, running, seq, issue, rx, valid, speed, command_valid):
+    releases = {}
+    seq_step = np.diff(seq) % 65536 == 1
+    issue_step = (np.diff(issue) > 0) & (np.diff(issue) <= .003)
+    adjacent = (seq_step & issue_step & valid[:-1] & valid[1:]
+                & (np.diff(rx) > 0) & (np.diff(rx) <= .0035))
+    for p, nominal in zip(RELEASE_POINTS, RELEASE_SPEEDS):
+        rows = np.flatnonzero(running & (point == p))
+        entry = releases[str(p)] = dict(nominal_speed_rad_s=nominal, direction=None,
+                                         release_speed_rad_s=None, measured_crossings={})
+        if not len(rows):
+            entry["status"] = "missing coast"
+            continue
+        lo, last = rows[0], rows[-1]
+        direction = entry["direction"] = -1 if state[lo] & 8192 else 1
+        if (lo == 0 or not running[lo - 1] or point[lo - 1] != p - 1
+                or not command_valid[lo - 1:lo + 1].all()
+                or not seq_step[lo - 1] or not issue_step[lo - 1]):
+            entry["status"] = "missing start command"
+            continue
+        start = issue[lo]
+        entry["zero_command_time_s_from_capture_start"] = float(start)
+        indices = np.arange(lo - 1, last + 1)
+        before = indices[valid[indices] & (rx[indices] <= start)]
+        after = indices[valid[indices] & (rx[indices] >= start)]
+        if not len(before) or not len(after):
+            entry["status"] = "missing feedback at start"
+            continue
+        a, b = before[-1], after[0]
+        if not (a == b or (b == a + 1 and adjacent[a])):
+            entry["status"] = "feedback gap at start"
+            continue
+        gaps = np.flatnonzero(~adjacent[b:last])
+        end = b + gaps[0] if len(gaps) else last
+        end_reason = "feedback gap" if len(gaps) else "end of capture"
+        if not len(gaps) and last + 1 < len(point):
+            expected_next = {64: (65, 94), 72: (73, 95)}.get(p, (p + 1,))
+            if (seq_step[last] and issue_step[last] and running[last + 1]
+                    and point[last + 1] in expected_next):
+                end_reason = "end of coast"
+            else:
+                end_reason = "missing coast end"
+        initial = float(np.interp(start, rx[[a, b]], speed[[a, b]]))
+        entry.update(status="observed start", release_speed_rad_s=initial,
+                     contiguous_feedback_s=float(rx[end] - start), end_reason=end_reason)
+        elapsed = np.r_[0., rx[b:end + 1] - start]
+        velocity = direction * np.r_[initial, speed[b:end + 1]]
+        for threshold in COAST_THRESHOLDS:
+            hits = np.flatnonzero(velocity <= threshold)
+            crossing = dict(time_s=None, status="right censored",
+                            observed_until_s=float(elapsed[-1]))
+            if len(hits):
+                j = hits[0]
+                if j == 0:
+                    crossing = dict(time_s=0., status="already at or below threshold")
+                else:
+                    fraction = (velocity[j - 1] - threshold) / (velocity[j - 1] - velocity[j])
+                    crossing = dict(time_s=float(elapsed[j - 1] + fraction * (elapsed[j] - elapsed[j - 1])),
+                                    status="crossed")
+            entry["measured_crossings"][str(threshold)] = crossing
+    return releases
+
+
+def describe(values):
+    result = {"n": len(values)}
+    if values:
+        result.update(mean=float(np.mean(values)), min=float(min(values)), max=float(max(values)),
+                      sample_std=float(np.std(values, ddof=1)) if len(values) > 1 else None)
+    return result
+
+
+def summarize_releases(releases, coeff=None):
+    if coeff is not None:
+        inertia, _, _, viscous = coeff
+        for entry in releases.values():
+            if entry["release_speed_rad_s"] is None:
+                continue
+            direction = entry["direction"]
+            initial = direction * entry["release_speed_rad_s"]
+            coulomb = coeff[1 if direction > 0 else 2]
+            predicted = entry["model_threshold_times_s"] = {}
+            for threshold in COAST_THRESHOLDS:
+                if initial <= threshold:
+                    model = 0.
+                elif viscous > 0:
+                    model = inertia * np.log1p(viscous * (initial - threshold)
+                                               / (coulomb + viscous * threshold)) / viscous
+                else:
+                    model = inertia * (initial - threshold) / coulomb if coulomb > 0 else None
+                predicted[str(threshold)] = model
+    result = {}
+    for direction in (1, -1):
+        for nominal in (32, 52):
+            entries = [entry for entry in releases.values()
+                       if entry["nominal_speed_rad_s"] == nominal and entry["direction"] == direction]
+            group = result[f"{direction * nominal:+d}"] = dict(
+                n_expected=3, n_recorded=len(entries),
+                release_speed_along_direction_rad_s=describe([direction * entry["release_speed_rad_s"]
+                                                 for entry in entries if entry["release_speed_rad_s"] is not None]),
+                thresholds={})
+            for threshold in map(str, COAST_THRESHOLDS):
+                crossings = [entry["measured_crossings"].get(threshold, {}) for entry in entries]
+                times = [crossing["time_s"] for crossing in crossings if crossing.get("status") == "crossed"]
+                summary = group["thresholds"][threshold] = dict(
+                    measured_crossing_time_s=describe(times),
+                    n_right_censored=sum(crossing.get("status") == "right censored" for crossing in crossings),
+                    n_already_below=sum(crossing.get("status") == "already at or below threshold"
+                                        for crossing in crossings))
+                if coeff is not None:
+                    predictions = [entry.get("model_threshold_times_s", {}).get(threshold) for entry in entries]
+                    summary["measured_minus_model_s"] = describe([
+                        crossing["time_s"] - prediction
+                        for crossing, prediction in zip(crossings, predictions)
+                        if crossing.get("status") == "crossed" and prediction is not None
+                    ])
+    return result
 
 
 def speed_coverage(d, ticks, channel, running):
@@ -55,20 +180,27 @@ def wheel_fit(d, ticks, channel, kt):
     point = code >> 8
     running = ((state & 15) == 4) & ((state >> 4 & 15) == 15)
     stage = (point - 1) % STAGES_PER_DIRECTION + 1
+    legacy = (point >= 1) & (point <= LEGACY_LAST_POINT)
+    release = np.isin(point, RELEASE_POINTS)
+    cooling = np.isin(point, COOLING_POINTS)
+    repeat = (point > RELEASE_POINTS[-1]) & (point <= LAST_POINT)
+    stage[~legacy] = 0
+    stage[repeat] = np.asarray(REPEAT_STAGES)[(point[repeat] - 81) % len(REPEAT_STAGES)]
     bit = 16 if channel == 7 else 32
     issue = ticks + d[:, 6] * 1e-6
     rx = ticks + d[:, channel + 7] * 1e-6
     current = d[:, channel + 4]
     speed = d[:, channel + 2]
     direct = d[:, channel + 8] == 1
-    direct_stages = np.isin(stage, (2, *COASTS, *PULSES))
+    direct_stages = release | cooling | np.isin(stage, (2, *COASTS, *PULSES))
     if np.any(running & (direct != direct_stages)):
         raise ValueError("telemetry current/speed mode disagrees with schedule")
-    if np.any(running & np.isin(stage, COASTS) & (abs(current) > .002)):
-        raise ValueError("nonzero current command during coast")
-    valid = (running & ((flags & bit) != 0) & (((flags >> 12) & bit) != 0)
-             & (((flags >> 18) & 48) == 48) & ((flags & 256) == 0)
-             & (d[:, 6] > -16000000) & (d[:, channel + 7] > -16000000))
+    if np.any(running & (release | cooling | np.isin(stage, COASTS)) & (abs(current) > .002)):
+        raise ValueError("nonzero current command during coast or cooling")
+    command_valid = running & (((flags >> 18) & 48) == 48) & (d[:, 6] > -16000000)
+    feedback_valid = (command_valid & ((flags & bit) != 0) & (((flags >> 12) & bit) != 0)
+                      & (d[:, channel + 7] > -16000000))
+    valid = feedback_valid & ((flags & 256) == 0)
     # No integration across lost commands, stale CAN samples or mode changes.
     high_step_change = (stage[1:] == 21) & (np.diff(d[:, channel]) != 0)
     breaks = ((np.diff(seq) % 65536 != 1) | (np.diff(point) != 0) | (np.diff(valid) != 0) | high_step_change
@@ -77,6 +209,7 @@ def wheel_fit(d, ticks, channel, kt):
     edges = np.r_[0, np.flatnonzero(breaks) + 1, len(d)]
     design, target, labels = [], [], []
     starts, coast_raw, pulse_response, plateaus = {}, {}, {}, {}
+    repeated_breakaway, repeated_pulses = {}, {}
     for lo, hi in zip(edges[:-1], edges[1:]):
         if not valid[lo] or hi - lo < 2:
             continue
@@ -92,8 +225,12 @@ def wheel_fit(d, ticks, channel, kt):
                 while onset > lo and speed[onset - 1] * direction >= .25:
                     onset -= 1
                 if speed[onset] * direction >= .25 and rx[last] - rx[onset] >= .050:
-                    starts[str(direction)] = dict(onset_command_a=float(current[onset]),
-                                                  confirmation_command_a=float(current[last]))
+                    entry = dict(onset_command_a=float(current[onset]),
+                                 confirmation_command_a=float(current[last]))
+                    if legacy[lo]:
+                        starts[str(direction)] = entry
+                    else:
+                        repeated_breakaway[int(point[lo])] = entry
         if (seg in PULSES and lo >= 12 and not direct[lo-12:lo].any()
                 and np.all(d[lo-12:lo, channel] == 0) and valid[lo-12:lo].all()
                 and np.all(np.diff(seq[lo-12:lo+1]) % 65536 == 1)
@@ -113,12 +250,15 @@ def wheel_fit(d, ticks, channel, kt):
                                              & (response[1:] >= frac * span))
                     if len(reached):
                         entry[f"command_to_feedback_t{int(100*frac)}_ms"] = float(elapsed[reached[0]] * 1e3)
-                pulse_response[str(point[lo])] = entry
-        if seg in COASTS:
+                if legacy[lo]:
+                    pulse_response[str(point[lo])] = entry
+                else:
+                    repeated_pulses[int(point[lo])] = entry
+        if legacy[lo] and seg in COASTS:
             # Report actual torque-current feedback counts once drive transients decay.
             moving = (rx[lo:hi] > issue[lo] + .020) & (abs(speed[lo:hi]) > .4)
             coast_raw.setdefault(int(point[lo]), []).extend(d[lo:hi, channel + 5][moving])
-        if seg not in (*PLATEAUS, *CHIRPS, *COASTS, *PULSES):
+        if not legacy[lo] or seg not in (*PLATEAUS, *CHIRPS, *COASTS, *PULSES):
             continue
         # Current is the post-quantization command; integrate its ZOH at feedback times.
         ic = issue[lo:hi]
@@ -159,6 +299,36 @@ def wheel_fit(d, ticks, channel, kt):
                   moving_coast_feedback_raw={str(p): {"median": float(np.median(v)),
                                                      "abs_p95": float(np.quantile(np.abs(v), .95))}
                                              for p,v in coast_raw.items() if len(v)})
+    if np.any(running & (point > LEGACY_LAST_POINT)):
+        releases = coast_validation(point, state, running, seq, issue, rx, feedback_valid, speed, command_valid)
+        result["validation"] = dict(coast_releases_by_point=releases,
+                                    coast_repeatability_by_signed_target=summarize_releases(releases),
+                                    breakaway_repeats_by_point={}, pulse_repeats_by_point={})
+        if np.any(running & cooling):
+            result["validation"]["cooling_by_point"] = {}
+            for p in COOLING_POINTS:
+                samples = np.flatnonzero(feedback_valid & (point == p))
+                entry = {"n_fresh_samples": len(samples)}
+                if len(samples):
+                    first, last = samples[0], samples[-1]
+                    entry.update(first_observed_temperature_c=float(d[first, channel + 6]),
+                                 last_observed_temperature_c=float(d[last, channel + 6]),
+                                 observed_span_s=float(rx[last] - rx[first]))
+                result["validation"]["cooling_by_point"][str(p)] = entry
+        for p in (82, 84, 88, 90):
+            rows = np.flatnonzero(running & (point == p))
+            direction = (-1 if state[rows[0]] & 8192 else 1) if len(rows) else None
+            original_offset = STAGES_PER_DIRECTION if direction == -1 else 0
+            original = int(stage[rows[0]]) + original_offset if len(rows) else None
+            if p in (82, 88):
+                entries = result["validation"]["breakaway_repeats_by_point"]
+                repeated, baseline = repeated_breakaway.get(p), starts.get(str(direction))
+            else:
+                entries = result["validation"]["pulse_repeats_by_point"]
+                repeated, baseline = repeated_pulses.get(p), pulse_response.get(str(original))
+            entries[str(p)] = dict(direction=direction, original_point=original, original=baseline,
+                                   repeat=repeated, status=("measured" if repeated is not None else
+                                                           "insufficient data" if len(rows) else "missing"))
     result["plateaus"] = {}
     for p, samples in plateaus.items():
         v, amp, raw = np.concatenate(samples).T
@@ -179,6 +349,8 @@ def wheel_fit(d, ticks, channel, kt):
                   assumed_wheel_K_Nm_per_A=kt, estimated_total_wheel_side_inertia_kg_m2=float(kt * coeff[0]),
                   estimated_coulomb_pos_neg_nm=(kt * coeff[1:3]).tolist(),
                   estimated_viscous_nm_s_per_rad=float(kt * coeff[3]))
+    if "validation" in result:
+        result["validation"]["coast_repeatability_by_signed_target"] = summarize_releases(releases, coeff)
     return result
 
 
@@ -202,12 +374,14 @@ def main():
         parser.error("expected a single dual-wheel identification run (trial 15)")
     clock = (d[:, 1].astype(np.int64) << 16) + d[:, 2].astype(np.int64)
     ticks = np.r_[0, np.cumsum(np.diff(clock) % 2**32)] * 1e-6
-    last = 2 * STAGES_PER_DIRECTION
-    complete = (set(code[running] >> 8) == set(range(1, last + 1))
-                and np.any(trial & ((state & 15) == 5) & ((code >> 8) == last)))
+    points = set(code[running] >> 8)
+    finished = trial & ((state & 15) == 5)
+    legacy_reached = (set(range(1, LEGACY_LAST_POINT + 1)) <= points
+                      or max(points) > LEGACY_LAST_POINT
+                      or np.any(finished & ((code >> 8) >= LEGACY_LAST_POINT)))
     result = {}
     for side, col in (("left", 7), ("right", 16)):
-        if complete:
+        if legacy_reached:
             result[side] = wheel_fit(d, ticks, col, args.wheel_kt)
         else:
             result[side] = dict(status="incomplete run; measured speed coverage only",
