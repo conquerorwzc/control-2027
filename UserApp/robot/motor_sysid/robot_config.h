@@ -89,7 +89,7 @@
 #define HIP_GRID_SWING_RAD 0.18f
 #define WHEEL_SWEEP_RAD_S 10.0f       // 轮端速度参考峰值，对应策略速度动作 ±1。
 #define WHEEL_SPEED_KP_A_PER_RAD_S 0.5f // 首次空载辨识增益，10 rad/s 速度误差对应 5 A。
-#define WHEEL_MAX_SPEED_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 65.0f : 20.0f) // 24 V 换比空载估算约 61.5 rad/s。
+#define WHEEL_MAX_SPEED_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? INFINITY : 20.0f) // 试验 15 以实测确定最高轮速。
 #define WHEEL_MAX_REFERENCE_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 83.0f : WHEEL_MAX_SPEED_RAD_S)
 #define WHEEL_MAX_CURRENT_A CHASSIS_C620_MAX_CURRENT_A // 每轮使用 C620 CAN 转矩电流的完整量程。
 #define WHEEL_REDUCTION (268.0f / 17.0f)
