@@ -37,6 +37,7 @@ def firmware_reference(compiler, protocol="path", block=1):
         exe = c.with_suffix(".exe")
         header, evaluate, duration = {
             "path": ("validation_path.h", "ValidationPath(us*1e-6f)", "kPathBlockUs"),
+            "wheel_pd": ("validation_path.h", "ValidationPath(us*1e-6f)", "kPathBlockUs"),
             "radial": (
                 "radial_validation_path.h",
                 f"RadialValidationPath(us*1e-6f, {block}u)",
@@ -59,6 +60,7 @@ int main(void) {
     return 0;
 }""".replace("BLOCK_US", duration)
             .replace("PATH_HEADER", header)
+            .replace("kPathCenterM", "kWheelOnCenterM" if protocol == "wheel_pd" else "kPathCenterM")
             .replace("EVALUATE_PATH", evaluate),
             encoding="ascii",
         )
@@ -84,21 +86,23 @@ int main(void) {
     return t, np.column_stack([mean + half, mean - half]), moving
 
 
-def cad_table(cad, side="left"):
+def cad_table(cad, side="left", *, wheels_installed=False):
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "on.xml"
         prepare(cad, p, installed=True)
-        tree = ET.parse(p)
-        for wheel_side in ["left", "right"]:
-            it = tree.find(f".//body[@name='{wheel_side}_drive_wheel']/inertial")
-            it.set("mass", "1e-6")
-            it.set("diaginertia", "1e-9 1e-9 1e-9")
-            it.attrib.pop("fullinertia", None)
-        tree.write(p, encoding="utf-8")
+        if not wheels_installed:
+            tree = ET.parse(p)
+            for wheel_side in ["left", "right"]:
+                it = tree.find(f".//body[@name='{wheel_side}_drive_wheel']/inertial")
+                it.set("mass", "1e-6")
+                it.set("diaginertia", "1e-9 1e-9 1e-9")
+                it.attrib.pop("fullinertia", None)
+            tree.write(p, encoding="utf-8")
         model = mj.MjModel.from_xml_path(str(p))
     joints = [side + "_front", side + "_rear"]
     zero = geometry(model, side)
     slide = model.joint(side + "_spring_barrel_joint")
+    wheel_dof = model.joint(side + "_drive_wheel_joint").dofadr[0]
     rows = []
     for delta in np.linspace(-2.91, -1.42, 250):
         state = []
@@ -112,9 +116,15 @@ def cad_table(cad, side="left"):
                 break
             mass = np.zeros((model.nv, model.nv))
             mj.mj_fullM(model, data, mass)
+            hip_mass = T.T @ mass @ T
+            if wheels_installed:
+                # The balanced wheel can spin about its unpowered axle. Eliminate its
+                # free acceleration instead of locking its polar inertia to the carrier.
+                coupling = mass[wheel_dof] @ T
+                hip_mass -= np.outer(coupling, coupling) / mass[wheel_dof, wheel_dof]
             state.append(
                 (
-                    T.T @ mass @ T,
+                    hip_mass,
                     -T.T @ data.qfrc_bias,
                     data.qpos[slide.qposadr[0]],
                     T[slide.dofadr[0]],
@@ -269,7 +279,8 @@ def predict(args):
     out.mkdir(parents=True, exist_ok=False)
     fit = json.loads(args.fit.read_text(encoding="utf-8"))
     protocol = args.protocol
-    right = protocol == "right"
+    wheel_on = protocol in ("wheel_pd_left", "wheel_pd_right")
+    right = protocol in ("right", "wheel_pd_right")
     side = "right" if right else "left"
     joints = [side + "_front", side + "_rear"]
     direction = None
@@ -288,6 +299,13 @@ def predict(args):
         f = fit["friction_refit"]
         drive = {j: fit["no_spring_prior"][j]["effective_drive"] for j in joints}
         gains = [(52, 2.5)] * 4 if protocol == "radial" else GAINS
+    if wheel_on:
+        gains = [(48, 3)] if right else [(52, 2.5)]
+        if not right:
+            if args.direction_fit is None:
+                raise ValueError("wheel_pd_left requires --direction-fit from the independent left load identification")
+            fitted = json.loads(args.direction_fit.read_text(encoding="utf-8"))
+            direction = {key: fitted[key] for key in ("width_rad", "bias_nm", "amplitude_nm")}
     pars = dict(
         coulomb=[f[j]["coulomb_nm"] for j in joints],
         viscous=[f[j]["viscous_nm_s_rad"] for j in joints],
@@ -298,18 +316,30 @@ def predict(args):
         lag_s=[drive[j]["time_constant_us"] * 1e-6 for j in joints],
         delay_s=[drive[j]["delay_us"] * 1e-6 for j in joints],
     )
-    table = cad_table(args.cad, side)
+    table = cad_table(args.cad, side, wheels_installed=wheel_on)
     np.save(out / "cad_table.npy", table)
     leg = validation_model(table, pars, direction)
-    passes = [firmware_reference(args.cc, protocol, b) for b in range(1, 5)]
+    passes = [firmware_reference(args.cc, "wheel_pd" if wheel_on else protocol, b)
+              for b in range(1, len(gains) + 1)]
     block_s = len(passes[0][0]) * PERIOD
     t = np.concatenate([time + block_s * i for i, (time, _, _) in enumerate(passes)])
     ref = np.concatenate([q for _, q, _ in passes])
     move = np.concatenate([moving for _, _, moving in passes])
-    gain = np.repeat(np.arange(1, 5), len(passes[0][0]))
-    _, bias = leg.coefficients(ref[0])
-    bias = np.broadcast_to(bias, ref.shape)
-    traj = leg.simulate(t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains)
+    gain = np.repeat(np.arange(1, len(gains) + 1), len(passes[0][0]))
+    if wheel_on:
+        # The natural mechanical stop is outside the CAD interpolation range. Initialize
+        # the blind forecast from the long side, then settle on pure PD before scoring.
+        half = -np.arccos((0.330**2 + 0.210**2 - 0.248**2) / (2 * 0.210 * 0.330))
+        initial = ref[0].mean() + SIGN * half
+        warm = np.repeat(ref[:1], round(2.0 / PERIOD), axis=0)
+        all_ref = np.vstack([warm, ref])
+        bias = np.zeros_like(ref)
+        traj = leg.simulate(np.arange(len(all_ref)) * PERIOD, all_ref, np.zeros_like(all_ref),
+                            np.ones(len(all_ref)), initial, np.zeros(2), np.zeros(2), gains)[len(warm):]
+    else:
+        _, bias = leg.coefficients(ref[0])
+        bias = np.broadcast_to(bias, ref.shape)
+        traj = leg.simulate(t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains)
     xy = wheel(traj[:, :2])
     mat = np.column_stack([gain, t, move, ref, traj, xy])
     np.savetxt(
@@ -324,7 +354,7 @@ def predict(args):
         parameters=pars,
         gains=gains,
         protocol=protocol,
-        trial={"path": 11, "radial": 12, "right": 13}[protocol],
+        trial=14 if wheel_on else {"path": 11, "radial": 12, "right": 13}[protocol],
         side=side,
         block_s=block_s,
         direction_load=direction,
@@ -342,7 +372,20 @@ def predict(args):
             "nominal starts balanced at commanded center",
         ],
     )
-    if right:
+    if wheel_on:
+        wheel_inertia = ET.parse(args.cad / "wheel_leg_1127_battery.xml").find(
+            f".//body[@name='{side}_drive_wheel']/inertial")
+        manifest["wheel_mass_kg"] = float(wheel_inertia.get("mass"))
+        manifest["assumptions"] = [
+            "Fixed base, gas spring and full CAD wheel installed; wheel drive disabled, no ground contact.",
+            "Balanced wheel, free axle; bearing and gearbox drag on wheel spin not identified.",
+            "Zero motor feedforward throughout; passive direction memory and identified drive response.",
+            "Blind 30 s forecast starts after a modeled two-second pure-PD settling from 330 mm, at 6 deg. "
+            "The 4 s hardware approach from the hanging stop is outside the forecast.",
+        ]
+        if not right:
+            manifest["direction_fit_sha256"] = sha(args.direction_fit)
+    elif right:
         baseline = Leg(table, pars).simulate(
             t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains
         )
@@ -412,14 +455,18 @@ def score(args):
     phase = state >> 10 & 7
     block = v[:, 4] >> 8
     flags = v[:, 5]
+    wheel_on = manifest["trial"] == 14
+    last_block = len(manifest["gains"])
     selected = (
         running
         & np.isin(phase, [1, 2])
-        & np.isin(block, [1, 2, 3, 4])
+        & (block >= 1) & (block <= last_block)
         & ((v[:, 4] & 255) == 1)
     )
     if not np.any(selected):
         raise ValueError("no running frames matching frozen trial and side")
+    if wheel_on and np.any(np.abs(d[running, 25:27]) > 1e-5):
+        raise ValueError("wheel-on pure-PD recording contains nonzero holding feedforward")
     # Separate sessions if re-armed, even when VOFA captured both in one file.
     runs = np.cumsum(running & ~np.r_[False, running[:-1]])
     tick = (v[:, 1] << 16) + v[:, 2]
@@ -479,7 +526,7 @@ def score(args):
             ]
         )
         ref = d[w][:, [7, 16]]
-        bias = d[w, 25:27]
+        bias = np.zeros_like(ref) if wheel_on else d[w, 25:27]
         gain = block[w]
         # Gaps invalidate reversal history. Each conditional fragment starts with neutral memory.
         leg = validation_model(
@@ -538,11 +585,20 @@ def score(args):
         selected_rows=int(selected.sum()),
         fragments=segment,
         actual_finished_sessions=list(
-            map(int, np.unique(runs[tag & ((state & 15) == 5) & (block == 4)]))
+            map(int, np.unique(runs[tag & ((state & 15) == 5) & (block == last_block)]))
         ),
         fault_sessions=list(map(int, np.unique(runs[tag & ((state & 15) == 6)]))),
         scores=[],
     )
+    if wheel_on:
+        evaluated = valid & ((flags >> 18) == motor_mask)
+        kp, kd = manifest["gains"][0]
+        angle_error = (d[evaluated][:, [7, 16]] - d[evaluated][:, [8, 17]] + np.pi) % (2 * np.pi) - np.pi
+        computed = kp * angle_error - kd * d[evaluated][:, [9, 18]]
+        pd_error = np.abs(computed - d[evaluated][:, [10, 19]])
+        report["pure_pd_command_max_difference_nm"] = pd_error.max(axis=0).tolist()
+        if np.any(pd_error > 0.02):  # VOFA decimal export quantizes both angles before comparison.
+            raise ValueError("Recorded preclip torque disagrees with the specified pure PD gains")
     nominal = np.loadtxt(out / "nominal_prediction.csv", delimiter=",", skiprows=1)
     if manifest.get("centerline_prediction_sha256"):
         baseline_path = out / "centerline_prediction.csv"
@@ -565,7 +621,7 @@ def score(args):
         ):
             continue
         aligned_sessions.add(session)
-        for b in range(1, 5):
+        for b in range(1, last_block + 1):
             w = (
                 (a[:, 0] == session)
                 & (a[:, 3] == b)
@@ -612,6 +668,37 @@ def score(args):
                     ),
                 )
             )
+            if wheel_on:
+                # Compare the frozen forecast with a continuous replay initialized once.
+                # Missing observations never reset either simulated trajectory.
+                first_obs = a[w][0]
+                initial_t = first_obs[4]
+                following = nominal[:, 1] > initial_t + 1e-7
+                replay_t = np.r_[initial_t, nominal[following, 1]]
+                replay_ref = np.vstack([expected[0], nominal[following, 3:5]])
+                leg = validation_model(table, manifest["parameters"], manifest["direction_load"])
+                # Reconstruct memory from the observed setup only; after the first
+                # scored state, the model evolves without measured poses or torques.
+                setup = (runs == session) & running & (phase == 5) & fresh
+                setup_idx = np.flatnonzero(setup)
+                if len(setup_idx):
+                    delta = (d[setup_idx, 8] - d[setup_idx, 17] + np.pi) % (2 * np.pi) - np.pi
+                    for i in range(1, len(delta)):
+                        prev = setup_idx[i - 1]
+                        if setup_idx[i] != prev + 1 or seqdiff[prev] != 1 or issue[prev + 1] - issue[prev] > 0.003:
+                            leg.z = 0.0
+                        else:
+                            leg.z = float(np.clip(leg.z + (delta[i] - delta[i - 1]) / leg.width, -1, 1))
+                seeded = leg.simulate(replay_t, replay_ref, np.zeros_like(replay_ref), np.ones(len(replay_t)),
+                                      first_obs[16:18], first_obs[18:20], first_obs[20:22], manifest["gains"])
+                seeded_xy = wheel(seeded[:, :2])
+                aligned_xy = np.column_stack([np.interp(time, replay_t, axis) for axis in seeded_xy.T])
+                report.setdefault("wheel_on_continuous", []).append({
+                    "session": int(session), "seed_time_s": float(initial_t),
+                    "reference_max_difference_rad": float(np.max(np.abs(wrap(expected - a[w, 6:8])))),
+                    "blind": wheel_errors(predicted[:, 4:6], a[w, 22:24], a[w, 5]),
+                    "single_initial_state": wheel_errors(aligned_xy, a[w, 22:24], a[w, 5]),
+                })
             if "direction_load_comparison" in report:
                 dynamic = a[w, 5] == 1
                 if dynamic.any():
@@ -785,6 +872,22 @@ def score(args):
     )
 
 
+def wheel_errors(predicted, observed, moving):
+    gap = 1000 * np.linalg.norm(predicted - observed, axis=1)
+    length = 1000 * (np.linalg.norm(predicted, axis=1) - np.linalg.norm(observed, axis=1))
+    angle = np.arctan2(*predicted.T) - np.arctan2(*observed.T)
+    angle = np.rad2deg((angle + np.pi) % (2 * np.pi) - np.pi)
+    result = {}
+    for phase, mask in (("dynamic", moving == 1), ("static", moving == 0)):
+        if mask.any():
+            result[phase] = dict(samples=int(mask.sum()), wheel_rmse_mm=float(np.mean(gap[mask]**2)**0.5),
+                                 wheel_p95_mm=float(np.quantile(gap[mask], .95)),
+                                 signed_length_mean_mm=float(np.mean(length[mask])),
+                                 length_rmse_mm=float(np.mean(length[mask]**2)**0.5),
+                                 swing_rmse_deg=float(np.mean(angle[mask]**2)**0.5))
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     command = parser.add_subparsers(dest="action", required=True)
@@ -793,7 +896,8 @@ if __name__ == "__main__":
     p.add_argument("cad", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--protocol", choices=("path", "radial", "right"), default="path")
+    p.add_argument("--protocol", choices=("path", "radial", "right", "wheel_pd_left", "wheel_pd_right"), default="path")
+    p.add_argument("--direction-fit", type=Path, help="Left-leg load-memory fit for wheel_pd_left")
     p = command.add_parser("score")
     p.add_argument("out", type=Path)
     p.add_argument("csv", type=Path)

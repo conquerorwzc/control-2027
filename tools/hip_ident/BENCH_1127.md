@@ -1,5 +1,13 @@
 # 1127 电池版 · 无簧单腿台架采集
 
+### 完整轮组带簧架空纯 PD 对照
+
+`SYSID_WHEEL_ON_PURE_PD` 是试验 14，默认右腿。轮子离地、底盘固定、轮电机不使能。右腿前后髋均为 48/3，左腿为 52/2.5。开启 VOFA 后由非双上拨到双上，从当前关节角平滑进入给定目标用时 4 s，保持 2 s，随后运行一遍 30 s 闭合路径。就位和记录阶段均只发送位置目标。右腿完成时 I3=445669、I4=257，导出 I0～I26。
+
+采前运行 `python tools/hip_ident/validate_left_path.py predict <右腿辨识参数.json> <1127 CAD目录> <新输出目录> --protocol wheel_pd_right`。如需左腿，选 `wheel_pd_left`，并用 `--direction-fit` 传入左腿方向负载独立验证 JSON。模型保留完整 CAD 轮组和气弹簧。名义预测从长侧初始化，给零前馈的固定位置目标稳定后评估正式轨迹。
+
+采后运行 `python tools/hip_ident/validate_left_path.py score <同一输出目录> <CSV>`。查看 `scores.json` 的 `actual_finished_sessions`、`fault_sessions` 和 `wheel_on_continuous`。后者给出采前预测、以及从正式段首个有效状态连续推演的独立结果，分别统计动态和静态的轮心 RMS、P95、腿长偏差与摆角误差。采集应包含从就位末尾到正式段的切换。评分会核对旧试验号、配平通道和原始 PD 力矩。
+
 ### 右腿新轨迹预测与独立采集
 
 SYSID_RIGHT_PATH_VALIDATION 限右腿，原 SYSID_HIP_BATCH 及两套左腿验证选择仍可使用。中心 268 mm、6°。每遍 38 s，前 30 s 复用闭合路径，最后 8 s 追加固定长度的同向摆动（速度平台 ±0.625 和 ±1.0 rad/s）。4 遍分别为 40/2、48/3、48/3、40/2。双上前开始记录；结束 I3=445653、I4=1025，再留 2 s。导出 I0～I26。仿真方向负载不写入实车前馈。
