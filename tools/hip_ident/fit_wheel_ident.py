@@ -258,7 +258,11 @@ def wheel_fit(d, ticks, channel, kt):
             # Report actual torque-current feedback counts once drive transients decay.
             moving = (rx[lo:hi] > issue[lo] + .020) & (abs(speed[lo:hi]) > .4)
             coast_raw.setdefault(int(point[lo]), []).extend(d[lo:hi, channel + 5][moving])
-        if not legacy[lo] or seg not in (*PLATEAUS, *CHIRPS, *COASTS, *PULSES):
+        # A repeated 2.5 A pulse can replace a primary pulse lost in transport.
+        # Keep the original split when the primary has any accepted window.
+        if not legacy[lo] and point[lo] not in (84, 90):
+            continue
+        if seg not in (*PLATEAUS, *CHIRPS, *COASTS, *PULSES):
             continue
         # Current is the post-quantization command; integrate its ZOH at feedback times.
         ic = issue[lo:hi]
@@ -291,9 +295,20 @@ def wheel_fit(d, ticks, channel, kt):
                 labels.append(int(point[lo]))
             i = j
     x, y, labels = np.asarray(design), np.asarray(target), np.asarray(labels)
+    used_repeats = {}
+    keep = np.ones(len(labels), dtype=bool)
+    for primary, duplicate in ((12, 84), (40, 90)):
+        repeated = labels == duplicate
+        if not np.any(labels == primary) and repeated.any():
+            used_repeats[str(primary)] = duplicate
+            labels[repeated] = primary
+        else:
+            keep &= ~repeated
+    x, y, labels = x[keep], y[keep], labels[keep]
     seg = (labels - 1) % STAGES_PER_DIRECTION + 1
     fit = ~np.isin(seg, (*CHIRPS, 24))  # Hold out both chirps and the stronger acceleration.
     result = dict(speed_coverage=speed_coverage(d, ticks, channel, running),
+                  substitute_pulse_points=used_repeats,
                   breakaway=starts, current_pulse_response=pulse_response,
                   windows_by_point={str(p): int(sum(labels == p)) for p in np.unique(labels)},
                   moving_coast_feedback_raw={str(p): {"median": float(np.median(v)),
