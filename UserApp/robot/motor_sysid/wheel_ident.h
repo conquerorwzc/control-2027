@@ -6,7 +6,7 @@
 typedef enum
 {
     WHEEL_SPEED_HOLD, WHEEL_BREAKAWAY, WHEEL_SPEED_CHIRP, WHEEL_FAST_CHIRP, WHEEL_CURRENT_PULSE, WHEEL_ZERO_CURRENT,
-    WHEEL_HIGH_DEMAND
+    WHEEL_HIGH_DEMAND, WHEEL_REST
 } WheelSegmentKind;
 
 typedef struct
@@ -36,6 +36,46 @@ static const WheelSegment kWheelIdentSegments[] = {
 };
 enum { kWheelIdentStages = sizeof(kWheelIdentSegments) / sizeof(kWheelIdentSegments[0]) };
 
+// Extension IDs follow the original 56 so previously recorded CSVs stay decodable.
+// Reverse the order on the middle pass to spread speed and direction over temperature.
+static const int kCoastStarts[] = {32, -32, 52, -52, -52, 52, -32, 32, 32, -32, 52, -52};
+static const unsigned kRepeatIndices[] = {0, 1, 2, 11, 12, 13}; // Same ramp and 2.5 A pulse as the first pass.
+enum {
+    kOriginalPoints = 2 * kWheelIdentStages,
+    kLastCoastPoint = kOriginalPoints + 2 * sizeof(kCoastStarts) / sizeof(kCoastStarts[0]),
+    kRepeatCount = sizeof(kRepeatIndices) / sizeof(kRepeatIndices[0]),
+    kLastWheelPoint = kLastCoastPoint + 2 * kRepeatCount,
+    kCoolingStops = 3
+};
+_Static_assert(kLastWheelPoint + kCoolingStops <= UINT8_MAX, "wheel point must fit telemetry");
+
+static inline WheelSegment WheelIdentSegment(unsigned point)
+{
+    if (point > kLastWheelPoint)
+        return (WheelSegment){30000u, WHEEL_REST, 0};
+    if (point <= kOriginalPoints)
+        return kWheelIdentSegments[(point - 1u) % kWheelIdentStages];
+    if (point <= kLastCoastPoint)
+    {
+        const int signed_speed = kCoastStarts[(point - kOriginalPoints - 1u) / 2u];
+        const float speed = fabsf((float)signed_speed);
+        return (point & 1u) ? (WheelSegment){2500, WHEEL_SPEED_HOLD, speed} :
+               (WheelSegment){speed == 32.0f ? 6000u : 8000u, WHEEL_ZERO_CURRENT, 0};
+    }
+    return kWheelIdentSegments[kRepeatIndices[(point - kLastCoastPoint - 1u) % kRepeatCount]];
+}
+
+static inline int WheelIdentSign(unsigned point)
+{
+    if (point > kLastWheelPoint)
+        return 1;
+    if (point <= kOriginalPoints)
+        return point <= kWheelIdentStages ? 1 : -1;
+    if (point <= kLastCoastPoint)
+        return kCoastStarts[(point - kOriginalPoints - 1u) / 2u] > 0 ? 1 : -1;
+    return point <= kLastCoastPoint + kRepeatCount ? 1 : -1;
+}
+
 // Return zero at completion. All boundaries use the board clock, including the 80 ms pulse.
 static inline unsigned WheelIdentStage(uint64_t elapsed_us, float *local_s)
 {
@@ -60,6 +100,29 @@ static inline unsigned WheelIdentStage(uint64_t elapsed_us, float *local_s)
             }
         }
         first = ends[group];
+    }
+    for (unsigned point = kOriginalPoints + 1u; point <= kLastWheelPoint; ++point)
+    {
+        // Take a direct-zero rest before each round of four validation coasts.
+        const unsigned offset = point - kOriginalPoints - 1u;
+        if (point <= kLastCoastPoint && offset % 8u == 0)
+        {
+            const unsigned rest = kLastWheelPoint + 1u + offset / 8u;
+            const unsigned duration_us = 1000u * WheelIdentSegment(rest).duration_ms;
+            if (elapsed_us < duration_us)
+            {
+                *local_s = (float)elapsed_us * 1.0e-6f;
+                return rest;
+            }
+            elapsed_us -= duration_us;
+        }
+        const unsigned duration_us = 1000u * WheelIdentSegment(point).duration_ms;
+        if (elapsed_us < duration_us)
+        {
+            *local_s = (float)elapsed_us * 1.0e-6f;
+            return point;
+        }
+        elapsed_us -= duration_us;
     }
     return 0u;
 }

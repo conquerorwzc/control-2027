@@ -131,7 +131,7 @@ def read_frame(row, indices, fields=FIELDS):
     if fields == SYSID_FIELDS:
         workpoint, values[4] = divmod(values[4], 256)
         paired_hold = 7 <= workpoint <= 206 and values[4] == 14 and ((values[3] >> 4) & 15) == 9
-        wheel_campaign = ((values[3] >> 4) & 15) == 15 and workpoint <= 56
+        wheel_campaign = ((values[3] >> 4) & 15) == 15 and workpoint <= 95
         if workpoint > 6 and not (paired_hold or wheel_campaign):
             raise ValueError(f"unknown workpoint {workpoint}")
     return Frame(*values[:6], tuple(values[6:]), workpoint)

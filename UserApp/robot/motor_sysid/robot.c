@@ -546,20 +546,20 @@ static void RunWheelIdent(ChassisRequest *request, uint64_t now_us, int first_di
         robot.state = SYSID_STATE_FINISHED;
         return;
     }
-    const WheelSegment *stage = &kWheelIdentSegments[(point - 1u) % kWheelIdentStages];
-    const int direction = point <= kWheelIdentStages ? first_direction : -first_direction;
-    if (point != robot.workpoint_id && stage->kind == WHEEL_BREAKAWAY)
+    const WheelSegment stage = WheelIdentSegment(point);
+    const int direction = first_direction * WheelIdentSign(point);
+    if (point != robot.workpoint_id && stage.kind == WHEEL_BREAKAWAY)
     {
         memset(moving_since, 0, sizeof(moving_since));
         memset(started, 0, sizeof(started));
     }
     robot.workpoint_id = point;
-    const bool current_mode = stage->kind == WHEEL_BREAKAWAY || stage->kind == WHEEL_CURRENT_PULSE ||
-                              stage->kind == WHEEL_ZERO_CURRENT;
-    robot.phase = stage->kind == WHEEL_ZERO_CURRENT ? SYSID_PHASE_RECOVERY :
-                  stage->kind == WHEEL_SPEED_HOLD && stage->value == 0 ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
-    BuildWheelRequest(request, direction * WheelIdentReference(stage, t), current_mode);
-    if (stage->kind != WHEEL_BREAKAWAY || !SYSID_REAL_HARDWARE)
+    const bool current_mode = stage.kind == WHEEL_BREAKAWAY || stage.kind == WHEEL_CURRENT_PULSE ||
+                              stage.kind == WHEEL_ZERO_CURRENT || stage.kind == WHEEL_REST;
+    robot.phase = stage.kind == WHEEL_ZERO_CURRENT || stage.kind == WHEEL_REST ? SYSID_PHASE_RECOVERY :
+                  stage.kind == WHEEL_SPEED_HOLD && stage.value == 0 ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
+    BuildWheelRequest(request, direction * WheelIdentReference(&stage, t), current_mode);
+    if (stage.kind != WHEEL_BREAKAWAY || !SYSID_REAL_HARDWARE)
         return;
     // Stop each ramp independently after sustained motion, so the first wheel
     // can coast while the other is still measuring its breakaway current.
@@ -1809,8 +1809,8 @@ void RobotTask(void)
     }
     else
     {
-        const int direction = SYSID_EXPERIMENT == SYSID_WHEEL_IDENT && robot.workpoint_id > kWheelIdentStages ?
-                              -SYSID_TRIAL_DIRECTION : SYSID_TRIAL_DIRECTION;
+        const int direction = SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ?
+                              SYSID_TRIAL_DIRECTION * WheelIdentSign(robot.workpoint_id) : SYSID_TRIAL_DIRECTION;
         VofaTick(&command, now_us, online, SYSID_JOINT_MASK, SYSID_EXPERIMENT, robot.mode, robot.hip_pattern, direction);
     }
 }
