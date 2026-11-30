@@ -151,7 +151,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = J8009P,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
-            .zero_rad = 0.945361238f,
+            .zero_rad = 0.957186800f, // 右腿长端同姿态：total_angle 0.528533936 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
             .center_rad = -0.428652864f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
@@ -165,7 +165,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = J8009P,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
-            .zero_rad = 2.210682934f,
+            .zero_rad = 2.202671114f, // 右腿长端同姿态：total_angle 3.213740350 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
             .center_rad = 1.011069236f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
