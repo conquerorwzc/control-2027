@@ -51,10 +51,11 @@ typedef enum
     SYSID_HIP_BATCH,
     SYSID_HIP_PATH_VALIDATION,
     SYSID_HIP_RADIAL_VALIDATION,
-    SYSID_RIGHT_PATH_VALIDATION
+    SYSID_RIGHT_PATH_VALIDATION,
+    SYSID_WHEEL_ON_PURE_PD
 } SysIdTrial;
 
-#define SYSID_IS_PATH_VALIDATION(trial) ((trial) == SYSID_HIP_PATH_VALIDATION || (trial) == SYSID_HIP_RADIAL_VALIDATION || (trial) == SYSID_RIGHT_PATH_VALIDATION)
+#define SYSID_IS_PATH_VALIDATION(trial) ((trial) == SYSID_HIP_PATH_VALIDATION || (trial) == SYSID_HIP_RADIAL_VALIDATION || (trial) == SYSID_RIGHT_PATH_VALIDATION || (trial) == SYSID_WHEEL_ON_PURE_PD)
 
 #define SYSID_IS_HIP(trial)                                                                                            \
     ((trial) == SYSID_HIP || (trial) == SYSID_HIP_STEP || (trial) == SYSID_HIP_RAMP ||                                \

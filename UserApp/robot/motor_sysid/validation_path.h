@@ -6,6 +6,9 @@
 static const unsigned kPathBlockUs = 30000000u;
 static const float kPathCenterM = 0.268f;
 static const float kPathSwingRad = 0.104719755f; // 6 degrees
+// Joint position reference for the wheel-on, zero-feedforward validation.
+static const float kWheelOnCenterM = 0.200f;
+static const unsigned kWheelOnApproachUs = 4000000u, kWheelOnSettleUs = 2000000u;
 
 typedef struct
 {

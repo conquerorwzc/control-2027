@@ -168,6 +168,8 @@ static bool IncludeBatchTest(unsigned index)
 
 static float PositionLength(void)
 {
+    if (SYSID_EXPERIMENT == SYSID_WHEEL_ON_PURE_PD)
+        return kWheelOnCenterM;
     if (SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT))
         return kPathCenterM;
     return robot.workpoint_id ? kDynamicPoses[robot.workpoint_id - 1u].length_m : HIP_SWEEP_WORK_LENGTH_M;
@@ -177,9 +179,10 @@ static const unsigned kAllJoints = (1u << CHASSIS_JOINT_COUNT) - 1u;
 _Static_assert(SYSID_TEST_SIDES >= 1u && SYSID_TEST_SIDES <= 3u, "Select left, right or both legs");
 _Static_assert(SYSID_TRIAL_DIRECTION == 1 || SYSID_TRIAL_DIRECTION == -1, "Select a trial direction");
 _Static_assert(SYSID_EXPERIMENT != SYSID_HIP_BATCH || SYSID_TEST_SIDES != 3u, "Batch requires a single leg");
-_Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) ||
+_Static_assert(SYSID_EXPERIMENT != SYSID_WHEEL_ON_PURE_PD || SYSID_TEST_SIDES != 3u, "Select a single validation leg");
+_Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) || SYSID_EXPERIMENT == SYSID_WHEEL_ON_PURE_PD ||
                SYSID_TEST_SIDES == (SYSID_EXPERIMENT == SYSID_RIGHT_PATH_VALIDATION ? 2u : 1u), "Incorrect validation leg");
-_Static_assert(SYSID_EXPERIMENT <= SYSID_RIGHT_PATH_VALIDATION && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
+_Static_assert(SYSID_EXPERIMENT <= SYSID_WHEEL_ON_PURE_PD && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
                "Select a valid trial and hip pattern");
 
 static bool WheelsConfigured(void)
@@ -201,6 +204,7 @@ static SysIdMode SelectMode(uint8_t right)
 {
     switch (SYSID_EXPERIMENT)
     {
+    case SYSID_WHEEL_ON_PURE_PD:
     case SYSID_RIGHT_PATH_VALIDATION:
     case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
@@ -294,7 +298,7 @@ static int JointPhase(unsigned joint)
 
 static float DeltaAtLength(float length)
 {
-    const float a = length_pid_config.first_m, b = length_pid_config.second_m;
+    const float a = chassis_init_config.geometry.first_m, b = chassis_init_config.geometry.second_m;
     return -2.0f * acosf((length * length + a * a - b * b) / (2.0f * length * a));
 }
 
@@ -1040,6 +1044,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
     const float elapsed_s = (float)(now_us - start_us) * 1.0e-6f;
     switch (trial)
     {
+    case SYSID_WHEEL_ON_PURE_PD:
     case SYSID_RIGHT_PATH_VALIDATION:
     case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
@@ -1453,8 +1458,52 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
             request->hip_torque_nm[first + j] += robot.hold_bias_nm[j];
 }
 
+// The chassis supplies the entire PD torque. This path only writes position references,
+// including while leaving the natural hanging stop. Timings do not depend on tracking error.
+static void RunWheelOnPurePd(ChassisRequest *request, uint64_t now_us)
+{
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const unsigned first = 2u * side;
+    const uint64_t elapsed = now_us - start_us;
+    const unsigned setup_us = kWheelOnApproachUs + kWheelOnSettleUs;
+    if (elapsed >= setup_us + kPathBlockUs)
+    {
+        robot.phase = SYSID_PHASE_RECOVERY;
+        robot.state = SYSID_STATE_FINISHED;
+        return;
+    }
+    const bool setup = elapsed < setup_us;
+    if (SYSID_REAL_HARDWARE)
+    {
+        const ChassisLeg *leg = &robot.chassis->legs[side];
+        const float max_length = length_pid_config.maximum_m + (setup ? HIP_SWEEP_STOP_MARGIN_M : 0.0f);
+        if (!leg->geometry_valid || !leg->joint[0].valid || !leg->joint[1].valid ||
+            leg->length_m <= length_pid_config.minimum_m || leg->length_m >= max_length)
+        {
+            robot.state = SYSID_STATE_FAULT;
+            return;
+        }
+    }
+    const float blend = PathBlend(fminf(1.0f, (float)elapsed / kWheelOnApproachUs));
+    const ValidationPose pose = setup ? (ValidationPose){0} : ValidationPath((elapsed - setup_us) * 1e-6f);
+    const float half = 0.5f * (DeltaAtLength(kWheelOnCenterM + pose.length_offset_m) - DeltaAtLength(kWheelOnCenterM));
+    robot.phase = setup ? SYSID_PHASE_POSITIONING : pose.moving ? SYSID_PHASE_EXCITE : SYSID_PHASE_BASELINE;
+    for (unsigned j = 0; j < 2u; ++j)
+    {
+        const float sign = j == CHASSIS_FRONT ? 1.0f : -1.0f;
+        request->hip_position_rad[first + j] = robot.hip_workpoint_rad[first + j] +
+            blend * (sweep_mean_change + sign * sweep_half_delta_change) + pose.swing_offset_rad + sign * half;
+    }
+    request->enabled = SYSID_REAL_HARDWARE;
+}
+
 static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
 {
+    if (SYSID_EXPERIMENT == SYSID_WHEEL_ON_PURE_PD)
+    {
+        RunWheelOnPurePd(request, now_us);
+        return;
+    }
     if (robot.phase == SYSID_PHASE_POSITIONING)
     {
         PositionSingleLeg(request, now_us, 0.0f);
@@ -1612,6 +1661,12 @@ void RobotInit(void)
         return;
     }
 
+    if (SYSID_EXPERIMENT == SYSID_WHEEL_ON_PURE_PD)
+        for (unsigned i = 0; i < CHASSIS_JOINT_COUNT; ++i)
+        {
+            chassis_init_config.hip[i].kp_nm_per_rad = i / 2u == CHASSIS_RIGHT ? kRightPathKp : 52.0f;
+            chassis_init_config.hip[i].kd_nm_per_rad_s = i / 2u == CHASSIS_RIGHT ? kRightPathKd : 2.5f;
+        }
     robot.chassis = ChassisInit(&chassis_init_config);
     if (!robot.chassis)
     {
