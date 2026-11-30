@@ -48,12 +48,13 @@ typedef enum
     SYSID_WHEEL_STEADY,
     SYSID_WHEEL_COAST,
     SYSID_HIP_STATIC,
-    SYSID_HIP_BATCH
+    SYSID_HIP_BATCH,
+    SYSID_HIP_PATH_VALIDATION
 } SysIdTrial;
 
 #define SYSID_IS_HIP(trial)                                                                                            \
     ((trial) == SYSID_HIP || (trial) == SYSID_HIP_STEP || (trial) == SYSID_HIP_RAMP ||                                \
-     (trial) == SYSID_HIP_TRIANGLE || (trial) == SYSID_HIP_STATIC || (trial) == SYSID_HIP_BATCH)
+     (trial) == SYSID_HIP_TRIANGLE || (trial) == SYSID_HIP_STATIC || (trial) == SYSID_HIP_BATCH || (trial) == SYSID_HIP_PATH_VALIDATION)
 
 typedef enum
 {
