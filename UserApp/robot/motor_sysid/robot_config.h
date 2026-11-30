@@ -12,7 +12,7 @@
 #define SYSID_REAL_HARDWARE 1
 #endif
 #ifndef SYSID_EXPERIMENT
-#define SYSID_EXPERIMENT SYSID_WHEEL_ON_PURE_PD
+#define SYSID_EXPERIMENT SYSID_WHEEL_SWEEP
 #endif
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
@@ -41,7 +41,7 @@
 #define SYSID_HIP_PATTERN (SYSID_EXPERIMENT == SYSID_HIP ? SYSID_HIP_BOTH_ANTI_PHASE : SYSID_HIP_FRONT)
 #endif
 #ifndef SYSID_TEST_SIDES
-#define SYSID_TEST_SIDES (1u << CHASSIS_RIGHT) // 左=1，右=2，双侧=3。
+#define SYSID_TEST_SIDES (SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP ? 3u : (1u << CHASSIS_RIGHT)) // 左=1，右=2。
 #endif
 #ifndef SYSID_TRIAL_DIRECTION
 #define SYSID_TRIAL_DIRECTION 1
@@ -79,7 +79,7 @@
 #define MOTION_CONFIRMATION_S 0.1f
 #define TRIANGLE_CYCLES 3u
 
-// 空跑使用预览幅值。真实起动、三角往返和轮扫频的参数按台架填写。
+// 台架激励参数。
 #define HIP_TRIANGLE_RAD 0.10f
 #define HIP_RAMP_NM_S 0.10f
 #define HIP_BATCH_RAMP_NM_S 0.5f
@@ -87,7 +87,11 @@
 #define HIP_GRID_SHORT_M 0.190f
 #define HIP_GRID_LONG_M 0.335f
 #define HIP_GRID_SWING_RAD 0.18f
-#define WHEEL_SWEEP_RAD_S (SYSID_REAL_HARDWARE ? 0.0f : 10.0f)
+#define WHEEL_SWEEP_RAD_S 10.0f       // 轮端速度参考峰值，对应策略速度动作 ±1。
+#define WHEEL_SPEED_KP_A_PER_RAD_S 0.5f // 首次空载辨识增益，10 rad/s 速度误差对应 5 A。
+#define WHEEL_MAX_SPEED_RAD_S 20.0f
+#define WHEEL_MAX_CURRENT_A 6.0f       // 每台 C620 的台架指令限幅。
+#define WHEEL_REDUCTION (268.0f / 17.0f)
 #define WHEEL_RAMP_A_S (SYSID_REAL_HARDWARE ? 0.0f : 0.2f)
 #define WHEEL_RAMP_MAX_A (SYSID_REAL_HARDWARE ? 0.0f : 1.0f)
 #define WHEEL_MOTION_RAD_S 0.0f // TODO(待确认): 轮起转速度阈值。
@@ -179,11 +183,11 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = M3508,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 1u},
                 },
-            .direction = 0.0f, // TODO(待确认): 轮方向、增益和台架限值。
-            .reduction = 15.76f,
-            .kp_a_per_rad_s = 0.0f,
-            .max_speed_rad_s = 0.0f,
-            .max_current_a = 0.0f,
+            .direction = 1.0f, // 台架两轮分别以本机编码器为正，电流与速度反馈同号。
+            .reduction = WHEEL_REDUCTION,
+            .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
+            .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
+            .max_current_a = WHEEL_MAX_CURRENT_A,
         },
     .wheel[CHASSIS_RIGHT] =
         {
@@ -192,11 +196,11 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .motor_type = M3508,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 2u},
                 },
-            .direction = 0.0f,
-            .reduction = 15.76f,
-            .kp_a_per_rad_s = 0.0f,
-            .max_speed_rad_s = 0.0f,
-            .max_current_a = 0.0f,
+            .direction = 1.0f,
+            .reduction = WHEEL_REDUCTION,
+            .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
+            .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
+            .max_current_a = WHEEL_MAX_CURRENT_A,
         },
     .geometry =
         {

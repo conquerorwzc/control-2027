@@ -245,7 +245,7 @@ static SysIdMode SelectMode(uint8_t right)
             return SYSID_MODE_WHEEL_STEP_60;
         break;
     case SYSID_WHEEL_SWEEP:
-        return switch_is_mid(right) ? SYSID_MODE_WHEEL_SWEEP : SYSID_MODE_NONE;
+        return switch_is_up(right) ? SYSID_MODE_WHEEL_SWEEP : SYSID_MODE_NONE;
     case SYSID_WHEEL_CURRENT_RAMP:
         return switch_is_mid(right) ? SYSID_MODE_WHEEL_CURRENT_RAMP : SYSID_MODE_NONE;
     }
@@ -1085,8 +1085,21 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
                 return;
             }
         }
-        else if (sweep_s >= SWEEP_DURATION_S)
-            break;
+        else
+        {
+            sweep_s -= STEP_BASELINE_S;
+            if (sweep_s >= SWEEP_DURATION_S + STEP_RECOVERY_S)
+            {
+                robot.phase = SYSID_PHASE_RECOVERY;
+                break;
+            }
+            if (sweep_s < 0.0f || sweep_s >= SWEEP_DURATION_S)
+            {
+                robot.phase = sweep_s < 0.0f ? SYSID_PHASE_BASELINE : SYSID_PHASE_RECOVERY;
+                BuildWheelRequest(request, 0.0f, false);
+                return;
+            }
+        }
         robot.phase = SYSID_PHASE_EXCITE;
         const float f_rate_hz_s = (SWEEP_END_HZ - SWEEP_START_HZ) / SWEEP_DURATION_S;
         const float phase_rad = 2.0f * PI * sweep_s * (SWEEP_START_HZ + 0.5f * f_rate_hz_s * sweep_s);
@@ -1556,10 +1569,11 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
     const bool single_leg_sweep = (SYSID_EXPERIMENT == SYSID_HIP || SYSID_EXPERIMENT == SYSID_HIP_BATCH ||
                                    SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT)) &&
                                   SYSID_JOINT_MASK != kAllJoints;
-    if (single_leg_sweep)
+    if (single_leg_sweep || SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP)
     {
         // 离开双上就停止并准备下一次。上电或重连时已在双上，须先退出一次。
-        if (!switch_is_up(left) || selected != SYSID_MODE_HIP_IN_PHASE)
+        const SysIdMode trigger = single_leg_sweep ? SYSID_MODE_HIP_IN_PHASE : SYSID_MODE_WHEEL_SWEEP;
+        if (!switch_is_up(left) || selected != trigger)
         {
             robot.state = SYSID_STATE_READY;
             robot.mode = SYSID_MODE_NONE;
