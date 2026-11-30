@@ -25,7 +25,7 @@ typedef enum
  */
 typedef struct
 {
-    float cmd_angle[GRAB_MOTOR_NUM]; // 角度外环目标, rad, 相对上电/恢复锚点(锚定入口写入当前角)
+    float cmd_angle[GRAB_MOTOR_NUM]; // 角度外环目标, rad【契约角域绝对值, 0xFE标零后=q坐标】; 锚定入口写入当前角
     Grab_Mode_e grab_mode;
 } Grab_Ctrl_Cmd_s;
 
@@ -42,7 +42,8 @@ typedef struct
 {
     Motor_Init_Config_s motor_config; // 该关节驱动电机的框架初始化块
     float reduction;                  // θ电机/θ关节 换算比, 符号含方向; 直连=1.0, 带轮填实测比
-    float limit;                      // 行程限幅 rad【关节域】, 以锚点为中心钳位; TODO: q_zero(契约角)
+    float q_min;                      // 行程软限位 rad【契约角域, 0xFE标零后=报告q坐标】绝对值钳位
+    float q_max;                      // q_max<=q_min 视为未标零, 不限幅
 } Grab_Joint_Init_s;
 
 typedef struct
@@ -57,7 +58,8 @@ typedef struct
 typedef struct
 {
     float reduction;
-    float limit;    // 行程限幅 rad【关节域】, robot 层 CmdMap 钳位读这里
+    float q_min;    // 行程软限位 rad【契约角域】, robot 层 CmdMap 钳位读这里
+    float q_max;    // q_max<=q_min=未标零不限幅
     /* 驱动电机实例 */
     DMMotorInstance *motor;
     /* 运行状态 */

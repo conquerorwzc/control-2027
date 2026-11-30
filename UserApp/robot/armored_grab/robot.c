@@ -24,8 +24,15 @@ GrabInstance *grab;
 Grab_Ctrl_Cmd_s *grab_ctrl_cmd;
 
 static GPIOInstance *gpio_24V_R_EN;
-static GPIO_Init_Config_s gpio_init_config_24v = {
+static GPIO_Init_Config_s gpio_init_config_24v_r = {
     .GPIO_Pin = POWER_24V_R_Pin,
+    .GPIOx = POWER_5V_GPIO_Port,
+    .pin_state = GPIO_PIN_SET,
+  };
+
+static GPIOInstance *gpio_24V_L_EN;
+static GPIO_Init_Config_s gpio_init_config_24v_l = {
+    .GPIO_Pin = POWER_24V_L_Pin,
     .GPIOx = POWER_5V_GPIO_Port,
     .pin_state = GPIO_PIN_SET,
   };
@@ -39,13 +46,13 @@ static GPIO_Init_Config_s gpio_init_config_5v = {
 
 /**
  * @brief 摇杆→单轴增量: raw 偏离回中 = 目标以 rate rad/s 移动
- *        target 限幅 ±joint[i].limit(行程边界).
+ *        target 钳位 [q_min,q_max](契约角行程边界); q_max<=q_min=未标零不限幅.
  */
-static float AxisStep(float target, int16_t raw, float rate, float limit, float dt)
+static float AxisStep(float target, int16_t raw, float rate, float q_min, float q_max, float dt)
 {
     if (raw > -ROCKER_DEADZONE && raw < ROCKER_DEADZONE) return target;
     target += (float)raw / 660.0f * rate * dt;
-    LIMIT_MIN_MAX(target, -limit, limit);
+    if (q_max > q_min) LIMIT_MIN_MAX(target, q_min, q_max);
     return target;
 }
 
@@ -53,7 +60,7 @@ static float AxisStep(float target, int16_t raw, float rate, float limit, float 
  * @brief 映射表: 左sw上档驱动0~3号, 中档驱动4~6号, DOWN 不映射(急停职责).
  *        上档: 左摇杆上下=0, 左摇杆左右=1, 右摇杆上下=2, 右摇杆左右=3.
  *        中档: 镜像上档轴位, 左摇杆上下=4, 左摇杆左右=5, 右摇杆上下=6; rocker_r_ 中档不映射.
- *        速率见 robot_config.h CMD_RATE_x, 限幅在关节档案 grab->joint[i].limit.
+ *        速率见 robot_config.h CMD_RATE_x, 限幅在关节档案 grab->joint[i].q_min/q_max.
  */
 static void CmdMap(void)
 {
@@ -65,16 +72,16 @@ static void CmdMap(void)
     uint8_t sw = rc_data->rc.switch_left;
     if (switch_is_up(sw))
     {
-        grab_ctrl_cmd->cmd_angle[0] = AxisStep(grab_ctrl_cmd->cmd_angle[0], rc_data->rc.rocker_l1, CMD_RATE_0, grab->joint[0].limit, dt);
-        grab_ctrl_cmd->cmd_angle[1] = AxisStep(grab_ctrl_cmd->cmd_angle[1], rc_data->rc.rocker_l_, CMD_RATE_1, grab->joint[1].limit, dt);
-        grab_ctrl_cmd->cmd_angle[2] = AxisStep(grab_ctrl_cmd->cmd_angle[2], rc_data->rc.rocker_r1, CMD_RATE_2, grab->joint[2].limit, dt);
-        grab_ctrl_cmd->cmd_angle[3] = AxisStep(grab_ctrl_cmd->cmd_angle[3], rc_data->rc.rocker_r_, CMD_RATE_3, grab->joint[3].limit, dt);
+        grab_ctrl_cmd->cmd_angle[0] = AxisStep(grab_ctrl_cmd->cmd_angle[0], rc_data->rc.rocker_l1, CMD_RATE_0, grab->joint[0].q_min, grab->joint[0].q_max, dt);
+        grab_ctrl_cmd->cmd_angle[1] = AxisStep(grab_ctrl_cmd->cmd_angle[1], rc_data->rc.rocker_l_, CMD_RATE_1, grab->joint[1].q_min, grab->joint[1].q_max, dt);
+        grab_ctrl_cmd->cmd_angle[2] = AxisStep(grab_ctrl_cmd->cmd_angle[2], rc_data->rc.rocker_r1, CMD_RATE_2, grab->joint[2].q_min, grab->joint[2].q_max, dt);
+        grab_ctrl_cmd->cmd_angle[3] = AxisStep(grab_ctrl_cmd->cmd_angle[3], rc_data->rc.rocker_r_, CMD_RATE_3, grab->joint[3].q_min, grab->joint[3].q_max, dt);
     }
     else if (switch_is_mid(sw))
     {
-        grab_ctrl_cmd->cmd_angle[4] = AxisStep(grab_ctrl_cmd->cmd_angle[4], rc_data->rc.rocker_l1, CMD_RATE_4, grab->joint[4].limit, dt);
-        grab_ctrl_cmd->cmd_angle[5] = AxisStep(grab_ctrl_cmd->cmd_angle[5], rc_data->rc.rocker_l_, CMD_RATE_5, grab->joint[5].limit, dt);
-        grab_ctrl_cmd->cmd_angle[6] = AxisStep(grab_ctrl_cmd->cmd_angle[6], rc_data->rc.rocker_r1, CMD_RATE_6, grab->joint[6].limit, dt);
+        grab_ctrl_cmd->cmd_angle[4] = AxisStep(grab_ctrl_cmd->cmd_angle[4], rc_data->rc.rocker_l1, CMD_RATE_4, grab->joint[4].q_min, grab->joint[4].q_max, dt);
+        grab_ctrl_cmd->cmd_angle[5] = AxisStep(grab_ctrl_cmd->cmd_angle[5], rc_data->rc.rocker_l_, CMD_RATE_5, grab->joint[5].q_min, grab->joint[5].q_max, dt);
+        grab_ctrl_cmd->cmd_angle[6] = AxisStep(grab_ctrl_cmd->cmd_angle[6], rc_data->rc.rocker_r1, CMD_RATE_6, grab->joint[6].q_min, grab->joint[6].q_max, dt);
     }
 }
 
@@ -120,8 +127,11 @@ static void EmergencyHandler(void)
 
 void RobotInit()
 {
-    gpio_24V_R_EN = GPIORegister(&gpio_init_config_24v);
+    gpio_24V_R_EN = GPIORegister(&gpio_init_config_24v_r);
     GPIOSet(gpio_24V_R_EN);
+
+    gpio_24V_L_EN = GPIORegister(&gpio_init_config_24v_l);
+    GPIOSet(gpio_24V_L_EN);
 
     gpio_5V_EN = GPIORegister(&gpio_init_config_5v);
     GPIOSet(gpio_5V_EN);

@@ -48,6 +48,8 @@ static void EnableHandshake(uint8_t idx)
     DMMotorInstance *motor = grab->joint[idx].motor;
     for (uint8_t attempt = 0; attempt < 20; attempt++)  // 总时长上界
     {
+
+
         uint32_t feed_snapshot = motor->feed_cnt;
         DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);  // 使能帧 0xFC
         osDelay(10);
@@ -105,9 +107,10 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
         Grab_Joint_s *j = &grab_instance->joint[i];
         j->motor = DMMotorInit(&config->joint[i].motor_config);
         j->reduction = config->joint[i].reduction;
-        j->limit = config->joint[i].limit;
+        j->q_min = config->joint[i].q_min;
+        j->q_max = config->joint[i].q_max;
         if (j->reduction == 0.0f) LOGERROR("[grab] joint[%d] reduction == 0! MotorToJoint would div-by-0", i);
-        if (j->limit <= 0.0f) LOGERROR("[grab] joint[%d] limit <= 0, joint will not move", i);
+        if (j->q_max <= j->q_min) LOGINFO("[grab] joint[%d] q_max<=q_min, 行程限位未启用(未标零?)", i);
     }
 
     grab = grab_instance;

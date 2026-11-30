@@ -25,9 +25,9 @@
 #define CMD_RATE_1 1.5f       // 左摇杆左右 → 1号(J8009P)
 #define CMD_RATE_2 1.5f       // 右摇杆上下 → 2号(J4340)
 #define CMD_RATE_3 1.5f       // 右摇杆左右 → 3号(J4310)
-#define CMD_RATE_4 1.5f       // 中档: 左摇杆上下 → 4号(J4310)
-#define CMD_RATE_5 1.5f       // 中档: 左摇杆左右 → 5号(J4310)
-#define CMD_RATE_6 1.5f       // 中档: 右摇杆上下 → 6号(J4310)
+#define CMD_RATE_4 3.0f       // 中档: 左摇杆上下 → 4号(J4310)
+#define CMD_RATE_5 3.0f       // 中档: 左摇杆左右 → 5号(J4310)
+#define CMD_RATE_6 1.0f       // 中档: 右摇杆上下 → 6号(J4310)
 
 
 static Grab_Init_Config_s grab_init_config = {
@@ -39,10 +39,14 @@ static Grab_Init_Config_s grab_init_config = {
         {
     /* ID 规划: 控制帧 tx_id = 0x01~0x07, 反馈帧 rx_id(master) = 0x11~0x17
        电机侧须在上位机同步配置 CAN_ID / MASTER_ID, 与本表槽位一一对应 */
+    /* 行程软限位【契约角域 rad, 绝对值, 0xFE标零后生效】q_max>q_min 才钳位
+       报告§5(limits_and_zero.md 261126): J1 ±3.107 | J2 0.035~3.108 | J3 −2.771~−0.035
+       J4 0.035~5.550 | J5 0.035~3.575 | J6 ±3.107 | 夹爪 TBD */
     [0] =
         {
             .reduction = 1.0f,  // 0号(J4340P): 带轮比待实测, 符号含方向
-            .limit = 1.6f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 标零后按上表填入
             .motor_config = {
                 .motor_type = J4340,
                 .can_init_config =
@@ -83,7 +87,8 @@ static Grab_Init_Config_s grab_init_config = {
     [1] =
         {
             .reduction = 1.0f,  // 1号(J8009P)
-            .limit = 1.6f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 标零后按上表填入
             .motor_config = {
                 .motor_type = J8009P,
                 .can_init_config =
@@ -126,7 +131,8 @@ static Grab_Init_Config_s grab_init_config = {
     [2] =
         {
             .reduction = 1.0f,  // 2号(J4340)
-            .limit = 1.6f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 标零后按上表填入
             .motor_config = {
                 .motor_type = J4340,
                 .can_init_config =
@@ -170,7 +176,8 @@ static Grab_Init_Config_s grab_init_config = {
     [3] =
         {
             .reduction = 1.0f,  // 3号(J4310)
-            .limit = 3.14f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 标零后按上表填入(J4 0.035~5.550)
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -210,8 +217,9 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [4] =
         {
-            .reduction = 1.0f,  // 4号(J4310)
-            .limit = 3.14f,
+            .reduction = -1.0f,  // 4号(J4310)
+            .q_min = 0.0f,
+            .q_max = 3.14f,  // 标零后按上表填入(J5 0.035~3.575)
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -231,7 +239,7 @@ static Grab_Init_Config_s grab_init_config = {
                 .controller_param_init_config =
                     {
                         .speed_PID = {.Kp = 0.2f,
-                                      .Ki = 0.8f,
+                                      .Ki = 0.1f,
                                       .Kd = 0.0f,
                                       //.DeadBand = 0.05f,
                                       .MaxOut = DM_T_MAX_J4310,
@@ -239,12 +247,13 @@ static Grab_Init_Config_s grab_init_config = {
                                       .IntegralLimit = 5.0f},
                         .angle_PID =
                             {
-                                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
+                                .Improve = PID_DerivativeFilter,
                                 .Kp = 50,
                                 .Ki = 0,
-                                .Kd = 0,
-                                .DeadBand = 0,
+                                .Kd = 1.2,
+                                .DeadBand = 0.01,
                                 .IntegralLimit = 5.0f,
+                                .Derivative_LPF_RC = 0.0032f,
                                 .MaxOut = 15.0f,
                             },
                     },
@@ -253,7 +262,8 @@ static Grab_Init_Config_s grab_init_config = {
     [5] =
         {
             .reduction = 1.0f,  // 5号(J4310)
-            .limit = 3.14f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 标零后按上表填入
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -273,7 +283,7 @@ static Grab_Init_Config_s grab_init_config = {
                 .controller_param_init_config =
                     {
                         .speed_PID = {.Kp = 0.2f,
-                                      .Ki = 0.8f,
+                                      .Ki = 0.1f,
                                       .Kd = 0.0f,
                                       //.DeadBand = 0.05f,
                                       .MaxOut = DM_T_MAX_J4310,
@@ -281,11 +291,11 @@ static Grab_Init_Config_s grab_init_config = {
                                       .IntegralLimit = 5.0f},
                         .angle_PID =
                             {
-                                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
+                                .Improve = PID_DerivativeFilter |PID_Integral_Limit,
                                 .Kp = 50,
                                 .Ki = 0,
-                                .Kd = 0,
-                                .DeadBand = 0,
+                                .Kd = 0.4f,
+                                .DeadBand = 0.01,
                                 .IntegralLimit = 5.0f,
                                 .MaxOut = 15.0f,
                             },
@@ -295,7 +305,8 @@ static Grab_Init_Config_s grab_init_config = {
     [6] =
         {
             .reduction = 1.0f,  // 6号(J4310)
-            .limit = 3.14f,
+            .q_min = 0.0f,
+            .q_max = 0.0f,  // 夹爪行程 TBD, 标定后填
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -327,7 +338,7 @@ static Grab_Init_Config_s grab_init_config = {
                                 .Kp = 50,
                                 .Ki = 0,
                                 .Kd = 0,
-                                .DeadBand = 0,
+                                .DeadBand = 0.01,
                                 .IntegralLimit = 5.0f,
                                 .MaxOut = 15.0f,
                             },
