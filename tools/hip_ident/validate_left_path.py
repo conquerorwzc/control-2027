@@ -30,21 +30,29 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def firmware_reference(compiler):
+def firmware_reference(compiler, protocol="path", block=1):
     # Evaluate the exact firmware path rather than maintaining a second set of waypoints.
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "reference.c"
         exe = c.with_suffix(".exe")
+        header = (
+            "radial_validation_path.h" if protocol == "radial" else "validation_path.h"
+        )
+        evaluate = (
+            f"RadialValidationPath(us*1e-6f, {block}u)"
+            if protocol == "radial"
+            else "ValidationPath(us*1e-6f)"
+        )
         c.write_text(
             r"""#include <stdio.h>
-#include "validation_path.h"
+#include "PATH_HEADER"
 int main(void) {
     for (unsigned us=0; us<kPathBlockUs; us+=2000u) {
-        ValidationPose p=ValidationPath(us*1e-6f);
+        ValidationPose p=EVALUATE_PATH;
         printf("%.6f,%.9f,%.9f,%u\n", us*1e-6, kPathCenterM+p.length_offset_m, kPathSwingRad+p.swing_offset_rad, (unsigned)p.moving);
     }
     return 0;
-}""",
+}""".replace("PATH_HEADER", header).replace("EVALUATE_PATH", evaluate),
             encoding="ascii",
         )
         subprocess.run(
@@ -197,7 +205,7 @@ class Leg:
                 vnew = np.array([x, y])
         return q + DT * vnew, vnew, end
 
-    def simulate(self, t, ref, bias, gain, q, v, motor):
+    def simulate(self, t, ref, bias, gain, q, v, motor, gains=GAINS):
         # Recompute PD from predicted state. q,v,tau are initialized only once per fragment.
         output = np.empty((len(t), 6))
         cmd = motor.copy()
@@ -211,7 +219,7 @@ class Leg:
                 previous = cmd
                 sim_t += DT
             output[i] = np.r_[q, v, motor]
-            kp, kd = GAINS[int(gain[i]) - 1]
+            kp, kd = gains[int(gain[i]) - 1]
             error = (ref[i] - q + np.pi) % (2 * np.pi) - np.pi
             cmd = np.clip(bias[i] + kp * error - kd * v, -40, 40)
         return output
@@ -236,14 +244,16 @@ def predict(args):
     table = cad_table(args.cad)
     np.save(out / "cad_table.npy", table)
     leg = Leg(table, pars)
-    t, ref, move = firmware_reference(args.cc)
-    t = np.concatenate([t + 30 * i for i in range(4)])
-    ref = np.tile(ref, (4, 1))
-    move = np.tile(move, 4)
-    gain = 1 + np.arange(len(t)) // (len(t) // 4)
+    protocol = args.protocol
+    gains = [(52, 2.5)] * 4 if protocol == "radial" else GAINS
+    passes = [firmware_reference(args.cc, protocol, b) for b in range(1, 5)]
+    t = np.concatenate([time + 30 * i for i, (time, _, _) in enumerate(passes)])
+    ref = np.concatenate([q for _, q, _ in passes])
+    move = np.concatenate([moving for _, _, moving in passes])
+    gain = np.repeat(np.arange(1, 5), len(passes[0][0]))
     _, bias = leg.coefficients(ref[0])
     bias = np.broadcast_to(bias, ref.shape)
-    traj = leg.simulate(t, ref, bias, gain, ref[0], np.zeros(2), bias[0])
+    traj = leg.simulate(t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains)
     xy = wheel(traj[:, :2])
     mat = np.column_stack([gain, t, move, ref, traj, xy])
     np.savetxt(
@@ -256,7 +266,9 @@ def predict(args):
     )
     manifest = dict(
         parameters=pars,
-        gains=GAINS,
+        gains=gains,
+        protocol=protocol,
+        trial=12 if protocol == "radial" else 11,
         hip_limit_nm=40,
         nominal_bias_nm=bias[0].tolist(),
         fit_sha256=sha(args.fit),
@@ -271,6 +283,10 @@ def predict(args):
             "nominal starts balanced at commanded center",
         ],
     )
+    if protocol == "radial":
+        manifest["firmware_radial_sha256"] = sha(
+            HEADER.with_name("radial_validation_path.h")
+        )
     (out / "frozen_model.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf8"
     )
@@ -305,7 +321,7 @@ def score(args):
     state = v[:, 3]
     tag = (
         (state >> 17 == 3)
-        & ((state >> 4 & 15) == 11)
+        & ((state >> 4 & 15) == manifest.get("trial", 11))
         & ((state >> 14 & 1) == 0)
         & ((state >> 15 & 3) == 1)
     )
@@ -390,6 +406,7 @@ def score(args):
             observed[0, :2],
             observed[0, 2:4],
             observed[0, 4:],
+            manifest["gains"],
         )
         segment += 1
         # Mark the first 50 ms following each reinitialization.
@@ -511,14 +528,23 @@ def score(args):
         local_s = a[:, 4] - 30 * (b - 1)
         groups = [("dynamic", moving), ("static", ~moving)]
         if sess in aligned_sessions:
-            for label, lo, hi, is_hold in [
+            intervals = [
                 ("long_forward_hold", 4, 5.5, True),
                 ("center_from_long", 7.5, 9, True),
                 ("short_back_hold", 10.5, 13, True),
                 ("center_from_short", 14.5, 16, True),
                 ("slow_closed_path", 16, 23, False),
                 ("fast_reverse_path", 24, 28, False),
-            ]:
+            ]
+            if manifest.get("protocol") == "radial":
+                intervals = [
+                    ("shortening", 3.5, 7.5, False),
+                    ("lengthening", 8, 12, False),
+                    ("center_from_long", 14.5, 15.5, True),
+                    ("center_from_short", 20, 21.5, True),
+                    ("swing_control", 21.5, 29, False),
+                ]
+            for label, lo, hi, is_hold in intervals:
                 groups.append(
                     (
                         label,
@@ -593,6 +619,7 @@ if __name__ == "__main__":
     p.add_argument("cad", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--cc", default="gcc")
+    p.add_argument("--protocol", choices=("path", "radial"), default="path")
     p = command.add_parser("score")
     p.add_argument("out", type=Path)
     p.add_argument("csv", type=Path)
