@@ -114,6 +114,20 @@ class VofaCsvTest(unittest.TestCase):
         self.assertIn("missing-command", log)
         self.assertEqual(rows, [])
 
+    def test_wheel_ident_negative_direct_zero_coast(self):
+        # After high-speed negative spin the speed loop is open and raw feedback is still recorded.
+        state = self.packed(2, 15, phase=3) | (1 << 13)
+        capture = self.rows(state, 50 * 256 + 7, (48 << 18) | (48 << 12) | 0xf0, 25)
+        for row in capture:
+            row[9], row[18] = -18.0, -16.0
+            row[15] = row[24] = 1
+        code, _, rows = self.convert(capture, "--format", "sysid-wheel", "--required-mask", "0x30")
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]["workpoint_id"], "50")
+        self.assertEqual(rows[0]["left_wheel_direct_current_mode"], "1.0")
+        self.assertEqual(rows[0]["right_wheel_current_cmd_a"], "0.0")
+        self.assertEqual(rows[0]["right_wheel_speed_rad_s"], "-16.0")
+
     def test_wheel_and_preserve_raw_feedback(self):
         capture = self.rows(self.packed(2, 8, phase=3), 4, (0x20 << 18) | (0x20 << 12) | 0xe0, 25)
         capture[0][20], capture[0][21], capture[0][24] = 0.125, -311, 1

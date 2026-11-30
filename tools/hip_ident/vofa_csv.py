@@ -23,7 +23,7 @@ SINGLE_HIP_SIGNALS = ("q_ref_rad", "q_rad", "qd_rad_s", "tau_preclip_nm", "tau_c
                       "tau_fb_raw", "temperature_c", "feedback_offset_us")
 WHEEL_SIGNALS = ("speed_ref_rad_s", "current_ref_a", "speed_rad_s", "current_preclip_a", "current_cmd_a",
                  "current_fb_raw", "temperature_c", "feedback_offset_us", "direct_current_mode")
-EXPERIMENT_MODES = ((1, 2, 3), (4, 5, 6), (7,), (3,), (8,), (9, 10, 11), (12,), (4, 5, 6), (4, 5, 6), (14, 15), (), (1,), (1,), (1,))
+EXPERIMENT_MODES = ((1, 2, 3), (4, 5, 6), (7,), (3,), (8,), (9, 10, 11), (12,), (4, 5, 6), (4, 5, 6), (14, 15), (), (1,), (1,), (1,), (1,), (7,))
 CONFIG_NAMES = (
     ("workpoint_hi", "workpoint_lo", "direction", "selected_parameter", "real_hardware", "config_valid",
      "joint_mask", "wheel_mask"),
@@ -131,7 +131,8 @@ def read_frame(row, indices, fields=FIELDS):
     if fields == SYSID_FIELDS:
         workpoint, values[4] = divmod(values[4], 256)
         paired_hold = 7 <= workpoint <= 206 and values[4] == 14 and ((values[3] >> 4) & 15) == 9
-        if workpoint > 6 and not paired_hold:
+        wheel_campaign = ((values[3] >> 4) & 15) == 15 and workpoint <= 56
+        if workpoint > 6 and not (paired_hold or wheel_campaign):
             raise ValueError(f"unknown workpoint {workpoint}")
     return Frame(*values[:6], tuple(values[6:]), workpoint)
 
@@ -248,7 +249,7 @@ def scan(reader, indices, width, start, end, keep_rows, capture_format, required
             mask = 0
         else:
             hip = capture_format == "sysid-hip"
-            experiments = (0, 3, 4, 5, 9, 11, 12, 13) if hip else (1, 2, 6, 7, 8)
+            experiments = (0, 3, 4, 5, 9, 11, 12, 13, 14) if hip else (1, 2, 6, 7, 8, 15)
             expected_layouts = (0, 1) if hip else (2,)
             if frame.version != 3 or frame.experiment not in experiments or frame.layout not in expected_layouts:
                 note("format-mismatch",
