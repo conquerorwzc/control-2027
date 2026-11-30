@@ -7,17 +7,54 @@ from pathlib import Path
 import numpy as np
 
 STAGES_PER_DIRECTION = 28
+PURE_SPIN_YAW_DEMANDS = (13., 4.5 * np.pi, 18.)
+PURE_SPIN_WHEEL_DEMANDS = tuple(.226 * yaw / .060 for yaw in PURE_SPIN_YAW_DEMANDS)
 PLATEAUS = (4, 5, 6, 9, 15, 16, 17, 18, 21, 27)
 COASTS = (10, 13, 22, 25)
 PULSES = (12, 24)
 CHIRPS = (8, 20)
 
 
+def speed_coverage(d, ticks, channel, running):
+    """Report recorded speed, including clipped commands, without bridging telemetry gaps."""
+    active = running & ((d[:, 5].astype(int) >> 18 & 48) == 48)
+    bit = 16 if channel == 7 else 32
+    flags = d[:, 5].astype(int)
+    fresh = active & ((flags & bit) != 0) & (((flags >> 12) & bit) != 0) & (d[:, channel+7] > -16000000)
+    velocity = d[:, channel+2]
+    reference = d[:, channel]
+    reference_mode = active & (d[:, channel+8] == 0)
+    if not np.any(fresh) or not np.any(reference_mode):
+        return {}
+    rx = ticks + d[:, channel+7] * 1e-6
+    dt = np.diff(rx)
+    adjacent = (fresh[:-1] & fresh[1:] & (np.diff(d[:, 0].astype(int)) % 65536 == 1)
+                & (dt > 0) & (dt <= .0035))
+    out = {"target_range_rad_s": [float(reference[reference_mode].min()), float(reference[reference_mode].max())],
+           "measured_range_rad_s": [float(velocity[fresh].min()), float(velocity[fresh].max())]}
+    out["pure_spin_demand_thresholds"] = [
+        dict(requested_yaw_rad_s=yaw, required_wheel_rad_s=wheel)
+        for yaw, wheel in zip(PURE_SPIN_YAW_DEMANDS, PURE_SPIN_WHEEL_DEMANDS)]
+    for sign, name in [(1, "positive"), (-1, "negative")]:
+        by_speed = {}
+        # No-slip wheel speeds corresponding to the nominal CAD and the P1 command corners.
+        for threshold in (45., 50., (2.7 + .226 * 4) / .060,
+                          (3. + .226 * 2*np.pi) / .060, (2. + .226 * 13.) / .060, *PURE_SPIN_WHEEL_DEMANDS):
+            above = sign * velocity >= threshold
+            links = adjacent & above[:-1] & above[1:]
+            edges = np.flatnonzero(np.diff(np.r_[False, links, False]))
+            durations = rx[edges[1::2]] - rx[edges[::2]]
+            by_speed[f"{threshold:.2f}"] = {"total_present_s": float(durations.sum()),
+                                             "longest_continuous_s": float(durations.max(initial=0.))}
+        out[name] = by_speed
+    return out
+
+
 def wheel_fit(d, ticks, channel, kt):
     seq, state, code, flags = d[:, [0, 3, 4, 5]].astype(np.int64).T
     point = code >> 8
-    stage = (point - 1) % STAGES_PER_DIRECTION + 1
     running = ((state & 15) == 4) & ((state >> 4 & 15) == 15)
+    stage = (point - 1) % STAGES_PER_DIRECTION + 1
     bit = 16 if channel == 7 else 32
     issue = ticks + d[:, 6] * 1e-6
     rx = ticks + d[:, channel + 7] * 1e-6
@@ -33,7 +70,8 @@ def wheel_fit(d, ticks, channel, kt):
              & (((flags >> 18) & 48) == 48) & ((flags & 256) == 0)
              & (d[:, 6] > -16000000) & (d[:, channel + 7] > -16000000))
     # No integration across lost commands, stale CAN samples or mode changes.
-    breaks = ((np.diff(seq) % 65536 != 1) | (np.diff(point) != 0) | (np.diff(valid) != 0)
+    high_step_change = (stage[1:] == 21) & (np.diff(d[:, channel]) != 0)
+    breaks = ((np.diff(seq) % 65536 != 1) | (np.diff(point) != 0) | (np.diff(valid) != 0) | high_step_change
               | (np.diff(issue) <= 0) | (np.diff(issue) > .003)
               | (np.diff(rx) <= 0) | (np.diff(rx) > .0035))
     edges = np.r_[0, np.flatnonzero(breaks) + 1, len(d)]
@@ -92,8 +130,12 @@ def wheel_fit(d, ticks, channel, kt):
         if seg in PLATEAUS:
             usable = rx[lo:hi] >= issue[lo] + settle
             if usable.any():
-                plateaus.setdefault(int(point[lo]), []).append(np.column_stack(
+                key = str(point[lo]) if seg != 21 else f"{point[lo]}@{d[lo, channel]:+g}"
+                plateaus.setdefault(key, []).append(np.column_stack(
                     (speed[lo:hi][usable], current[lo:hi][usable], d[lo:hi, channel+5][usable])))
+        if seg == 21 and abs(d[lo, channel]) > 52:
+            # Probe high demand separately: voltage saturation can decouple command current from torque.
+            continue
         i = lo + np.searchsorted(rx[lo:hi], issue[lo] + settle)
         window = .040 if seg in PULSES else .080
         while i < hi:
@@ -111,7 +153,8 @@ def wheel_fit(d, ticks, channel, kt):
     x, y, labels = np.asarray(design), np.asarray(target), np.asarray(labels)
     seg = (labels - 1) % STAGES_PER_DIRECTION + 1
     fit = ~np.isin(seg, (*CHIRPS, 24))  # Hold out both chirps and the stronger acceleration.
-    result = dict(breakaway=starts, current_pulse_response=pulse_response,
+    result = dict(speed_coverage=speed_coverage(d, ticks, channel, running),
+                  breakaway=starts, current_pulse_response=pulse_response,
                   windows_by_point={str(p): int(sum(labels == p)) for p in np.unique(labels)},
                   moving_coast_feedback_raw={str(p): {"median": float(np.median(v)),
                                                      "abs_p95": float(np.quantile(np.abs(v), .95))}
@@ -155,14 +198,24 @@ def main():
     trial = (state >> 4 & 15) == 15
     running = trial & ((state & 15) == 4)
     if (not running.any() or not np.all(((state[running] >> 15) & 3) == 2)
-            or len(np.flatnonzero(running & ~np.r_[False, running[:-1]])) != 1
-            or set(code[running] >> 8) != set(range(1, 2*STAGES_PER_DIRECTION + 1))
-            or not np.any(trial & ((state & 15) == 5) & ((code >> 8) == 2*STAGES_PER_DIRECTION))):
-        parser.error("expected one complete dual-wheel identification run (trial 15, stages 1..56)")
+            or len(np.flatnonzero(running & ~np.r_[False, running[:-1]])) != 1):
+        parser.error("expected a single dual-wheel identification run (trial 15)")
     clock = (d[:, 1].astype(np.int64) << 16) + d[:, 2].astype(np.int64)
     ticks = np.r_[0, np.cumsum(np.diff(clock) % 2**32)] * 1e-6
-    print(json.dumps({side: wheel_fit(d, ticks, col, args.wheel_kt) for side,col in (("left",7),("right",16))},
-                     indent=2, allow_nan=False))
+    last = 2 * STAGES_PER_DIRECTION
+    complete = (set(code[running] >> 8) == set(range(1, last + 1))
+                and np.any(trial & ((state & 15) == 5) & ((code >> 8) == last)))
+    result = {}
+    for side, col in (("left", 7), ("right", 16)):
+        if complete:
+            result[side] = wheel_fit(d, ticks, col, args.wheel_kt)
+        else:
+            result[side] = dict(status="incomplete run; measured speed coverage only",
+                                speed_coverage=speed_coverage(d, ticks, col, running))
+    coverage = [wheel["speed_coverage"] for wheel in result.values() if wheel["speed_coverage"]]
+    if coverage:
+        result["observed_peak_abs_rad_s"] = max(abs(v) for wheel in coverage for v in wheel["measured_range_rad_s"])
+    print(json.dumps(result, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
