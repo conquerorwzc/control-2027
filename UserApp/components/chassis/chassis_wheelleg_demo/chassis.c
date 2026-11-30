@@ -8,8 +8,7 @@
 #include "user_lib.h"
 
 static const float kRpmToRadPerSec = 0.1047197551f;
-static const float kC620MaxCurrentA = 20.0f;
-static const float kC620CurrentCountsPerAmp = 16384.0f / 20.0f;
+static const float kC620CurrentCountsPerAmp = 16384.0f / CHASSIS_C620_MAX_CURRENT_A;
 static ChassisInstance instance;
 
 #if defined(STM32H723xx)
@@ -266,7 +265,7 @@ void ChassisTask(ChassisInstance *chassis, const ChassisRequest *request)
             enabled = false;
             continue;
         }
-        const float limit = fminf(wheel->max_current_a, kC620MaxCurrentA);
+        const float limit = fminf(wheel->max_current_a, CHASSIS_C620_MAX_CURRENT_A);
         fb->command_current_preclip_a = output;
         fb->command_current_a = float_constrain(output, -limit, limit);
         clipped |= output != fb->command_current_a;

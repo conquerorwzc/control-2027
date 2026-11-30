@@ -12,7 +12,7 @@
 #define SYSID_REAL_HARDWARE 1
 #endif
 #ifndef SYSID_EXPERIMENT
-#define SYSID_EXPERIMENT SYSID_WHEEL_SWEEP
+#define SYSID_EXPERIMENT SYSID_WHEEL_IDENT
 #endif
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
@@ -41,7 +41,7 @@
 #define SYSID_HIP_PATTERN (SYSID_EXPERIMENT == SYSID_HIP ? SYSID_HIP_BOTH_ANTI_PHASE : SYSID_HIP_FRONT)
 #endif
 #ifndef SYSID_TEST_SIDES
-#define SYSID_TEST_SIDES (SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP ? 3u : (1u << CHASSIS_RIGHT)) // 左=1，右=2。
+#define SYSID_TEST_SIDES ((SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP || SYSID_EXPERIMENT == SYSID_WHEEL_IDENT) ? 3u : (1u << CHASSIS_RIGHT))
 #endif
 #ifndef SYSID_TRIAL_DIRECTION
 #define SYSID_TRIAL_DIRECTION 1
@@ -89,8 +89,8 @@
 #define HIP_GRID_SWING_RAD 0.18f
 #define WHEEL_SWEEP_RAD_S 10.0f       // 轮端速度参考峰值，对应策略速度动作 ±1。
 #define WHEEL_SPEED_KP_A_PER_RAD_S 0.5f // 首次空载辨识增益，10 rad/s 速度误差对应 5 A。
-#define WHEEL_MAX_SPEED_RAD_S 20.0f
-#define WHEEL_MAX_CURRENT_A 6.0f       // 每台 C620 的台架指令限幅。
+#define WHEEL_MAX_SPEED_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 65.0f : 20.0f) // 24 V 换比空载估算约 61.5 rad/s。
+#define WHEEL_MAX_CURRENT_A CHASSIS_C620_MAX_CURRENT_A // 每轮使用 C620 CAN 转矩电流的完整量程。
 #define WHEEL_REDUCTION (268.0f / 17.0f)
 #define WHEEL_RAMP_A_S (SYSID_REAL_HARDWARE ? 0.0f : 0.2f)
 #define WHEEL_RAMP_MAX_A (SYSID_REAL_HARDWARE ? 0.0f : 1.0f)

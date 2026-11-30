@@ -1,5 +1,6 @@
 #include "robot.h"
 #include "right_validation_path.h"
+#include "wheel_ident.h"
 
 #include <math.h>
 #include <string.h>
@@ -182,7 +183,7 @@ _Static_assert(SYSID_EXPERIMENT != SYSID_HIP_BATCH || SYSID_TEST_SIDES != 3u, "B
 _Static_assert(SYSID_EXPERIMENT != SYSID_WHEEL_ON_PURE_PD || SYSID_TEST_SIDES != 3u, "Select a single validation leg");
 _Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) || SYSID_EXPERIMENT == SYSID_WHEEL_ON_PURE_PD ||
                SYSID_TEST_SIDES == (SYSID_EXPERIMENT == SYSID_RIGHT_PATH_VALIDATION ? 2u : 1u), "Incorrect validation leg");
-_Static_assert(SYSID_EXPERIMENT <= SYSID_WHEEL_ON_PURE_PD && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
+_Static_assert(SYSID_EXPERIMENT <= SYSID_WHEEL_IDENT && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
                "Select a valid trial and hip pattern");
 
 static bool WheelsConfigured(void)
@@ -244,6 +245,7 @@ static SysIdMode SelectMode(uint8_t right)
         if (switch_is_down(right))
             return SYSID_MODE_WHEEL_STEP_60;
         break;
+    case SYSID_WHEEL_IDENT:
     case SYSID_WHEEL_SWEEP:
         return switch_is_up(right) ? SYSID_MODE_WHEEL_SWEEP : SYSID_MODE_NONE;
     case SYSID_WHEEL_CURRENT_RAMP:
@@ -279,7 +281,7 @@ static float TrialParameter(SysIdMode mode)
     case SYSID_MODE_WHEEL_STEP_60:
         return kWheelStepRadS[mode - SYSID_MODE_WHEEL_STEP_10];
     case SYSID_MODE_WHEEL_SWEEP:
-        return WHEEL_SWEEP_RAD_S;
+        return SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 1.0f : WHEEL_SWEEP_RAD_S; // 综合试验幅值取各段定义。
     case SYSID_MODE_WHEEL_CURRENT_RAMP:
         return WHEEL_RAMP_A_S;
     case SYSID_MODE_NONE:
@@ -530,6 +532,54 @@ static void BuildWheelRequest(ChassisRequest *request, float reference, bool cur
     for (unsigned side = 0; side < CHASSIS_LEG_COUNT; ++side)
         if (SYSID_WHEEL_MASK & (1u << side))
             request->wheel_reference[side] = reference;
+}
+
+static void RunWheelIdent(ChassisRequest *request, uint64_t now_us, int first_direction)
+{
+    static uint64_t moving_since[CHASSIS_LEG_COUNT];
+    static bool started[CHASSIS_LEG_COUNT];
+    float t = 0.0f;
+    const unsigned point = WheelIdentStage(now_us - start_us, &t);
+    if (point == 0u)
+    {
+        robot.phase = SYSID_PHASE_RECOVERY;
+        robot.state = SYSID_STATE_FINISHED;
+        return;
+    }
+    const WheelSegment *stage = &kWheelIdentSegments[(point - 1u) % kWheelIdentStages];
+    const int direction = point <= kWheelIdentStages ? first_direction : -first_direction;
+    if (point != robot.workpoint_id && stage->kind == WHEEL_BREAKAWAY)
+    {
+        memset(moving_since, 0, sizeof(moving_since));
+        memset(started, 0, sizeof(started));
+    }
+    robot.workpoint_id = point;
+    const bool current_mode = stage->kind == WHEEL_BREAKAWAY || stage->kind == WHEEL_CURRENT_PULSE ||
+                              stage->kind == WHEEL_ZERO_CURRENT;
+    robot.phase = stage->kind == WHEEL_ZERO_CURRENT ? SYSID_PHASE_RECOVERY :
+                  stage->kind == WHEEL_SPEED_HOLD && stage->value == 0 ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
+    BuildWheelRequest(request, direction * WheelIdentReference(stage, t), current_mode);
+    if (stage->kind != WHEEL_BREAKAWAY || !SYSID_REAL_HARDWARE)
+        return;
+    // Stop each ramp independently after sustained motion, so the first wheel
+    // can coast while the other is still measuring its breakaway current.
+    for (unsigned i = 0; i < CHASSIS_LEG_COUNT; ++i)
+    {
+        if (!(SYSID_WHEEL_MASK & (1u << i)))
+            continue;
+        const ChassisWheelFeedback *fb = &robot.chassis->legs[i].wheel_feedback;
+        if (fb->valid && fb->updated && !started[i])
+        {
+            if (direction * fb->speed_rad_s < 0.25f)
+                moving_since[i] = 0;
+            else if (!moving_since[i])
+                moving_since[i] = fb->feedback_time_us;
+            else if (fb->feedback_time_us - moving_since[i] >= 60000u)
+                started[i] = true;
+        }
+        if (started[i])
+            request->wheel_reference[i] = 0.0f;
+    }
 }
 
 static void RunLegLength(ChassisRequest *request, float dial)
@@ -1044,6 +1094,9 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
     const float elapsed_s = (float)(now_us - start_us) * 1.0e-6f;
     switch (trial)
     {
+    case SYSID_WHEEL_IDENT:
+        RunWheelIdent(request, now_us, direction);
+        return;
     case SYSID_WHEEL_ON_PURE_PD:
     case SYSID_RIGHT_PATH_VALIDATION:
     case SYSID_HIP_RADIAL_VALIDATION:
@@ -1569,7 +1622,7 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
     const bool single_leg_sweep = (SYSID_EXPERIMENT == SYSID_HIP || SYSID_EXPERIMENT == SYSID_HIP_BATCH ||
                                    SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT)) &&
                                   SYSID_JOINT_MASK != kAllJoints;
-    if (single_leg_sweep || SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP)
+    if (single_leg_sweep || SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP || SYSID_EXPERIMENT == SYSID_WHEEL_IDENT)
     {
         // 离开双上就停止并准备下一次。上电或重连时已在双上，须先退出一次。
         const SysIdMode trigger = single_leg_sweep ? SYSID_MODE_HIP_IN_PHASE : SYSID_MODE_WHEEL_SWEEP;
@@ -1755,5 +1808,9 @@ void RobotTask(void)
                  robot.mode == SYSID_MODE_NONE ? SYSID_MODE_NONE : test->mode, test->axis, test->direction);
     }
     else
-        VofaTick(&command, now_us, online, SYSID_JOINT_MASK, SYSID_EXPERIMENT, robot.mode, robot.hip_pattern, SYSID_TRIAL_DIRECTION);
+    {
+        const int direction = SYSID_EXPERIMENT == SYSID_WHEEL_IDENT && robot.workpoint_id > kWheelIdentStages ?
+                              -SYSID_TRIAL_DIRECTION : SYSID_TRIAL_DIRECTION;
+        VofaTick(&command, now_us, online, SYSID_JOINT_MASK, SYSID_EXPERIMENT, robot.mode, robot.hip_pattern, direction);
+    }
 }

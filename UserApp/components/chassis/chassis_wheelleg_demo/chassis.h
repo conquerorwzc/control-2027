@@ -6,6 +6,8 @@
 #include "dji_motor.h"
 #include "dmmotor.h"
 
+#define CHASSIS_C620_MAX_CURRENT_A 20.0f // C620 CAN command ±16384 counts.
+
 enum
 {
     CHASSIS_LEFT = 0,
