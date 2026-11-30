@@ -449,7 +449,7 @@ static float BiasUpdateInterval(uint64_t now_us)
     return dt;
 }
 
-static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
+static float IntegrateHoldingBias(unsigned axis, float ref, float bias, float dt, float gain)
 {
     const ChassisJointFeedback *fb = &robot.chassis->legs[axis / 2u].joint[axis % 2u];
     const float error = remainderf(ref - fb->q_rad, 2.0f * PI);
@@ -457,9 +457,14 @@ static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
                      chassis_init_config.hip[axis].kd_nm_per_rad_s * fb->qd_rad_s;
     const float limit = fminf(chassis_init_config.hip[axis].max_torque_nm, DM_T_MAX_J8009P);
     // Integrate only into available command headroom; allow unwinding in the opposite direction.
-    const float change = float_constrain(HIP_SWEEP_BIAS_GAIN * dt * error,
+    const float change = float_constrain(gain * dt * error,
                                          fminf(0.0f, -limit - pd - bias), fmaxf(0.0f, limit - pd - bias));
     return float_constrain(bias + change, -limit, limit);
+}
+
+static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
+{
+    return IntegrateHoldingBias(axis, ref, bias, dt, HIP_SWEEP_BIAS_GAIN);
 }
 
 static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float peak_amplitude)
@@ -910,6 +915,14 @@ static bool ShortTriangle(void)
     return kSplitBatch && SYSID_REAL_HARDWARE && (robot.workpoint_id == 3u || robot.workpoint_id == 4u);
 }
 
+// The two 1 rad/s captures are complete and remain reference repeats.
+static bool RightSlowMakeupTriangle(void)
+{
+    return kSplitBatch && kRightTriangleMakeup && robot.workpoint_id == 4u &&
+           kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE &&
+           kHipTests[batch_index].mode != SYSID_MODE_HIP_TRIANGLE_10;
+}
+
 // Rebalance BOTH axes at the actual center before starting the waveform clock.
 static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
 {
@@ -925,7 +938,13 @@ static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
         const ChassisJointFeedback *fb = &leg->joint[j];
         const float ref = request->hip_position_rad[first + j];
         if (fb->updated)
-            robot.hold_bias_nm[j] = UpdateHoldingBias(first + j, ref, robot.hold_bias_nm[j], dt);
+        {
+            // Speed up bias convergence only while stationary outside the length tolerance.
+            const bool stalled = RightSlowMakeupTriangle() && fabsf(leg->length_m - PositionLength()) > 0.004f &&
+                                 fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
+            const float gain = stalled ? 2.0f * HIP_SWEEP_BIAS_GAIN : HIP_SWEEP_BIAS_GAIN;
+            robot.hold_bias_nm[j] = IntegrateHoldingBias(first + j, ref, robot.hold_bias_nm[j], dt, gain);
+        }
         settled = settled && fb->updated && fabsf(remainderf(ref - fb->q_rad, 2.0f * PI)) <= 0.020f &&
                   fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
     }
@@ -1031,8 +1050,14 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         if (distance_rad >= TRIANGLE_CYCLES * cycle_rad)
             break;
         robot.phase = distance_rad < 0.0f ? SYSID_PHASE_BASELINE : SYSID_PHASE_EXCITE;
-        const float within_cycle = fmodf(fmaxf(0.0f, distance_rad) + peak, cycle_rad);
-        const float offset = within_cycle <= 2.0f * peak ? within_cycle - peak : 3.0f * peak - within_cycle;
+        // Shift only the failed right-leg trajectories toward extension, preserving slope,
+        // three full cycles and a zero offset at entry/exit. Start by extending the leg.
+        const bool shifted = RightSlowMakeupTriangle();
+        const float low = shifted ? DeltaAtLength(0.192f) - DeltaAtLength(PositionLength()) : -peak;
+        const float motor_sign = shifted && robot.hip_pattern == SYSID_HIP_REAR ? -1.0f : 1.0f;
+        const float within_cycle = fmodf(fmaxf(0.0f, distance_rad) - low, cycle_rad);
+        const float travel = within_cycle <= 2.0f * peak ? within_cycle : cycle_rad - within_cycle;
+        const float offset = motor_sign * (low + travel);
         if (kSplitBatch && robot.phase == SYSID_PHASE_EXCITE)
             BuildSplitExcitation(request, direction * offset, peak);
         else
