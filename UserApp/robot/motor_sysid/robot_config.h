@@ -12,7 +12,7 @@
 #define SYSID_REAL_HARDWARE 1
 #endif
 #ifndef SYSID_EXPERIMENT
-#define SYSID_EXPERIMENT SYSID_HIP_RADIAL_VALIDATION // Restore SYSID_HIP_BATCH for the identification campaign.
+#define SYSID_EXPERIMENT SYSID_HIP_BATCH
 #endif
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
@@ -21,7 +21,7 @@
 #define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
 #endif
 #ifndef SYSID_RESUME_RIGHT_PART3
-#define SYSID_RESUME_RIGHT_PART3 0 // Right part 3: reuse the recorded grid and skip the completed front triangle.
+#define SYSID_RESUME_RIGHT_PART3 2 // 0: full, 1: remaining 41 trials, 2: five incomplete workpoint-4 triangles.
 #endif
 #ifndef SYSID_BATCH_PART
 #define SYSID_BATCH_PART 3 // 1..3 selects a complete three-part campaign for either leg; 0 selects the continuous batch.
@@ -41,7 +41,7 @@
 #define SYSID_HIP_PATTERN (SYSID_EXPERIMENT == SYSID_HIP ? SYSID_HIP_BOTH_ANTI_PHASE : SYSID_HIP_FRONT)
 #endif
 #ifndef SYSID_TEST_SIDES
-#define SYSID_TEST_SIDES (1u << CHASSIS_LEFT) // 左=1，右=2，双侧=3。
+#define SYSID_TEST_SIDES (1u << CHASSIS_RIGHT) // 左=1，右=2，双侧=3。
 #endif
 #ifndef SYSID_TRIAL_DIRECTION
 #define SYSID_TRIAL_DIRECTION 1

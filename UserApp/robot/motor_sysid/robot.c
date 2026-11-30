@@ -101,6 +101,8 @@ static const struct { unsigned first, last; } kBatchPoseRange[] = {
 
 static const bool kResumeRightPart3 = SYSID_RESUME_RIGHT_PART3 && SYSID_BATCH_PART == 3 &&
                                       SYSID_TEST_SIDES == (1u << CHASSIS_RIGHT);
+static const bool kRightTriangleMakeup = kResumeRightPart3 && SYSID_RESUME_RIGHT_PART3 == 2;
+_Static_assert(SYSID_RESUME_RIGHT_PART3 >= 0 && SYSID_RESUME_RIGHT_PART3 <= 2, "Select right part-3 schedule 0..2");
 static uint64_t length_sample_us;
 static float length_sample_m;
 static bool returning_short_trial;
@@ -145,6 +147,10 @@ static bool IncludeBatchTest(unsigned index)
     if (!robot.workpoint_id)
         return !kSplitBatch || index != 0u; // The complete static grid is distributed across all three runs.
     const HipTest *test = &kHipTests[index];
+    if (kSplitBatch && kRightTriangleMakeup)
+        return robot.workpoint_id == 4u && test->trial == SYSID_HIP_TRIANGLE &&
+               (test->axis == SYSID_HIP_REAR ||
+                (test->axis == SYSID_HIP_FRONT && test->mode != SYSID_MODE_HIP_TRIANGLE_02));
     if (kSplitBatch && kResumeRightPart3 && robot.workpoint_id == 4u &&
         test->mode == SYSID_MODE_HIP_TRIANGLE_02 && test->axis == SYSID_HIP_FRONT)
         return false; // Completed in 111.csv.
@@ -1208,7 +1214,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         if (next == count)
         {
             const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
-            if ((!robot.workpoint_id && !kBaselineFirst) ||
+            if ((kSplitBatch && kRightTriangleMakeup) || (!robot.workpoint_id && !kBaselineFirst) ||
                 robot.workpoint_id == (kSplitBatch ? kBatchPoseRange[SYSID_BATCH_PART].last : last_pose))
             {
                 robot.state = SYSID_STATE_FINISHED;
