@@ -1,4 +1,4 @@
-"""Frozen left-leg validation. 'predict' precedes the experiment; 'score' never refits the model."""
+"""Frozen bench path validation. 'predict' precedes the experiment; 'score' never refits the model."""
 
 import argparse
 import hashlib
@@ -35,24 +35,31 @@ def firmware_reference(compiler, protocol="path", block=1):
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "reference.c"
         exe = c.with_suffix(".exe")
-        header = (
-            "radial_validation_path.h" if protocol == "radial" else "validation_path.h"
-        )
-        evaluate = (
-            f"RadialValidationPath(us*1e-6f, {block}u)"
-            if protocol == "radial"
-            else "ValidationPath(us*1e-6f)"
-        )
+        header, evaluate, duration = {
+            "path": ("validation_path.h", "ValidationPath(us*1e-6f)", "kPathBlockUs"),
+            "radial": (
+                "radial_validation_path.h",
+                f"RadialValidationPath(us*1e-6f, {block}u)",
+                "kPathBlockUs",
+            ),
+            "right": (
+                "right_validation_path.h",
+                "RightValidationPath(us*1e-6f)",
+                "kRightPathBlockUs",
+            ),
+        }[protocol]
         c.write_text(
             r"""#include <stdio.h>
 #include "PATH_HEADER"
 int main(void) {
-    for (unsigned us=0; us<kPathBlockUs; us+=2000u) {
+    for (unsigned us=0; us<BLOCK_US; us+=2000u) {
         ValidationPose p=EVALUATE_PATH;
         printf("%.6f,%.9f,%.9f,%u\n", us*1e-6, kPathCenterM+p.length_offset_m, kPathSwingRad+p.swing_offset_rad, (unsigned)p.moving);
     }
     return 0;
-}""".replace("PATH_HEADER", header).replace("EVALUATE_PATH", evaluate),
+}""".replace("BLOCK_US", duration)
+            .replace("PATH_HEADER", header)
+            .replace("EVALUATE_PATH", evaluate),
             encoding="ascii",
         )
         subprocess.run(
@@ -226,29 +233,77 @@ class Leg:
         return output
 
 
+class MemoryLeg(Leg):
+    def __init__(self, table, pars, width, coef):
+        super().__init__(table, pars)
+        self.width = width
+        self.bias, self.amplitude = coef
+        self.last_delta = None
+        self.z = 0.0
+
+    def coefficients(self, q):
+        a, load = super().coefficients(q)
+        delta = q[0] - q[1]
+        if self.last_delta is not None:
+            self.z = min(
+                1.0, max(-1.0, self.z + (delta - self.last_delta) / self.width)
+            )
+        self.last_delta = delta
+        value = self.bias + self.amplitude * self.z
+        return a, load + np.array([value, -value])
+
+
+def validation_model(table, parameters, direction):
+    if direction is None:
+        return Leg(table, parameters)
+    return MemoryLeg(
+        table,
+        parameters,
+        direction["width_rad"],
+        [direction["bias_nm"], direction["amplitude_nm"]],
+    )
+
+
 def predict(args):
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     fit = json.loads(args.fit.read_text(encoding="utf-8"))
-    f = fit["friction_refit"]
-    drive = fit["no_spring_prior"]
+    protocol = args.protocol
+    right = protocol == "right"
+    side = "right" if right else "left"
+    joints = [side + "_front", side + "_rear"]
+    direction = None
+    if right:
+        f = fit["friction"]
+        drive = fit["drive"]
+        candidate = fit["pd_candidate"]["kp"], fit["pd_candidate"]["kd"]
+        if candidate != (48, 3):
+            raise ValueError("Right firmware expects candidate gains 48/3")
+        direction = {
+            key: fit["direction_check"][key]
+            for key in ("width_rad", "bias_nm", "amplitude_nm")
+        }
+        gains = [(40, 2), candidate, candidate, (40, 2)]
+    else:
+        f = fit["friction_refit"]
+        drive = {j: fit["no_spring_prior"][j]["effective_drive"] for j in joints}
+        gains = [(52, 2.5)] * 4 if protocol == "radial" else GAINS
     pars = dict(
-        coulomb=[f[j]["coulomb_nm"] for j in JOINTS],
-        viscous=[f[j]["viscous_nm_s_rad"] for j in JOINTS],
+        coulomb=[f[j]["coulomb_nm"] for j in joints],
+        viscous=[f[j]["viscous_nm_s_rad"] for j in joints],
         spring=[
             fit["spring"]["intercept_extension0_n"],
             fit["spring"]["slope_n_per_m"],
         ],
-        lag_s=[drive[j]["effective_drive"]["time_constant_us"] * 1e-6 for j in JOINTS],
-        delay_s=[drive[j]["effective_drive"]["delay_us"] * 1e-6 for j in JOINTS],
+        lag_s=[drive[j]["time_constant_us"] * 1e-6 for j in joints],
+        delay_s=[drive[j]["delay_us"] * 1e-6 for j in joints],
     )
-    table = cad_table(args.cad)
+    table = cad_table(args.cad, side)
     np.save(out / "cad_table.npy", table)
-    leg = Leg(table, pars)
-    protocol = args.protocol
-    gains = [(52, 2.5)] * 4 if protocol == "radial" else GAINS
+    leg = validation_model(table, pars, direction)
     passes = [firmware_reference(args.cc, protocol, b) for b in range(1, 5)]
-    t = np.concatenate([time + 30 * i for i, (time, _, _) in enumerate(passes)])
+    block_s = len(passes[0][0]) * PERIOD
+    t = np.concatenate([time + block_s * i for i, (time, _, _) in enumerate(passes)])
     ref = np.concatenate([q for _, q, _ in passes])
     move = np.concatenate([moving for _, _, moving in passes])
     gain = np.repeat(np.arange(1, 5), len(passes[0][0]))
@@ -269,7 +324,10 @@ def predict(args):
         parameters=pars,
         gains=gains,
         protocol=protocol,
-        trial=12 if protocol == "radial" else 11,
+        trial={"path": 11, "radial": 12, "right": 13}[protocol],
+        side=side,
+        block_s=block_s,
+        direction_load=direction,
         hip_limit_nm=40,
         nominal_bias_nm=bias[0].tolist(),
         fit_sha256=sha(args.fit),
@@ -284,7 +342,28 @@ def predict(args):
             "nominal starts balanced at commanded center",
         ],
     )
-    if protocol == "radial":
+    if right:
+        baseline = Leg(table, pars).simulate(
+            t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains
+        )
+        np.savetxt(
+            out / "centerline_prediction.csv",
+            np.column_stack([gain, t, move, ref, baseline, wheel(baseline[:, :2])]),
+            fmt="%.7f",
+            delimiter=",",
+            header=COLUMNS,
+            comments="",
+        )
+        manifest["centerline_prediction_sha256"] = sha(
+            out / "centerline_prediction.csv"
+        )
+        manifest["firmware_right_sha256"] = sha(
+            HEADER.with_name("right_validation_path.h")
+        )
+        manifest["assumptions"].append(
+            "Effective differential load memory starts neutral; no motor compensation on hardware"
+        )
+    if protocol in ("radial", "right"):
         manifest["firmware_radial_sha256"] = sha(
             HEADER.with_name("radial_validation_path.h")
         )
@@ -310,7 +389,10 @@ def score(args):
         or sha(out / "nominal_prediction.csv") != manifest["prediction_sha256"]
     ):
         raise ValueError("frozen prediction or CAD table was modified")
-    leg = Leg(np.load(out / "cad_table.npy"), manifest["parameters"])
+    table = np.load(out / "cad_table.npy")
+    side_bit = int(manifest.get("side", "left") == "right")
+    motor_mask = 12 if side_bit else 3
+    block_s = manifest.get("block_s", 30)
     d = np.genfromtxt(
         args.csv, delimiter=",", skip_header=1, invalid_raise=True, ndmin=2
     )
@@ -323,7 +405,7 @@ def score(args):
     tag = (
         (state >> 17 == 3)
         & ((state >> 4 & 15) == manifest.get("trial", 11))
-        & ((state >> 14 & 1) == 0)
+        & ((state >> 14 & 1) == side_bit)
         & ((state >> 15 & 3) == 1)
     )
     running = tag & ((state & 15) == 4)
@@ -337,7 +419,7 @@ def score(args):
         & ((v[:, 4] & 255) == 1)
     )
     if not np.any(selected):
-        raise ValueError("no running left-leg validation samples")
+        raise ValueError("no running frames matching frozen trial and side")
     # Separate sessions if re-armed, even when VOFA captured both in one file.
     runs = np.cumsum(running & ~np.r_[False, running[:-1]])
     tick = (v[:, 1] << 16) + v[:, 2]
@@ -348,9 +430,9 @@ def score(args):
     issue = unwrapped + d[:, 6] * 1e-6
     rx = unwrapped[:, None] + d[:, [15, 24]] * 1e-6
     fresh = (
-        ((flags & 3) == 3)
-        & ((flags >> 12 & 3) == 3)
-        & ((flags >> 18) == 3)
+        ((flags & motor_mask) == motor_mask)
+        & ((flags >> 12 & motor_mask) == motor_mask)
+        & ((flags >> 18) == motor_mask)
         & ((flags & 64) != 0)
     )
     valid = (
@@ -399,6 +481,10 @@ def score(args):
         ref = d[w][:, [7, 16]]
         bias = d[w, 25:27]
         gain = block[w]
+        # Gaps invalidate reversal history. Each conditional fragment starts with neutral memory.
+        leg = validation_model(
+            table, manifest["parameters"], manifest.get("direction_load")
+        )
         pr = leg.simulate(
             issue[w],
             ref,
@@ -458,6 +544,13 @@ def score(args):
         scores=[],
     )
     nominal = np.loadtxt(out / "nominal_prediction.csv", delimiter=",", skiprows=1)
+    if manifest.get("centerline_prediction_sha256"):
+        baseline_path = out / "centerline_prediction.csv"
+        if sha(baseline_path) != manifest["centerline_prediction_sha256"]:
+            raise ValueError("Frozen centerline forecast was modified")
+        baseline = np.loadtxt(baseline_path, delimiter=",", skiprows=1)
+        report["direction_load_comparison"] = []
+
     # Absolute-time comparison against the archived blind forecast, without CAN-state resets.
     # Only align sessions where the positioning-to-baseline boundary was actually recorded.
     report["blind_prediction"] = []
@@ -519,6 +612,35 @@ def score(args):
                     ),
                 )
             )
+            if "direction_load_comparison" in report:
+                dynamic = a[w, 5] == 1
+                if dynamic.any():
+                    base_xy = np.column_stack(
+                        [
+                            np.interp(time, baseline[:, 1], baseline[:, j])
+                            for j in (11, 12)
+                        ]
+                    )
+                    observed_xy = a[w, 22:24][dynamic]
+
+                    def path_rmse(xy):
+                        return float(
+                            1000
+                            * np.sqrt(
+                                np.mean(
+                                    np.sum((xy[dynamic] - observed_xy) ** 2, axis=1)
+                                )
+                            )
+                        )
+
+                    report["direction_load_comparison"].append(
+                        dict(
+                            session=int(session),
+                            block=b,
+                            with_memory_mm=path_rmse(predicted[:, 4:6]),
+                            centerline_only_mm=path_rmse(base_xy),
+                        )
+                    )
     for sess, b in np.unique(a[:, [0, 3]], axis=0):
         w = (a[:, 0] == sess) & (a[:, 3] == b)
         moving = a[:, 5] == 1
@@ -526,7 +648,7 @@ def score(args):
         pred = a[:, 8:14]
         obs = a[:, 16:22]
         xy_err = 1000 * np.linalg.norm(a[:, 14:16] - a[:, 22:24], axis=1)
-        local_s = a[:, 4] - 30 * (b - 1)
+        local_s = a[:, 4] - block_s * (b - 1)
         groups = [("dynamic", moving), ("static", ~moving)]
         if sess in aligned_sessions:
             intervals = [
@@ -537,6 +659,13 @@ def score(args):
                 ("slow_closed_path", 16, 23, False),
                 ("fast_reverse_path", 24, 28, False),
             ]
+            if manifest.get("protocol") == "right":
+                intervals.extend(
+                    [
+                        ("swing_medium", 31.7, 33.34, False),
+                        ("swing_fast", 33.8, 35.2, False),
+                    ]
+                )
             if manifest.get("protocol") == "radial":
                 intervals = [
                     ("shortening", 3.5, 7.5, False),
@@ -601,6 +730,50 @@ def score(args):
                     clipped_percent=100 * float(np.mean(a[sel, -1])),
                 )
             )
+    if manifest.get("protocol") == "right":
+        # At fixed length both hips must move together. Require a fresh contiguous
+        # 50 ms at the requested speed on both shafts for a friction-window candidate.
+        report["swing_speed_coverage"] = []
+        for session in aligned_sessions:
+            for b in range(1, 5):
+                local = a[:, 4] - (b - 1) * block_s
+                for lo, hi, speed in [
+                    (31.7, 32.34, 0.625),
+                    (32.7, 33.34, -0.625),
+                    (33.8, 34.2, 1.0),
+                    (34.8, 35.2, -1.0),
+                ]:
+                    k = (
+                        (a[:, 0] == session)
+                        & (a[:, 3] == b)
+                        & (local >= lo)
+                        & (local < hi)
+                        & (a[:, 5] == 1)
+                        & (a[:, -1] == 0)
+                    )
+                    v = a[k, 18:20]
+                    if len(v) < 2:
+                        continue
+                    ok = np.max(np.abs(v - speed), axis=1) <= abs(speed) * 0.25
+                    dt = np.diff(local[k])
+                    links = np.flatnonzero(
+                        ok[:-1]
+                        & ok[1:]
+                        & (dt > 0)
+                        & (dt <= 0.003)
+                        & (np.diff(a[k, 1]) == 0)
+                    )
+                    groups = np.split(links, 1 + np.flatnonzero(np.diff(links) != 1))
+                    lengths = [float(dt[g].sum()) for g in groups if g.size]
+                    report["swing_speed_coverage"].append(
+                        dict(
+                            session=int(session),
+                            block=b,
+                            reference_rad_s=speed,
+                            good_seconds=sum(t for t in lengths if t >= 0.0499),
+                            longest_seconds=max(lengths, default=0),
+                        )
+                    )
     (dest / "scores.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     print(
         "Scored",
@@ -620,7 +793,7 @@ if __name__ == "__main__":
     p.add_argument("cad", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--cc", default="gcc")
-    p.add_argument("--protocol", choices=("path", "radial"), default="path")
+    p.add_argument("--protocol", choices=("path", "radial", "right"), default="path")
     p = command.add_parser("score")
     p.add_argument("out", type=Path)
     p.add_argument("csv", type=Path)

@@ -8,7 +8,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from check_left_path_dynamics import measured, sha, windows
-from validate_left_path import Leg, wheel
+from validate_left_path import MemoryLeg, wheel
 
 
 def load_run(frozen, capture):
@@ -136,26 +136,6 @@ def choose(obs, designs, manifest, rows, root, capture):
     width = min(candidates, key=lambda v: v["block_cv_center_rmse_mm"])["width_rad"]
     use = radial & designs[width][:, 1].astype(bool)
     return width, fit(obs, designs[width][:, 0], use, fc), candidates, int(use.sum())
-
-
-class MemoryLeg(Leg):
-    def __init__(self, table, pars, width, coef):
-        super().__init__(table, pars)
-        self.width = width
-        self.bias, self.amplitude = coef
-        self.last_delta = None
-        self.z = 0.0
-
-    def coefficients(self, q):
-        a, load = super().coefficients(q)
-        delta = q[0] - q[1]
-        if self.last_delta is not None:
-            self.z = min(
-                1.0, max(-1.0, self.z + (delta - self.last_delta) / self.width)
-            )
-        self.last_delta = delta
-        value = self.bias + self.amplitude * self.z
-        return a, load + np.array([value, -value])
 
 
 def torque_scores(obs, design, coef):
