@@ -6,6 +6,8 @@
 
 采前运行 `python tools/hip_ident/validate_left_path.py predict <右腿辨识参数.json> <1127 CAD目录> <新输出目录> --protocol wheel_pd_right`。如需左腿，选 `wheel_pd_left`，并用 `--direction-fit` 传入左腿方向负载独立验证 JSON。模型保留完整 CAD 轮组和气弹簧。名义预测从长侧初始化，给零前馈的固定位置目标稳定后评估正式轨迹。
 
+右腿装轮调链后，可追加 `--direction-fit <右腿装轮方向负载参数.json>` 在新的输出目录比较候选模型。参数文件使用 `side="right"`、`width_rad`、`bias_nm`、`amplitude_nm`。省略该选项时复现原辨识结果。仿真将该项计入被动机构负载，实机仍按原位置 PD 执行。
+
 采后运行 `python tools/hip_ident/validate_left_path.py score <同一输出目录> <CSV>`。查看 `scores.json` 的 `actual_finished_sessions`、`fault_sessions` 和 `wheel_on_continuous`。后者给出采前预测、以及从正式段首个有效状态连续推演的独立结果，分别统计动态和静态的轮心 RMS、P95、腿长偏差与摆角误差。采集应包含从就位末尾到正式段的切换。评分会核对旧试验号、配平通道和原始 PD 力矩。
 
 ### 右腿新轨迹预测与独立采集

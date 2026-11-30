@@ -301,11 +301,18 @@ def predict(args):
         gains = [(52, 2.5)] * 4 if protocol == "radial" else GAINS
     if wheel_on:
         gains = [(48, 3)] if right else [(52, 2.5)]
-        if not right:
-            if args.direction_fit is None:
-                raise ValueError("wheel_pd_left requires --direction-fit from the independent left load identification")
-            fitted = json.loads(args.direction_fit.read_text(encoding="utf-8"))
-            direction = {key: fitted[key] for key in ("width_rad", "bias_nm", "amplitude_nm")}
+        direction_fit = getattr(args, "direction_fit", None)
+        if not right and direction_fit is None:
+            raise ValueError("wheel_pd_left requires --direction-fit from the independent left load identification")
+        if direction_fit is not None:
+            fitted = json.loads(direction_fit.read_text(encoding="utf-8"))
+            # Original left identification files omit the side.
+            if fitted.get("side", "left") != side:
+                raise ValueError(f"Direction fit does not match the {side} leg")
+            direction = {key: float(fitted[key]) for key in ("width_rad", "bias_nm", "amplitude_nm")}
+            if (not all(math.isfinite(v) for v in direction.values())
+                    or direction["width_rad"] <= 0 or direction["amplitude_nm"] < 0):
+                raise ValueError("Invalid passive load-memory coefficients")
     pars = dict(
         coulomb=[f[j]["coulomb_nm"] for j in joints],
         viscous=[f[j]["viscous_nm_s_rad"] for j in joints],
@@ -383,8 +390,8 @@ def predict(args):
             "Blind 30 s forecast starts after a modeled two-second pure-PD settling from 330 mm, at 6 deg. "
             "The 4 s hardware approach from the hanging stop is outside the forecast.",
         ]
-        if not right:
-            manifest["direction_fit_sha256"] = sha(args.direction_fit)
+        if direction_fit is not None:
+            manifest["direction_fit_sha256"] = sha(direction_fit)
     elif right:
         baseline = Leg(table, pars).simulate(
             t, ref, bias, gain, ref[0], np.zeros(2), bias[0], gains
@@ -897,7 +904,7 @@ if __name__ == "__main__":
     p.add_argument("out", type=Path)
     p.add_argument("--cc", default="gcc")
     p.add_argument("--protocol", choices=("path", "radial", "right", "wheel_pd_left", "wheel_pd_right"), default="path")
-    p.add_argument("--direction-fit", type=Path, help="Left-leg load-memory fit for wheel_pd_left")
+    p.add_argument("--direction-fit", type=Path, help="Passive load-memory fit for the selected wheel-on leg")
     p = command.add_parser("score")
     p.add_argument("out", type=Path)
     p.add_argument("csv", type=Path)
