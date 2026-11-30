@@ -1066,22 +1066,10 @@ static bool ShorteningBeyondTarget(const ChassisLeg *leg, const float ref[2], ui
 {
     if (!leg->joint[0].updated || !leg->joint[1].updated)
         return false;
-    if (!length_sample_us || now_us - length_sample_us > 40000u)
-    {
-        length_sample_us = now_us;
-        length_sample_m = leg->length_m;
-        return false;
-    }
-    if (now_us - length_sample_us < 20000u)
-        return false;
-    const float dt = (float)(now_us - length_sample_us) * 1e-6f;
-    const float change = leg->length_m - length_sample_m;
-    length_sample_us = now_us;
-    length_sample_m = leg->length_m;
     if (kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE)
     {
         // Use the short end of the commanded envelope, not the instantaneous
-        // tracking error during reversal. Allow 50 ms for the measured shortening speed.
+        // tracking error during reversal. Check actual travel on every fresh frame.
         const float center = DeltaAtLength(PositionLength());
         const float peak = robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.11f : 0.12f;
         const unsigned first = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT_FRONT : CHASSIS_RIGHT_FRONT;
@@ -1093,9 +1081,22 @@ static bool ShorteningBeyondTarget(const ChassisLeg *leg, const float ref[2], ui
         if (!LegLengthGeometry(&length_pid_config, endpoint, zero_speed, &envelope))
             return true;
         const float floor_m = fmaxf(0.175f, envelope.length_m - 0.005f);
-        return leg->length_m <= floor_m ||
-               (change < -0.0004f && leg->length_m + 0.050f * change / dt <= floor_m);
+        return leg->length_m <= floor_m;
     }
+    if (!length_sample_us || now_us - length_sample_us > 40000u)
+    {
+        length_sample_us = now_us;
+        length_sample_m = leg->length_m;
+        return false;
+    }
+    if (now_us - length_sample_us < 20000u)
+        return false;
+    const float change = leg->length_m - length_sample_m;
+    length_sample_us = now_us;
+    length_sample_m = leg->length_m;
+    if (robot.workpoint_id == 4u && kHipTests[batch_index].trial == SYSID_HIP &&
+        robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE && leg->length_m > 0.175f)
+        return false;
     const float q[2] = {leg->hip_delta_rad + remainderf(ref[0] - ref[1] - leg->hip_delta_rad, 2.0f * PI), 0.0f};
     const float zero_speed[2] = {0};
     LegLengthState target;
@@ -1279,6 +1280,19 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         kHipTests[batch_index].trial != SYSID_HIP_RAMP && !cold_grid_running)
     {
         const ChassisLeg *leg = &robot.chassis->legs[side];
+        // Half the relative-angle error is each axis's differential-mode error.
+        // Equal and opposite torques raise differential stiffness without driving common swing.
+        if (robot.workpoint_id == 4u && (kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE ||
+            (kHipTests[batch_index].trial == SYSID_HIP && robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE)))
+        {
+            const float ref_delta = request->hip_position_rad[first] - request->hip_position_rad[first + 1u];
+            const float error = remainderf(ref_delta - leg->hip_delta_rad, 2.0f * PI);
+            const float relative_speed = leg->joint[0].qd_rad_s - leg->joint[1].qd_rad_s;
+            const float correction = 0.25f * (HIP_POSITION_KP_NM_PER_RAD * error -
+                                               HIP_POSITION_KD_NM_PER_RAD_S * relative_speed);
+            request->hip_torque_nm[first] += correction;
+            request->hip_torque_nm[first + 1u] -= correction;
+        }
         if (robot.hip_pattern == SYSID_HIP_FRONT || robot.hip_pattern == SYSID_HIP_REAR)
         {
             const unsigned held = robot.hip_pattern == SYSID_HIP_FRONT ? 1u : 0u;
