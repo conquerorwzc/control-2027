@@ -77,20 +77,21 @@ int main(void) {
     return t, np.column_stack([mean + half, mean - half]), moving
 
 
-def cad_table(cad):
+def cad_table(cad, side="left"):
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "on.xml"
         prepare(cad, p, installed=True)
         tree = ET.parse(p)
-        for side in ["left", "right"]:
-            it = tree.find(f".//body[@name='{side}_drive_wheel']/inertial")
+        for wheel_side in ["left", "right"]:
+            it = tree.find(f".//body[@name='{wheel_side}_drive_wheel']/inertial")
             it.set("mass", "1e-6")
             it.set("diaginertia", "1e-9 1e-9 1e-9")
             it.attrib.pop("fullinertia", None)
         tree.write(p, encoding="utf-8")
         model = mj.MjModel.from_xml_path(str(p))
-    zero = geometry(model, "left")
-    slide = model.joint("left_spring_barrel_joint")
+    joints = [side + "_front", side + "_rear"]
+    zero = geometry(model, side)
+    slide = model.joint(side + "_spring_barrel_joint")
     rows = []
     for delta in np.linspace(-2.91, -1.42, 250):
         state = []
@@ -98,7 +99,7 @@ def cad_table(cad):
             data = mj.MjData(model)
             try:
                 _, T = set_pose(
-                    model, data, JOINTS, firmware_to_cad(mean + SIGN * delta / 2, zero)
+                    model, data, joints, firmware_to_cad(mean + SIGN * delta / 2, zero)
                 )
             except ValueError:
                 break

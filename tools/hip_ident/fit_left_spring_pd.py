@@ -55,10 +55,15 @@ def signal_data(path):
     )
 
 
-def collect(name, folder, holds, sweeps, sliding, ramps):
+def collect(name, folder, holds, sweeps, sliding, ramps, side="left"):
+    mask = 12 if side == "right" else 3
+    feedback_flags = mask | (mask << 12) | 0xC0
     d, t, state, phase, axis, neg, point, mode, flags = signal_data(
         folder / (name + ".csv")
     )
+    if side == "right":
+        # Unwrap each axis relative to its CAD assembly branch. Raw right rear is near -pi.
+        d[:, 17] = d[:, 8] - ((d[:, 8] - d[:, 17] + np.pi) % (2 * np.pi) - np.pi)
     static = (state == 4) & (mode == 14)
     for visit in np.unique(point[static]):
         ix = np.flatnonzero(static & (point == visit))
@@ -78,7 +83,9 @@ def collect(name, folder, holds, sweeps, sliding, ramps):
                 or np.any(np.diff(t[w]) <= 0)
             ):
                 continue
-            if not np.all((flags[w] & 0x30C3) == 0x30C3) or np.any(flags[w] & 256):
+            if not np.all((flags[w] & feedback_flags) == feedback_flags) or np.any(
+                flags[w] & 256
+            ):
                 continue
             y = d[w]
             if (
@@ -127,7 +134,11 @@ def collect(name, folder, holds, sweeps, sliding, ramps):
             for j in range(0, len(e) - 50, 50):
                 w = e[j : j + 50]
                 y = d[w]
-                if np.max(np.diff(t[w])) > 0.003 or np.any((flags[w] & 3) != 3):
+                if (
+                    np.max(np.diff(t[w])) > 0.003
+                    or np.min(np.diff(t[w])) <= 0
+                    or np.any((flags[w] & mask) != mask)
+                ):
                     continue
                 vel = np.mean(y[:, V], axis=0)
                 acc = (np.mean(y[-10:, V], 0) - np.mean(y[:10, V], 0)) / 0.08
@@ -136,6 +147,9 @@ def collect(name, folder, holds, sweeps, sliding, ramps):
                     or max(abs(acc)) > 1.5
                     or np.max(np.std(y[:, V], axis=0)) > 0.09
                 ):
+                    continue
+                if side == "right" and int(p) == 4 and int(a) == 1 and int(m) == 9:
+                    # This incomplete low-speed evidence is separately accounted for in the source ledger.
                     continue
                 sliding.append(
                     (name, int(p), np.mean(y[:, Q], 0), vel, np.mean(y[:, TAU], 0))
@@ -149,7 +163,7 @@ def collect(name, folder, holds, sweeps, sliding, ramps):
             if (
                 len(w) < 1100
                 or np.max(np.diff(t[w])) > 0.05
-                or np.any((flags[w] & 3) != 3)
+                or np.any((flags[w] & mask) != mask)
             ):
                 continue
             tt = t[w] - t[e[0]]
@@ -173,17 +187,23 @@ def collect(name, folder, holds, sweeps, sliding, ramps):
                 sweeps.append((name, int(p), int(a), float(hz), c, snr))
 
 
-def spring_fit(folder, cad, holds, out):
+def spring_fit(folder, cad, holds, out, side="left"):
+    joints = [side + "_front", side + "_rear"]
     import xml.etree.ElementTree as ET
 
-    offdata = [
-        r for r in records(folder / "1739_无簧静态网格.csv") if r["accepted"] == "1"
-    ]
+    source = "1939_无簧静态网格.csv" if side == "right" else "1739_无簧静态网格.csv"
+    offdata = [r for r in records(folder / source) if r["accepted"] in ("1", "True")]
     models = {}
     for sign in (-1, 1):
-        rs = [r for r in offdata if int(r["approach_delta_sign"]) == sign]
+        rs = [
+            r
+            for r in offdata
+            if int(r.get("approach_delta_sign", r.get("approach"))) == sign
+        ]
         q = np.array([[float(r[j + "_q_rad"]) for j in ["front", "rear"]] for r in rs])
         y = np.array([[float(r[j + "_tau_nm"]) for j in ["front", "rear"]] for r in rs])
+        if side == "right":
+            q[:, 1] = q[:, 0] - ((q[:, 0] - q[:, 1] + np.pi) % (2 * np.pi) - np.pi)
         models[sign] = (Delaunay(q), q, y)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -201,11 +221,11 @@ def spring_fit(folder, cad, holds, out):
                     elem.attrib.pop("fullinertia", None)
             root.write(p, encoding="utf8")
         off, on = [mj.MjModel.from_xml_path(str(tmp / f"{i}.xml")) for i in (0, 1)]
-    zero = geometry(off, "left")
+    zero = geometry(off, side)
 
     def at(m, q):
         dat = mj.MjData(m)
-        _, tan = set_pose(m, dat, J, firmware_to_cad(q, zero))
+        _, tan = set_pose(m, dat, joints, firmware_to_cad(q, zero))
         return dat, tan
 
     rows = []
@@ -225,7 +245,7 @@ def spring_fit(folder, cad, holds, out):
             d1, T1 = at(on, q)
         except ValueError:
             continue
-        slide = on.joint("left_spring_barrel_joint")
+        slide = on.joint(side + "_spring_barrel_joint")
         h = T1[slide.dofadr[0]]
         gravity = T1.T @ d1.qfrc_bias - T0.T @ d0.qfrc_bias
         delta = gravity + tau - (w @ y[ids])
@@ -286,7 +306,7 @@ def spring_fit(folder, cad, holds, out):
             d90, T90 = at(on, q90)
         except ValueError:
             continue
-        slide = on.joint("left_spring_barrel_joint")
+        slide = on.joint(side + "_spring_barrel_joint")
         g = -T.T @ d.qfrc_bias
         g90 = -T90.T @ d90.qfrc_bias
         lookup.append(
@@ -314,7 +334,7 @@ def spring_fit(folder, cad, holds, out):
     )
 
 
-def damping(sliding, table, spring, params):
+def damping(sliding, table, spring, params, side="left"):
     # Project out the static term and motor-side kinetic losses. Estimate the
     # directional intercept with c so that Coulomb hysteresis does not become viscous loss.
     obs = []
@@ -333,7 +353,7 @@ def damping(sliding, table, spring, params):
             continue
         # A stationary hip can produce unknown static friction; use the moving joint alone.
         j = np.argmax(abs(v))
-        key = ["left_front", "left_rear"][j]
+        key = [side + "_front", side + "_rear"][j]
         motor = params[key]
         fr = (
             motor["moving_coulomb_nm"] * np.sign(v[j])
@@ -455,7 +475,7 @@ def pd_candidates(sweeps, out):
     return rows
 
 
-def no_spring_friction(folder, out):
+def no_spring_friction(folder, out, side="left"):
     """Match opposite travel at the same measured pose, speed setting and temperature."""
     from replay_spring_off_1128 import locate
 
@@ -465,7 +485,11 @@ def no_spring_friction(folder, out):
         1841: "左腿_无气弹簧_多姿态动态补测",
     }
     bins = defaultdict(lambda: [[], []])
-    segments = locate(folder, "left", (5,))
+    if side == "right":
+        paths = {1939: "右腿_无气弹簧_静态网格与多姿态动态"}
+    mask = 12 if side == "right" else 3
+    feedback_flags = mask | (mask << 12) | 0xC0
+    segments = locate(folder, side, (5,))
     for source, name in paths.items():
         seg = [z for z in segments if z[0] == source and z[5] < 2]
         if not seg:
@@ -484,7 +508,7 @@ def no_spring_friction(folder, out):
                 k = (
                     ((v[:, 3] & 15) == 4)
                     & ((v[:, 3] >> 10 & 7) == 2)
-                    & ((v[:, 5] & 0x30C3) == 0x30C3)
+                    & ((v[:, 5] & feedback_flags) == feedback_flags)
                     & ((v[:, 5] & 256) == 0)
                 )
                 time = (v[:, 1] * 65536 + v[:, 2]) * 1e-6
@@ -527,7 +551,7 @@ def no_spring_friction(folder, out):
             )
     dump_rows(out / "friction_pairs.csv", rows)
     result = {}
-    for a, j in enumerate(["left_front", "left_rear"]):
+    for a, j in enumerate([side + "_front", side + "_rear"]):
         data = np.array(
             [
                 [r["pose"], r["speed"], r["half_difference"]]
@@ -553,9 +577,9 @@ def no_spring_friction(folder, out):
     return result
 
 
-def torque_envelope(folder, kp, kd):
+def torque_envelope(folder, kp, kd, names=NAMES, mask=3):
     rows = []
-    for name in NAMES:
+    for name in names:
         d, _, state, phase, _, _, pt, mode, flags = signal_data(
             folder / (name + ".csv")
         )
@@ -563,8 +587,10 @@ def torque_envelope(folder, kp, kd):
             (state == 4)
             & (phase == 2)
             & np.isin(mode, [1, 3, 9, 10, 11])
-            & ((flags & 3) == 3)
+            & ((flags & mask) == mask)
         )
+        if not np.any(k):
+            continue
         # Fixed-trace sensitivity: retain the recorded feedforward and change only diagonal PD.
         err = (d[k][:, REF] - d[k][:, Q] + np.pi) % (2 * np.pi) - np.pi
         new = d[k][:, [10, 19]] + (kp - 40) * err - (kd - 2) * d[k][:, V]
