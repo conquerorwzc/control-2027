@@ -258,9 +258,10 @@ void ChassisTask(ChassisInstance *chassis, const ChassisRequest *request)
             continue;
         const WheelMotor_Init_Config_s *wheel = &config->wheel[side];
         const float ref = request->wheel_reference[side];
+        const float ref_limit = wheel->max_reference_rad_s > 0.0f ? wheel->max_reference_rad_s : wheel->max_speed_rad_s;
         const float output = request->wheel_current_mode ? ref : wheel->kp_a_per_rad_s * (ref - fb->speed_rad_s);
         if (!fb->valid || fabsf(fb->speed_rad_s) > wheel->max_speed_rad_s ||
-            (!request->wheel_current_mode && fabsf(ref) > wheel->max_speed_rad_s) || !isfinite(output))
+            (!request->wheel_current_mode && fabsf(ref) > ref_limit) || !isfinite(output))
         {
             enabled = false;
             continue;

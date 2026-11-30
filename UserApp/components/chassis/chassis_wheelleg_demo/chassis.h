@@ -48,6 +48,7 @@ typedef struct
     float kp_a_per_rad_s;
     float max_speed_rad_s;
     float max_current_a;
+    float max_reference_rad_s; // Zero uses max_speed_rad_s, as in the original wheel tests.
 } WheelMotor_Init_Config_s;
 
 typedef struct

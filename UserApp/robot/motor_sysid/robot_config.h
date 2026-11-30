@@ -90,6 +90,7 @@
 #define WHEEL_SWEEP_RAD_S 10.0f       // 轮端速度参考峰值，对应策略速度动作 ±1。
 #define WHEEL_SPEED_KP_A_PER_RAD_S 0.5f // 首次空载辨识增益，10 rad/s 速度误差对应 5 A。
 #define WHEEL_MAX_SPEED_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 65.0f : 20.0f) // 24 V 换比空载估算约 61.5 rad/s。
+#define WHEEL_MAX_REFERENCE_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 83.0f : WHEEL_MAX_SPEED_RAD_S)
 #define WHEEL_MAX_CURRENT_A CHASSIS_C620_MAX_CURRENT_A // 每轮使用 C620 CAN 转矩电流的完整量程。
 #define WHEEL_REDUCTION (268.0f / 17.0f)
 #define WHEEL_RAMP_A_S (SYSID_REAL_HARDWARE ? 0.0f : 0.2f)
@@ -187,6 +188,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .reduction = WHEEL_REDUCTION,
             .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
             .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
+            .max_reference_rad_s = WHEEL_MAX_REFERENCE_RAD_S,
             .max_current_a = WHEEL_MAX_CURRENT_A,
         },
     .wheel[CHASSIS_RIGHT] =
@@ -200,6 +202,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .reduction = WHEEL_REDUCTION,
             .kp_a_per_rad_s = WHEEL_SPEED_KP_A_PER_RAD_S,
             .max_speed_rad_s = WHEEL_MAX_SPEED_RAD_S,
+            .max_reference_rad_s = WHEEL_MAX_REFERENCE_RAD_S,
             .max_current_a = WHEEL_MAX_CURRENT_A,
         },
     .geometry =

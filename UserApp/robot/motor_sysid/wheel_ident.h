@@ -5,7 +5,8 @@
 
 typedef enum
 {
-    WHEEL_SPEED_HOLD, WHEEL_BREAKAWAY, WHEEL_SPEED_CHIRP, WHEEL_FAST_CHIRP, WHEEL_CURRENT_PULSE, WHEEL_ZERO_CURRENT
+    WHEEL_SPEED_HOLD, WHEEL_BREAKAWAY, WHEEL_SPEED_CHIRP, WHEEL_FAST_CHIRP, WHEEL_CURRENT_PULSE, WHEEL_ZERO_CURRENT,
+    WHEEL_HIGH_DEMAND
 } WheelSegmentKind;
 
 typedef struct
@@ -28,7 +29,7 @@ static const WheelSegment kWheelIdentSegments[] = {
     {3000, WHEEL_SPEED_HOLD, 20},    {3000, WHEEL_SPEED_HOLD, 32},
     {3000, WHEEL_SPEED_HOLD, 42},    {3000, WHEEL_SPEED_HOLD, 52},
     {2000, WHEEL_SPEED_HOLD, 32},    {20000, WHEEL_FAST_CHIRP, 32},
-    {2000, WHEEL_SPEED_HOLD, 50},    {8000, WHEEL_ZERO_CURRENT, 0},
+    {6500, WHEEL_HIGH_DEMAND, 83},   {8000, WHEEL_ZERO_CURRENT, 0},
     {2000, WHEEL_SPEED_HOLD, 0},     {100, WHEEL_CURRENT_PULSE, 4.0f},
     {5000, WHEEL_ZERO_CURRENT, 0},   {2000, WHEEL_SPEED_HOLD, 0},
     {3000, WHEEL_SPEED_HOLD, 1.5f},  {1000, WHEEL_SPEED_HOLD, 0},
@@ -67,6 +68,15 @@ static inline float WheelIdentReference(const WheelSegment *stage, float t)
 {
     if (stage->kind == WHEEL_BREAKAWAY)
         return stage->value * t;
+    // Separate requested speed from achieved speed near the no-load limit.
+    if (stage->kind == WHEEL_HIGH_DEMAND)
+    {
+        if (t < 2.0f)
+            return 50.0f;
+        if (t < 5.0f)
+            return 60.0f;
+        return stage->value;
+    }
     if (stage->kind != WHEEL_SPEED_CHIRP && stage->kind != WHEEL_FAST_CHIRP)
         return stage->value;
     const float duration = 0.001f * stage->duration_ms;
