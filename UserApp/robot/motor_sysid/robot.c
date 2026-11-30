@@ -1,5 +1,5 @@
 #include "robot.h"
-#include "radial_validation_path.h"
+#include "right_validation_path.h"
 
 #include <math.h>
 #include <string.h>
@@ -177,8 +177,9 @@ static const unsigned kAllJoints = (1u << CHASSIS_JOINT_COUNT) - 1u;
 _Static_assert(SYSID_TEST_SIDES >= 1u && SYSID_TEST_SIDES <= 3u, "Select left, right or both legs");
 _Static_assert(SYSID_TRIAL_DIRECTION == 1 || SYSID_TRIAL_DIRECTION == -1, "Select a trial direction");
 _Static_assert(SYSID_EXPERIMENT != SYSID_HIP_BATCH || SYSID_TEST_SIDES != 3u, "Batch requires a single leg");
-_Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) || SYSID_TEST_SIDES == 1u, "Path validation requires the left leg");
-_Static_assert(SYSID_EXPERIMENT <= SYSID_HIP_RADIAL_VALIDATION && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
+_Static_assert(!SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT) ||
+               SYSID_TEST_SIDES == (SYSID_EXPERIMENT == SYSID_RIGHT_PATH_VALIDATION ? 2u : 1u), "Incorrect validation leg");
+_Static_assert(SYSID_EXPERIMENT <= SYSID_RIGHT_PATH_VALIDATION && SYSID_HIP_PATTERN <= SYSID_HIP_BOTH_ANTI_PHASE,
                "Select a valid trial and hip pattern");
 
 static bool WheelsConfigured(void)
@@ -200,6 +201,7 @@ static SysIdMode SelectMode(uint8_t right)
 {
     switch (SYSID_EXPERIMENT)
     {
+    case SYSID_RIGHT_PATH_VALIDATION:
     case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
     case SYSID_HIP_BATCH:
@@ -1038,6 +1040,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
     const float elapsed_s = (float)(now_us - start_us) * 1.0e-6f;
     switch (trial)
     {
+    case SYSID_RIGHT_PATH_VALIDATION:
     case SYSID_HIP_RADIAL_VALIDATION:
     case SYSID_HIP_PATH_VALIDATION:
     case SYSID_HIP_BATCH: // The batch runner dispatches individual trials.
@@ -1457,7 +1460,11 @@ static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
         PositionSingleLeg(request, now_us, 0.0f);
         return;
     }
-    const ChassisLeg *leg = SYSID_REAL_HARDWARE ? &robot.chassis->legs[CHASSIS_LEFT] : NULL;
+    const bool right = SYSID_EXPERIMENT == SYSID_RIGHT_PATH_VALIDATION;
+    const unsigned side = right ? CHASSIS_RIGHT : CHASSIS_LEFT;
+    const unsigned first = 2u * side;
+    const unsigned block_us = right ? kRightPathBlockUs : kPathBlockUs;
+    const ChassisLeg *leg = SYSID_REAL_HARDWARE ? &robot.chassis->legs[side] : NULL;
     if (leg && (!leg->geometry_valid || leg->length_m <= length_pid_config.minimum_m ||
                 leg->length_m >= length_pid_config.maximum_m))
     {
@@ -1465,31 +1472,32 @@ static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
         return;
     }
     const uint64_t elapsed = now_us - start_us;
-    if (elapsed >= 4u * kPathBlockUs)
+    if (elapsed >= 4u * block_us)
     {
         robot.phase = SYSID_PHASE_RECOVERY;
         robot.state = SYSID_STATE_FINISHED;
         return;
     }
-    robot.workpoint_id = 1u + elapsed / kPathBlockUs;
-    const float seconds = (float)(elapsed % kPathBlockUs) * 1e-6f;
+    robot.workpoint_id = 1u + elapsed / block_us;
+    const float seconds = (float)(elapsed % block_us) * 1e-6f;
     const bool radial = SYSID_EXPERIMENT == SYSID_HIP_RADIAL_VALIDATION;
-    const ValidationPose pose = radial ? RadialValidationPath(seconds, robot.workpoint_id) : ValidationPath(seconds);
+    const ValidationPose pose = right ? RightValidationPath(seconds) :
+                                radial ? RadialValidationPath(seconds, robot.workpoint_id) : ValidationPath(seconds);
     robot.phase = pose.moving ? SYSID_PHASE_EXCITE : SYSID_PHASE_BASELINE;
     const float half_delta = 0.5f * (DeltaAtLength(kPathCenterM + pose.length_offset_m) - DeltaAtLength(kPathCenterM));
     const bool candidate = radial || robot.workpoint_id == 2u || robot.workpoint_id == 3u;
     request->enabled = SYSID_REAL_HARDWARE;
     for (unsigned j = 0; j < 2u; ++j)
     {
-        const float ref = robot.hip_workpoint_rad[j] + pose.swing_offset_rad + (j ? -half_delta : half_delta);
-        request->hip_position_rad[j] = ref;
-        request->hip_torque_nm[j] = robot.hold_bias_nm[j];
+        const float ref = robot.hip_workpoint_rad[first + j] + pose.swing_offset_rad + (j ? -half_delta : half_delta);
+        request->hip_position_rad[first + j] = ref;
+        request->hip_torque_nm[first + j] = robot.hold_bias_nm[j];
         if (leg && candidate)
         {
             // ChassisTask supplies the base PD and enforces the final motor torque limit.
             const float error = remainderf(ref - leg->joint[j].q_rad, 2.0f * PI);
-            request->hip_torque_nm[j] += (52.0f - chassis_init_config.hip[j].kp_nm_per_rad) * error -
-                                         (2.5f - chassis_init_config.hip[j].kd_nm_per_rad_s) * leg->joint[j].qd_rad_s;
+            request->hip_torque_nm[first + j] += ((right ? kRightPathKp : 52.0f) - chassis_init_config.hip[first + j].kp_nm_per_rad) * error -
+                                         ((right ? kRightPathKd : 2.5f) - chassis_init_config.hip[first + j].kd_nm_per_rad_s) * leg->joint[j].qd_rad_s;
         }
     }
 }
