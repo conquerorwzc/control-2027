@@ -10,6 +10,7 @@
 #include "task.h"
 
 static INS_t *ins;
+static ChassisInstance chassis;
 static PolicyState state;
 static bool policy_ready = false;
 static ai_handle network = AI_HANDLE_NULL;
@@ -32,8 +33,9 @@ static float ObsClip(float value, float lower, float upper)
     return fminf(fmaxf(value, lower), upper);
 }
 
-void ChassisInit(void)
+ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
+    (void)config; // TODO：远端 WIP 的腿电机初始化配置尚未接入。
     IMU_Init_Config_s imu_config = CHASSIS_IMU_INIT_CONFIG;
     ins = INS_Init(&imu_config);
     history_ready = false;
@@ -46,11 +48,12 @@ void ChassisInit(void)
     );
 
     if (error.type != AI_ERROR_NONE)
-        return; // 此时初始化失败，后续不能推理
+        return NULL; // 此时初始化失败，后续不能推理
 
     inputs = ai_shu_p1_1127_inputs_get(network, NULL);
     outputs = ai_shu_p1_1127_outputs_get(network, NULL);
     policy_ready = true;
+    return &chassis;
 }
 /*
  * base 是已经完成限幅和缩放的当前基础帧。
