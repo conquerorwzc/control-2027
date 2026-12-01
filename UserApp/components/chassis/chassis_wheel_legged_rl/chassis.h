@@ -72,7 +72,7 @@ typedef struct
 typedef struct
 {
     Chassis_Ctrl_Cmd_s chassis_ctrl_cmd;
-    LegInstance *leg[LEG_COUNT];
+    LegInstance leg[LEG_COUNT];
     // SuperCapInstance *super_cap;
     // SuperCapMode super_cap_mode;
 } ChassisInstance;

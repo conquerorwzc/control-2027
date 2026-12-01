@@ -54,8 +54,40 @@ static Chassis_Init_Config_s chassis_init_config = {
     },
     // 零点采用驱动反馈坐标，左髋反馈反向，右髋反馈同向。
     .leg_init_config = {
-        [LEFT].joint_zero_rad = {[FRONT] = 1.818558794f, [REAR] = -0.859433112f},
-        [RIGHT].joint_zero_rad = {[FRONT] = 0.957186800f, [REAR] = 2.202671114f},
+        [LEFT] = {
+            .joint_motor_config = {
+                [FRONT] = {
+                    .motor_type = J8009P,
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x01u, .rx_id = 0x11u},
+                    .controller_setting_init_config = {
+                        .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+                        .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
+                    },
+                },
+                [REAR] = {
+                    .motor_type = J8009P,
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x02u, .rx_id = 0x12u},
+                    .controller_setting_init_config = {
+                        .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+                        .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
+                    },
+                },
+            },
+            .joint_zero_rad = {[FRONT] = 1.818558794f, [REAR] = -0.859433112f},
+        },
+        [RIGHT] = {
+            .joint_motor_config = {
+                [FRONT] = {
+                    .motor_type = J8009P,
+                    .can_init_config = {.can_handle = &hcan2, .tx_id = 0x03u, .rx_id = 0x13u},
+                },
+                [REAR] = {
+                    .motor_type = J8009P,
+                    .can_init_config = {.can_handle = &hcan2, .tx_id = 0x04u, .rx_id = 0x14u},
+                },
+            },
+            .joint_zero_rad = {[FRONT] = 0.957186800f, [REAR] = 2.202671114f},
+        },
     },
 };
 #undef WHEEL_MOTOR_CONFIG
