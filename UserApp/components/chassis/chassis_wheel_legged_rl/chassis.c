@@ -4,7 +4,6 @@
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
-#include "robot_config.h"
 #include "ins_task.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -35,9 +34,8 @@ static float ObsClip(float value, float lower, float upper)
 
 ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
-    (void)config; // TODO：远端 WIP 的腿电机初始化配置尚未接入。
-    IMU_Init_Config_s imu_config = CHASSIS_IMU_INIT_CONFIG;
-    ins = INS_Init(&imu_config);
+    ins = INS_Init(&config->imu_config);
+    // TODO：远端 WIP 的腿电机初始化配置尚未接入。
     history_ready = false;
     memset(actions, 0, sizeof(actions));
     const ai_handle activation_map[] = {AI_HANDLE_PTR(activations)};

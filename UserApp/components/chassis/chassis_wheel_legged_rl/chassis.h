@@ -10,6 +10,7 @@ typedef struct
 #include <stdint.h>
 #include "dji_motor.h"
 #include "dmmotor.h"
+#include "ins_task.h"
 typedef enum
 {
     LEFT = 0,
@@ -52,6 +53,7 @@ typedef struct
 
 typedef struct
 {
+    IMU_Init_Config_s imu_config;
     // TODO：远端 WIP 尚未定义 Chassis_Param_s，定义后接入 chassis_param。
     // Chassis_Param_s chassis_param;
     Leg_Init_Config_s leg_init_config[LEG_COUNT];
