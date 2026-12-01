@@ -18,6 +18,7 @@
 static const float kWheelMotorDegSPerRadS = (268.0f / 17.0f) * 57.2957795f;
 
 static Chassis_Init_Config_s chassis_init_config = {
+    .imu_config = CHASSIS_IMU_INIT_CONFIG,
     .wheel_target_limit_rad_s = 68.0f,
     .wheel_motor_deg_s_per_rad_s = kWheelMotorDegSPerRadS,
     .leg_param = {

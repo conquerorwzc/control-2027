@@ -7,9 +7,12 @@
 #include "ins_task.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "kinematics.h"
+#include "user_lib.h"
 
 static INS_t *ins;
-static ChassisInstance chassis;
+static ChassisInstance *chassis;
+static const Chassis_Init_Config_s *chassis_config;
 static PolicyState state;
 static bool policy_ready = false;
 static ai_handle network = AI_HANDLE_NULL;
@@ -19,8 +22,6 @@ static ai_buffer *outputs;
 static float obs[27];
 /* 五帧基础观测，按旧 → 新排列。 */
 static float obs_history[130];
-/* 保存网络原始输出，供控制和下一拍观测使用。 */
-static float actions[6];
 static float base[26];
 static bool history_ready = false;
 
@@ -31,44 +32,6 @@ static float ObsClip(float value, float lower, float upper)
 {
     return fminf(fmaxf(value, lower), upper);
 }
-
-ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
-{
-    ins = INS_Init(&config->imu_config);
-    // TODO：远端 WIP 的腿电机初始化配置尚未接入。
-    history_ready = false;
-    memset(actions, 0, sizeof(actions));
-    const ai_handle activation_map[] = {AI_HANDLE_PTR(activations)};
-
-    ai_error error = ai_shu_p1_1127_create_and_init(&network,       // 创建成功后，函数把网络句柄写进 network
-                                                    activation_map, // 网络计算使用的 RAM 地址
-                                                    NULL            // 使用生成文件里的内置权重
-    );
-
-    if (error.type != AI_ERROR_NONE)
-        return NULL; // 此时初始化失败，后续不能推理
-
-    inputs = ai_shu_p1_1127_inputs_get(network, NULL);
-    outputs = ai_shu_p1_1127_outputs_get(network, NULL);
-    policy_ready = true;
-    return &chassis;
-}
-/*
- * base 是已经完成限幅和缩放的当前基础帧。
- * 每个策略周期调用一次，也就是每 10 ms 一次。
- */
-static void PolicyObsUpdate(const float base[26])
-{
-    memcpy(obs, base, 26 * sizeof(float));
-    obs[26] = 0.0f; // 当前使用 P1，跳高请求固定为零
-
-#include <math.h>
-
-#include "kinematics.h"
-#include "user_lib.h"
-
-static ChassisInstance *chassis;
-static const Chassis_Init_Config_s *chassis_config;
 
 ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
@@ -88,6 +51,22 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
         leg->wheel_motor = DJIMotorInit(&config->leg_init_config[side].wheel_motor_config);
         DJIMotorStop(leg->wheel_motor);
     }
+    ins = INS_Init(&config->imu_config);
+    history_ready = false;
+    memset(state.action, 0, sizeof(state.action));
+    const ai_handle activation_map[] = {AI_HANDLE_PTR(activations)};
+
+    ai_error error = ai_shu_p1_1127_create_and_init(&network,activation_map, NULL);
+    // 创建成功后，函数把网络句柄写进 network// 网络计算使用的 RAM 地址 // 使用生成文件里的内置权重
+    if (error.type != AI_ERROR_NONE)
+    {
+        LOGERROR("CubeAI initialization failed");
+        return chassis;
+    }
+
+    inputs = ai_shu_p1_1127_inputs_get(network, NULL);
+    outputs = ai_shu_p1_1127_outputs_get(network, NULL);
+    policy_ready = true;
     return chassis;
 }
 
@@ -133,6 +112,17 @@ static void ChassisActuate(void)
         else
             DJIMotorStop(leg->wheel_motor);
     }
+}
+
+/*
+ * base 是已经完成限幅和缩放的当前基础帧。
+ * 每个策略周期调用一次，也就是每 10 ms 一次。
+ */
+static void PolicyObsUpdate(const float base[26])
+{
+    memcpy(obs, base, 26 * sizeof(float));
+    obs[26] = 0.0f; // 当前使用 P1，跳高请求固定为零
+
     if (!history_ready)
     {
         /* 第一拍没有过去的数据，用第一帧填满五个位置。 */
@@ -161,7 +151,7 @@ static void ChassisActuate(void)
            26 * sizeof(float));
 }
 /* 输入为已经组帧、缩放完成的数据，输出为六维原始动作。 */
-static bool PolicyRun(const float obs[27], const float history[130], float actions[6])
+static bool PolicyRun(const float obs[27], const float history[130], PolicyState *state)
 {
     if (!policy_ready)
         return false;
@@ -196,7 +186,7 @@ static bool PolicyRun(const float obs[27], const float history[130], float actio
         }
     }
 
-    memcpy(actions, action_buffer, AI_SHU_P1_1127_OUT_1_SIZE_BYTES);
+    memcpy(state->action, action_buffer, sizeof(state->action));
     return true;
 }
 
@@ -227,8 +217,8 @@ static void PolicyObsBuild(const PolicyState *state)
         base[14 + i] =
             ObsClip(state->velocity_rad_s[i], -200.0f, 200.0f) * 0.1f;
 
-        /* 此时 actions 保存的是上一策略拍的原始输出。 */
-        base[20 + i] = ObsClip(actions[i], -100.0f, 100.0f);
+        /* 此时 action 保存的是上一策略拍的原始输出。 */
+        base[20 + i] = ObsClip(state->action[i], -100.0f, 100.0f);
     }
 }
 void ChassisTask(void)
@@ -260,8 +250,7 @@ void ChassisTask(void)
 
     PolicyObsBuild(&state);
     PolicyObsUpdate(base);
-    bool success = PolicyRun(obs, obs_history, actions);
-
-    /* TODO：使用 success 接入失败处理，再连接执行端。 */
+    /* TODO：接入执行端时，用 PolicyRun 的返回值处理推理失败。 */
+    (void)PolicyRun(obs, obs_history, &state);
     /* TODO：此函数按 100 Hz 调度，首次调用前 INS 应已完成更新。 */
 }
