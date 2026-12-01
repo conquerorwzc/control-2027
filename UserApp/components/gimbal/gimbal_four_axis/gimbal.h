@@ -10,6 +10,17 @@
 #define UP_ANGLE (0.10f)
 #define DOWN_ANGLE (0.60f)
 
+/* 小 Pitch 反馈源选择（诊断开关）
+ * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
+ * 1 = 用编码器折算出一份"语义等于 IMU Pitch(deg) / Gyro[0](rad/s)"的反馈，
+ *     命令、限位、VOFA、增益全部保持原样。用于隔离 IMU 漂移对机构的影响。
+ * 极性不写死：直接取 small_pitch_limit.direction（编码器增大时指令域角度的变化方向）。
+ */
+#define SMALL_PITCH_FEEDBACK_ENCODER 1
+// 编码器角 → 关节角 的比例。DM-J4310 回传的就是输出侧角度，直连取 1.0；
+// 若实测比例不是 1，用日志回归（tuning/analyze_burst_pitch.py 的 k）替换。
+#define SMALL_PITCH_ENCODER_RATIO 1.0f
+
 
 // 硬限位状态。锁存标志只使用 AXIS_LIMIT_OK / AXIS_LIMIT_FAULT 两态；
 // AXIS_LIMIT_RECOVERED 仅作为 ApplyAxisLimit() 的当周期返回值。
@@ -105,6 +116,13 @@ typedef struct {
     float small_pitch_burst_feedforward;  // PID坐标，N*m
     float big_pitch_total_feedforward;    // 重力+连发，供驱动读取
     float small_pitch_total_feedforward;
+    // 小 Pitch 反馈量：由 GimbalTask 每周期刷新，供 OTHER_FEED 指针读取。
+    // 平时逐周期镜像 IMU；连发档期间由编码器经 offset 变换得到，语义仍等于 IMU Pitch/Gyro[0]。
+    float small_pitch_fb_deg;             // 语义 = PitchTotalAngle(deg)
+    float small_pitch_fb_rps;             // 语义 = Gyro[0](rad/s)
+    float small_pitch_enc_offset_deg;     // 编码器→IMU 映射偏置，切入连发时由 (IMU, 编码器) 反解
+    float small_pitch_latch_imu_deg;      // 切入连发瞬间锁存的 IMU 角，供观测/复盘
+    uint8_t small_pitch_encoder_mode;     // 1 = 连发档，反馈来自编码器；0 = IMU 闭环
     // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。
     AxisLimit_Config_s small_yaw_limit;
     AxisLimit_Config_s small_pitch_limit;

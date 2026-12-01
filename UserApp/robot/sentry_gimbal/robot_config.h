@@ -202,7 +202,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.6f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
@@ -215,7 +215,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         {
                             .Kp = 0.8f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
-                            .Kd = 0.005f,         // (rad/s)/(deg/s)，角度误差微分增益
+                            .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
                             .MaxOut = 25.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
@@ -296,7 +296,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
-    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.6f},
+    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
     .gravity_config =
         {
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项

@@ -349,9 +349,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_pitch_hard_fault = AXIS_LIMIT_OK;
 
     Motor_Init_Config_s *small_pitch_config = &gimbal_init_config->small_pitch_motor_config;
+    // 反馈统一走实例内变量：默认逐周期镜像 IMU，SMALL_PITCH_FEEDBACK_ENCODER=1 时改为编码器折算。
     small_pitch_config->controller_param_init_config.other_angle_feedback_ptr =
-        &gimbal->gimbal_IMU_data->PitchTotalAngle;
-    small_pitch_config->controller_param_init_config.other_speed_feedback_ptr = &gimbal->gimbal_IMU_data->Gyro[0];
+        &gimbal->small_pitch_fb_deg;
+    small_pitch_config->controller_param_init_config.other_speed_feedback_ptr =
+        &gimbal->small_pitch_fb_rps;
     small_pitch_config->controller_setting_init_config.angle_feedback_source = OTHER_FEED;
     small_pitch_config->controller_setting_init_config.speed_feedback_source = OTHER_FEED;
     small_pitch_config->controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
@@ -403,6 +405,99 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     return gimbal;
 }
+
+/* ---------------- 小 Pitch 反馈源：平时 IMU，连发档切编码器 ----------------
+ * 变换：等效 IMU 角 = offset + sign * k * 编码器角
+ *   sign = small_pitch_limit.direction（编码器增大时指令域角度的变化方向，本车 -1）
+ *   k    = SMALL_PITCH_ENCODER_RATIO（编码器角 → 关节角）
+ * offset 在切入连发的瞬间由 (锁存 IMU 角, 当拍编码器角) 反解，保证切换点处
+ * 等效值与真实 IMU 完全相等，切入无跳变。
+ */
+
+/* 变换函数（反解）：由 (IMU 角, 编码器角) 求映射偏置，使 EncoderToImuDeg(enc) == imu */
+static float SmallPitchEncoderOffsetDeg(float imu_deg, float enc_deg)
+{
+    return imu_deg - gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * enc_deg;
+}
+
+/* 变换函数（正向）：编码器角 → 与 IMU Pitch 同量纲、同符号的角度 */
+static float SmallPitchEncoderToImuDeg(float enc_deg)
+{
+    return gimbal->small_pitch_enc_offset_deg +
+           gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * enc_deg;
+}
+
+/* 切反馈源时只清 PID 内部状态，不动 motor_controller.pid_ref。
+ * 用 ResetController() 会把 pid_ref 清零，若恰好落在 DM 任务两次调用之间，
+ * 会打出一拍 (0 - 当前角) 的力矩尖峰。 */
+static void ClearSmallPitchPidState(void)
+{
+    Motor_Controller_s *controller = &gimbal->small_pitch_motor->motor_controller;
+    PIDClear(&controller->angle_PID);
+    PIDClear(&controller->speed_PID);
+}
+
+/* 切入连发：锁存当前 IMU 角，算出偏置，把反馈源切到编码器 */
+static void EnterSmallPitchBurstControl(void)
+{
+    DMMotorInstance *motor = gimbal->small_pitch_motor;
+    // 反馈无效就不切，下一拍再试；绝不能用 total_angle 的初值 0 建映射
+    if (!(motor->dt > 0.0f)) return;
+    // 方向没配（0）时映射无意义，拒绝切换
+    if (gimbal->small_pitch_limit.direction == 0.0f) return;
+
+    const float imu_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    const float enc_deg = motor->measure.total_angle * RAD_2_DEGREE;
+
+    gimbal->small_pitch_latch_imu_deg = imu_deg;
+    gimbal->small_pitch_enc_offset_deg = SmallPitchEncoderOffsetDeg(imu_deg, enc_deg);
+    gimbal->small_pitch_encoder_mode = 1;
+
+    // 目标对齐到锁存角：切入瞬间误差为 0，不会被残余偏差抽一下
+    gimbal_ctrl_cmd->pitch = imu_deg;
+    ClearSmallPitchPidState();
+}
+
+/* 切出连发：恢复 IMU 反馈，目标对齐到当前 IMU 角（不追、不跳） */
+static void ExitSmallPitchBurstControl(void)
+{
+    if (!gimbal->small_pitch_encoder_mode) return;
+    gimbal->small_pitch_encoder_mode = 0;
+    gimbal_ctrl_cmd->pitch = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    ClearSmallPitchPidState();
+}
+
+/* 每周期按连发档维护反馈源，只做边沿动作 */
+static void UpdateSmallPitchFeedbackSource(uint8_t burst_mode)
+{
+#if SMALL_PITCH_FEEDBACK_ENCODER
+    if (burst_mode) {
+        if (!gimbal->small_pitch_encoder_mode) EnterSmallPitchBurstControl();
+    } else if (gimbal->small_pitch_encoder_mode) {
+        ExitSmallPitchBurstControl();
+    }
+#else
+    (void)burst_mode;
+#endif
+}
+
+/* 每周期刷新 OTHER_FEED 指针读取的两个量 */
+static void UpdateSmallPitchFeedback(void)
+{
+#if SMALL_PITCH_FEEDBACK_ENCODER
+    if (gimbal->small_pitch_encoder_mode) {
+        DMMotorInstance *motor = gimbal->small_pitch_motor;
+        gimbal->small_pitch_fb_deg =
+            SmallPitchEncoderToImuDeg(motor->measure.total_angle * RAD_2_DEGREE);
+        gimbal->small_pitch_fb_rps = gimbal->small_pitch_limit.direction *
+            SMALL_PITCH_ENCODER_RATIO * motor->measure.velocity;
+        return;
+    }
+#endif
+    gimbal->small_pitch_fb_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    gimbal->small_pitch_fb_rps = gimbal->gimbal_IMU_data->Gyro[0];
+}
+
 void GimbalTask(void)
 {
     if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
@@ -418,9 +513,19 @@ void GimbalTask(void)
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
         gimbal_ctrl_cmd->pitch = gimbal->gimbal_IMU_data->PitchTotalAngle;
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
+        // 丢掉旧锁存；若使能时已经在连发档，按当前姿态重新锁存一次
+        gimbal->small_pitch_encoder_mode = 0;
+        UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
+        UpdateSmallPitchFeedback();
         gimbal_enabled = 1;
         return;
     }
+
+    // 连发档的上升沿锁存 IMU→编码器映射，下降沿恢复 IMU 反馈
+    UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
+    // 反馈必须先于电机控制刷新；DMMotorTask 每周期读这两个变量。
+    UpdateSmallPitchFeedback();
+
     // 必须先更新前馈，再计算两轴 PID。
     UpdatePitchFeedforward();
     
