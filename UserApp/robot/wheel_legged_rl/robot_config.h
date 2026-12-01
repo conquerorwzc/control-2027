@@ -43,13 +43,19 @@ static Motor_Init_Config_s wheel_motor_config[WHEEL_COUNT] = {
     [WHEEL_LEFT] = WHEEL_MOTOR_CONFIG(WHEEL_LEFT, &hcan1, 1u, MOTOR_DIRECTION_REVERSE),
     [WHEEL_RIGHT] = WHEEL_MOTOR_CONFIG(WHEEL_RIGHT, &hcan2, 2u, MOTOR_DIRECTION_NORMAL),
 };
-static Chassis_Init_Config_s Chassis_Init_Config =
-    {
-    .chassis_param = {
+static Chassis_Init_Config_s chassis_init_config = {
+    .leg_param = {
         .first_m = 0.210f,
         .second_m = 0.248f,
         .virtual_second_m = 0.135f,
         .center_delta_rad = -1.4397221f,
+        .min_leg_length_m = 0.16008f - 0.02f,
+        .max_leg_length_m = 0.36486f + 0.02f,
+    },
+    // 零点采用驱动反馈坐标，左髋反馈反向，右髋反馈同向。
+    .leg_init_config = {
+        [LEFT].joint_zero_rad = {[FRONT] = 1.818558794f, [REAR] = -0.859433112f},
+        [RIGHT].joint_zero_rad = {[FRONT] = 0.957186800f, [REAR] = 2.202671114f},
     },
 };
 #undef WHEEL_MOTOR_CONFIG

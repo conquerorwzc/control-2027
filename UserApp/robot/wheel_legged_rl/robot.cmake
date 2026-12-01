@@ -17,15 +17,10 @@ endif()
 include_directories("${X_CUBE_AI_DIR}/Inc")
 list(APPEND ROBOT_LIBRARIES "${X_CUBE_AI_RUNTIME}")
 
-file(GLOB ROBOT_SOURCES
-    "${CMAKE_CURRENT_LIST_DIR}/*.c"
-    "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/*.c"
+file(GLOB_RECURSE ROBOT_SOURCES
+        CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_LIST_DIR}/*.c"
+        "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/*.c"
 )
 
-set(P1_1127_MODEL_DIR "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/generated/p1_flat_1127/model_1000/cubeai")
-list(APPEND SOURCES
-    ${ROBOT_SOURCES}
-    "${P1_1127_MODEL_DIR}/shu_p1_1127.c"
-    "${P1_1127_MODEL_DIR}/shu_p1_1127_data.c"
-    "${P1_1127_MODEL_DIR}/shu_p1_1127_data_params.c"
-)
+list(APPEND SOURCES ${ROBOT_SOURCES})

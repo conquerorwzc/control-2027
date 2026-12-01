@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "dji_motor.h"
 #include "dmmotor.h"
@@ -40,6 +41,8 @@ typedef struct
     float second_m;
     float virtual_second_m;
     float center_delta_rad;      // 标定姿态下前髋角减后髋角
+    float min_leg_length_m;      // 腿长有效范围下限
+    float max_leg_length_m;      // 腿长有效范围上限
 } Leg_Param_s;
 
 typedef struct
@@ -63,7 +66,7 @@ typedef struct
     float joint_angle_rad[JOINT_COUNT];
     float leg_length_m;
     float leg_angle_rad;
-    int geometry_valid;
+    bool geometry_valid;
 } LegInstance;
 
 typedef struct
@@ -75,5 +78,5 @@ typedef struct
 } ChassisInstance;
 
 
-ChassisInstance *ChassisInit(Chassis_Init_Config_s *config);;
+ChassisInstance *ChassisInit(Chassis_Init_Config_s *config);
 void ChassisTask(void);

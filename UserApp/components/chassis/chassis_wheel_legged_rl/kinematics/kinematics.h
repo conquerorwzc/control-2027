@@ -2,7 +2,6 @@
 // Created by September on 2026/12/1.
 //
 
-#ifndef CONTROL_2026_KINEMATICS_H
-#define CONTROL_2026_KINEMATICS_H
+#include "chassis.h"
 
-#endif //CONTROL_2026_KINEMATICS_H
+void UpdateLegKinematic(LegInstance *leg);
