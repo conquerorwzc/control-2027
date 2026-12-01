@@ -19,10 +19,17 @@
 
 ## 构建
 
+在根目录的 [CMakeLists.txt](../../CMakeLists.txt) 中只启用一行 `set(ROBOT_TYPE ...)`。当前启用 `wheel_legged_rl`，在固件仓库根目录运行：
+
 ```powershell
-cmake -S . -B build/wheel_leg_rl -G Ninja -DROBOT_TYPE=wheel_leg_rl -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/wheel_leg_rl
-cmake -S . -B build/motor_sysid -G Ninja -DROBOT_TYPE=motor_sysid -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build/wheel_legged_rl -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/wheel_legged_rl
+```
+
+构建辨识固件时，注释 `wheel_legged_rl`，取消 `motor_sysid` 的注释，再运行：
+
+```powershell
+cmake -S . -B build/motor_sysid -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/motor_sysid
 ```
 
