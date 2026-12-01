@@ -120,3 +120,6 @@ __pycache__/
 
 # Local tuning data, reports, scripts and tests
 /tuning
+
+# STM32Cube.AI local analysis cache
+/Hardware/stm32-h7/.ai/
