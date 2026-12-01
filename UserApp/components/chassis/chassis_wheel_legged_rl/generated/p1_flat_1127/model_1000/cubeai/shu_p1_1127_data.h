@@ -17,6 +17,15 @@
 #ifndef SHU_P1_1127_DATA_H
 #define SHU_P1_1127_DATA_H
 
+/*
+ * 网络数据配置接口
+ * 包含激活区、权重区及 ai_network_params 的获取入口。
+ * 应用通常通过 create_and_init 间接调用 data_params_get。
+ * AI_DEPRECATED 标记的函数保留给旧接口，初次接入优先使用组合初始化。
+ * 这个头文件包含 data_params.h，其中声明精确的字节容量和地址表。
+ * 本中文注释为阅读补充，重新生成时需重新补注释。
+ */
+
 #include "shu_p1_1127_config.h"
 #include "shu_p1_1127_data_params.h"
 
