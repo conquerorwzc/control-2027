@@ -99,7 +99,8 @@ endif ()
 
 # 两套超电驱动导出同名 API，不能同时参与链接。
 list(FILTER BASE_SOURCES EXCLUDE REGEX "[/\\\\](super_cap[/\\\\]super_cap|super_cap_HKUST[/\\\\]super_cap_HKUST)\\.c$")
-if (ROBOT_TYPE STREQUAL "infantry_mecanum" OR ROBOT_TYPE STREQUAL "sentry_omni_chassis")
+if (ROBOT_TYPE STREQUAL "infantry_mecanum" OR ROBOT_TYPE STREQUAL "sentry_omni_chassis" OR
+        (CHASSIS_TYPE STREQUAL "chassis_steering" AND CHASSIS_STEERING_HKUST))
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/super_cap_HKUST/super_cap_HKUST.c")
 else ()
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/super_cap/super_cap.c")

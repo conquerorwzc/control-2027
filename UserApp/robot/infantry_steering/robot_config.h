@@ -165,9 +165,14 @@ static Chassis_Init_Config_s chassis_init_config = {
     .super_cap_config = {
         .can_config = {
             .can_handle = &hcan2,  // 待确认实车接线
+#ifdef CHASSIS_STEERING_HKUST
+            .tx_id = 0x61,
+            .rx_id = 0x51,
+#else
             // 旧协议收发 ID 待实车确认
             .tx_id = 0x302,
             .rx_id = 0x301,
+#endif
         },
     },
 

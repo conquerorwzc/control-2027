@@ -237,9 +237,13 @@ static void Chassis_CANCommSend() {
   tx.buffer_energy = ref->PowerHeatData.buffer_energy;
   tx.shooter_heat = ref->PowerHeatData.shooter_17mm_barrel_heat;
   tx.heat_limit = ref->GameRobotState.shooter_barrel_heat_limit;
+#ifdef CHASSIS_STEERING_HKUST
+  tx.super_cap_voltage_x100 = 0U;  // HKUST 协议回传电容能量，未提供电压字段
+#else
   tx.super_cap_voltage_x100 = robot->chassis->super_cap != NULL
                                  ? (uint16_t)(robot->chassis->super_cap->cap_msg.cap_v * 100.0f)
                                  : 0U;
+#endif
   tx.robot_id = (uint8_t)ref->GameRobotState.robot_id;
   tx.super_cap_mode = (uint8_t)robot->chassis->super_cap_mode;
   CANCommSend(can_comm_instance, (uint8_t *)&tx);

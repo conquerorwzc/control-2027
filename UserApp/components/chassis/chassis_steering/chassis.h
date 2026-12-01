@@ -15,7 +15,11 @@
 
 #include "dji_motor.h"
 #include "general_def.h"
+#ifdef CHASSIS_STEERING_HKUST
+#include "super_cap_HKUST.h"
+#else
 #include "super_cap.h"
+#endif
 
 #define DEG2R(x) ((x) * PI / 180.0f)
 

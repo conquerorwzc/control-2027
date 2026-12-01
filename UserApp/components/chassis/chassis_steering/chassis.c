@@ -35,6 +35,7 @@
 #define SUPERCAP_SAFETY_VOLTAGE 13.0f
 /* 无超电且裁判系统无有效功率时的兜底值；为 0 会把四轮电流削到 0。 */
 #define CHASSIS_DEFAULT_NO_REFEREE_POWER 80U
+#define CHASSIS_DEFAULT_NO_REFEREE_BUFFER 50U
 /* 状态日志周期(ms)。 */
 #define CHASSIS_LOG_PERIOD_MS 1000U
 
@@ -198,6 +199,8 @@ static void SeedRudderReference(void) {
 
 /* ============================== 功率模型 ============================== */
 
+/* 新赛季舵电机不纳入底盘功率管理，停用旧的 GM6020 功率观测。 */
+#if 0
 #define RUDDER_CURRENT_OUT_PER_AMP (16384.0f / 3.0f)
 
 float initial_rudder_total_power;
@@ -209,6 +212,21 @@ static float EstimateRudderPower(float current_amp, float omega_rad_per_sec) {
            0.0005f * omega_rad_per_sec * omega_rad_per_sec +
            6.0021f * current_amp * current_amp + 1.3715f;
 }
+
+static void ObserveRudderPower(void) {
+    initial_rudder_total_power = 0.0f;
+    for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
+        DJIMotorInstance *rudder = chassis->rudder_motor[i];
+        const float current_amp = (float)rudder->measure.real_current / RUDDER_CURRENT_OUT_PER_AMP;
+        const float omega = rudder->measure.speed_aps * DEGREE_2_RAD;
+
+        initial_rudder_give_power[i] = EstimateRudderPower(current_amp, omega);
+        if (initial_rudder_give_power[i] > 0.0f) {
+            initial_rudder_total_power += initial_rudder_give_power[i];
+        }
+    }
+}
+#endif
 
 /** @brief 3508 轮电机拟合功率估计(W)，电流为指令值、转速为度/秒。 */
 static float EstimateWheelPower(float current_output, float speed_aps) {
@@ -264,22 +282,10 @@ static float SolveCurrentScale(const float speed_aps[WHEEL_COUNT],
     return fmaxf(0.0f, fminf(1.0f, current_scale));
 }
 
-/** @brief 记录舵电机功率，轮电机总功率超限时用公共系数缩放四轮电流。 */
+/** @brief 估算轮电机总功率，超限时用公共系数缩放四轮电流，保持四轮扭矩比例。 */
 static void ApplyPowerLimit(void) {
     float wheel_power[WHEEL_COUNT], wheel_current[WHEEL_COUNT], wheel_speed[WHEEL_COUNT];
     float total_wheel_power = 0.0f;
-
-    initial_rudder_total_power = 0.0f;
-    for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
-        DJIMotorInstance *rudder = chassis->rudder_motor[i];
-        const float current_amp = (float)rudder->measure.real_current / RUDDER_CURRENT_OUT_PER_AMP;
-        const float omega = rudder->measure.speed_aps * DEGREE_2_RAD;
-
-        initial_rudder_give_power[i] = EstimateRudderPower(current_amp, omega);
-        if (initial_rudder_give_power[i] > 0.0f) {
-            initial_rudder_total_power += initial_rudder_give_power[i];
-        }
-    }
 
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
         DJIMotorInstance *wheel = chassis->wheel_motor[i];
@@ -471,7 +477,7 @@ static void CalculateSteering(void) {
 /**
  * @brief 计算本周期底盘可用功率(W)。
  *
- * 超电按电容电压切换模式。
+ * HKUST 超电回传有效时按 boost 请求和回传上限调整预算；旧协议按电容电压切换模式。
  * 裁判系统上报 0 时使用配置的兜底功率。
  */
 static void UpdatePowerBudget(void) {
@@ -483,6 +489,24 @@ static void UpdatePowerBudget(void) {
         return;
     }
 
+#ifdef CHASSIS_STEERING_HKUST
+    // HKUST 回传的是可用功率而非电容电压，不能运行旧协议的电压状态机。
+    chassis_power_limit = base_limit;
+    chassis->super_cap_mode = SAFETY_MODE;
+
+    if (chassis->super_cap->has_feedback && DaemonIsOnline(chassis->super_cap->daemon) &&
+        chassis->super_cap->cap_msg.errorCode == 0U &&
+        chassis->super_cap->cap_msg.chassisPowerLimit > 0U) {
+        const uint16_t cap_limit = chassis->super_cap->cap_msg.chassisPowerLimit;
+        chassis->super_cap_mode = PASSIVE_MODE;
+        if (chassis_ctrl_cmd->SuperCapBoost & 1U) {
+            chassis->super_cap_mode = ACTIVE_MODE;
+            chassis_power_limit = cap_limit;
+        } else if (cap_limit < chassis_power_limit) {
+            chassis_power_limit = cap_limit;
+        }
+    }
+#else
     const float cap_voltage = chassis->super_cap->cap_msg.cap_v;
 
     switch (chassis->super_cap_mode) {
@@ -540,9 +564,11 @@ static void UpdatePowerBudget(void) {
         chassis_power_limit = SUPERCAP_SAFE_POWER;
         break;
     }
+#endif
 }
 
-/** @brief 把裁判系统的功率和输出状态转发给超电，未配置时返回。 */
+/** @brief 把功率状态和使能命令转发给超电；未配置时返回。HKUST 每 10ms 发送
+ *  一次，使能状态变化时立即发送，避免急停被节流延迟。 */
 static void SendSuperCapCommand(void) {
     if (chassis->super_cap == NULL) {
         return;
@@ -550,11 +576,41 @@ static void SendSuperCapCommand(void) {
 
     const uint16_t referee_limit = referee_data->GameRobotState.chassis_power_limit;
 
+#ifdef CHASSIS_STEERING_HKUST
+    static uint32_t last_send_ms;
+    static uint8_t first_send = 1U;
+    static uint8_t last_enable;
+
+    const uint32_t now_ms = (uint32_t)DWT_GetTimeline_ms();
+    uint8_t enable = chassis_ctrl_cmd->chassis_mode != CHASSIS_POWER_OFF;
+    // bit7 只表示 DCDC 未使能，必须允许发送使能命令才能退出该状态。
+    if (chassis->super_cap->has_feedback && DaemonIsOnline(chassis->super_cap->daemon) &&
+        (chassis->super_cap->cap_msg.errorCode & (uint8_t)~kSuperCapDcdcDisabled) != 0U) {
+        enable = 0U;
+    }
+
+    if (!first_send && enable == last_enable && (uint32_t)(now_ms - last_send_ms) < 10U) {
+        return;
+    }
+    first_send = 0U;
+    last_enable = enable;
+    last_send_ms = now_ms;
+
+    uint16_t reported_limit = (referee_limit > 0U) ? referee_limit : chassis_set_power_limit;
+    if (reported_limit > INT16_MAX) {
+        reported_limit = INT16_MAX;
+    }
+    const uint16_t buffer = (referee_limit > 0U) ? referee_data->PowerHeatData.buffer_energy
+                                                 : CHASSIS_DEFAULT_NO_REFEREE_BUFFER;
+
+    SuperCapSendMessage(enable, (int16_t)reported_limit, buffer);
+#else
     const int16_t reported_limit =
         (int16_t)((referee_limit > UINT8_MAX) ? UINT8_MAX : referee_limit);
     SuperCapSendMessage(chassis->super_cap, reported_limit,
                         referee_data->PowerHeatData.buffer_energy,
                         referee_data->GameRobotState.power_management_chassis_output);
+#endif
 }
 
 /* ============================== 底盘模式与坐标变换 ============================== */
@@ -660,6 +716,16 @@ static void ChassisReport(void) {
             (int)(chassis_ctrl_cmd->SuperCapBoost & 1U), (int)rudder_ready, (unsigned)wheel_online,
             (unsigned)rudder_online);
 
+#ifdef CHASSIS_STEERING_HKUST
+    uint8_t cap_online = 0U;
+    uint8_t cap_error = 0U;
+    if (chassis->super_cap != NULL) {
+        cap_online = chassis->super_cap->has_feedback && DaemonIsOnline(chassis->super_cap->daemon);
+        cap_error = chassis->super_cap->cap_msg.errorCode;
+        LOGINFO("[chassis] cap online=%d err=0x%02X energy=%d limit=%dW", (int)cap_online, (int)cap_error,
+                (int)chassis->super_cap->cap_msg.capEnergy, (int)chassis->super_cap->cap_msg.chassisPowerLimit);
+    }
+#endif
 
     LOGINFO("[chassis] wheel ecd=(%d,%d,%d,%d) speed=(%d,%d,%d,%d) temp=(%d,%d,%d,%d) out=(%d,%d,%d,%d)",
             (int)chassis->wheel_motor[LF]->measure.ecd, (int)chassis->wheel_motor[LB]->measure.ecd,
