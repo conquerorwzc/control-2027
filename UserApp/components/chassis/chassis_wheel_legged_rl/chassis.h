@@ -29,6 +29,9 @@ typedef struct
     float wz_rad_s;
     float height_m;
     Chassis_Mode_e chassis_mode;
+    bool actuators_enabled;
+    float joint_target_rad[LEG_COUNT][JOINT_COUNT];
+    float wheel_target_rad_s[LEG_COUNT];
     // float offset_angle; // 底盘朝向相对云台朝向的偏角，单位：度
     // int chassis_speed_buff;//键鼠灵敏度？
     // uint16_t max_power;  // 经过超电策略处理后的底盘功率预算
@@ -56,6 +59,8 @@ typedef struct
 {
     Leg_Param_s leg_param;
     Leg_Init_Config_s leg_init_config[LEG_COUNT];
+    float wheel_target_limit_rad_s;
+    float wheel_motor_deg_s_per_rad_s;
 } Chassis_Init_Config_s;
 
 typedef struct
