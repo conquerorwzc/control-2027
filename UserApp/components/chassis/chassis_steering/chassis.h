@@ -7,7 +7,7 @@
  * @author  注释与修改：SRM-Control 2026
  * @date    2026/1/1
  * @copyright Copyright (c) SHU SRM 2026 all rights reserved
- * @brief   舵轮底盘模块
+ * @brief   舵轮底盘模块（对外仅暴露 ChassisInit / ChassisTask）
  */
 #pragma once
 
@@ -109,11 +109,13 @@ typedef struct
  * @brief 底盘初始化配置。
  *
  * @note 超级电容是可选外设：只有当 `super_cap_config.can_config.can_handle` 非空时才会注册。
- *       台架调试(无超电)把该字段留空即可，底盘会自动退化为"固定的裁判系统功率上限"，
+ *       台架调试(无超电)把该字段留空即可，底盘会退化为"固定的裁判系统功率上限"，
  *       既不注册 CAN 实例，也不把超电帧挂到总线上。
  */
 typedef struct
 {
+    /* 裁判系统无有效功率值时的兜底功率(W)；0 表示使用组件默认的 80W。 */
+    uint16_t power_limit;
     Chassis_Param_s chassis_param;
     Motor_Init_Config_s rudder_motor_config[WHEEL_COUNT];
     Motor_Init_Config_s wheel_motor_config[WHEEL_COUNT];
@@ -141,12 +143,11 @@ typedef struct
  *             表现为"推前进却横向平移"。
  *
  *  @attention 【舵角正方向 = 顺时针】必须由舵机反馈的符号保证。本车实测
- *             "舵轮在地上逆时针旋转时 ecd 变大", 与解算约定相反, 因此
- *             RUDDER_MOTOR_CONFIG 里 feedback_reverse_flag 必须取
- *             FEEDBACK_DIRECTION_REVERSE, 把 total_angle 的符号翻过来
+ *             ecd 随顺时针增大, 因此 RUDDER_MOTOR_CONFIG 里
+ *             feedback_reverse_flag 取 FEEDBACK_DIRECTION_NORMAL
  *             (角度环闭环用的正是 total_angle, 见 dji_motor.c 的 DJIMotorControl)。
- *             注意 ForwardKinematicCal 读的是 angle_single_round, 它【不受】该 flag
- *             影响, 所以那里另外显式取了一次负号。
+ *             注意 CalculateForwardKinematics() 读的是 angle_single_round,
+ *             它不受该 flag 影响, 方向由 kRudderEncCcwPositive 单独处理。
  * ========================================================================================== */
 
 typedef struct
@@ -159,24 +160,19 @@ typedef struct
     SuperCapMode super_cap_mode;
 } ChassisInstance;
 
-typedef struct
-{
-    uint8_t configured;
-    uint8_t online;
-    uint8_t error_code;
-    uint8_t energy;
-    uint16_t reported_power_limit;
-} Chassis_SuperCap_State_s;
-
-/** @brief 读取 HKUST 超电状态；未配置或使用旧协议时，未知字段返回 0。 */
-void ChassisGetSuperCapState(Chassis_SuperCap_State_s *out);
+/* ==========================================================================================
+ *  对外接口
+ *
+ *  只暴露 ChassisInit() / ChassisTask()：超电状态机、功率限制、舵角门控、状态记录与
+ *  故障处理全部在 chassis.c 内部完成，robot 层不需要轮询任何状态。
+ * ========================================================================================== */
 
 /**
  * @brief 初始化舵轮底盘电机、跟随 PID、裁判系统指针和超电模块。
  *
  * @note 超电未配置(`super_cap_config.can_config.can_handle == NULL`)时跳过注册；
- *       四个 GM6020 的零偏必须全部非 0，否则 ChassisTask() 会拒绝使能舵电机
- *       (可用 ChassisIsRudderReady() 查询)。
+ *       四个 GM6020 的零偏必须全部非 0，否则组件会拒绝使能舵电机并在内部打印错误。
+ *       裁判系统无有效功率值时使用 power_limit，power_limit 为 0 时用默认 80W。
  *
  * @return 底盘运行时实例；内存分配失败时返回 NULL。
  */
@@ -184,69 +180,8 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *chassis_init_config);
 
 /**
  * @brief 周期性底盘控制入口，需要在 ChassisInit() 之后调用。
+ *
+ * @note 超电状态机、功率限制、舵角门控、状态记录与故障处理均在组件内部完成；
+ *       状态日志周期 1s，robot 层无需轮询任何状态。
  */
 void ChassisTask(void);
-
-/* ==========================================================================================
- *  只读调试导出 (由 robot 层调用, 不影响控制逻辑)
- *
- *  下标顺序固定为 LF / LB / RB / RF, 与 chassis.c 内部各变量一一对应。
- *  st  : 解算并做完零偏补偿后的【舵角目标】(度) —— 判断"解算算得对不对"的关键量
- *  vt  : 限幅并应用翻转方向后的【轮速参考】
- *  dir : 短弧翻转方向 (1 正转 / -1 反转)
- *
- *  【st 的读数速查】(st 以"舵轮指向机械正前方"为 0°, 指向右侧为 +90°)
- *      纯前进(+vy) -> 四轮全 0°      纯后退(-vy) -> 四轮全 ±180°
- *      纯右移(+vx) -> 四轮全 +90°    纯左移(-vx) -> 四轮全 -90°
- *      纯顺时针自转(+wz) -> LF 180°  LB -90°  RB 0°  RF +90°
- *      静止不动时 st 应保持在 0° 附近(播种值), 若明显偏离说明零偏标定朝向不对。
- * ========================================================================================== */
-typedef struct
-{
-    float chassis_vx;        // 坐标变换后的 x 分量(本车 offset_angle 恒 0, 等于指令 vx)
-    float chassis_vy;        // 坐标变换后的 y 分量
-    float st[WHEEL_COUNT];   // 舵角目标(度), 顺序 LF LB RB RF
-    float vt[WHEEL_COUNT];   // 轮速参考,     顺序 LF LB RB RF
-    int8_t dir[WHEEL_COUNT]; // 翻转方向,     顺序 LF LB RB RF
-    float cur[WHEEL_COUNT];  // 舵角实测(度, 已减零偏并归一到 ±180), 顺序 LF LB RB RF
-    float ecd_deg[WHEEL_COUNT]; // 【原始】编码器角(度, 未减零偏, 0~360), 标定用
-} Chassis_Debug_State_s;
-
-/**
- * @brief 取一次解算中间量快照; 传 NULL 安全。
- */
-void ChassisGetDebugState(Chassis_Debug_State_s *out);
-
-/* ==========================================================================================
- *  只读状态导出 (由 robot 层调用, 用于上电自检/日志)
- * ========================================================================================== */
-
-/**
- * @brief 查询底盘是否处于"可安全使能舵电机"状态。
- *
- * 以下任一条件不满足都会返回 0，此时 ChassisTask() 会让舵电机保持停机：
- *   - 尚未完成初始化；
- *   - 四个 GM6020 零偏中存在 0(未标定)。
- *
- * @return 1 = 可以驱动舵电机; 0 = 拒绝驱动。
- */
-uint8_t ChassisIsRudderReady(void);
-
-/**
- * @brief 设定底盘功率上限(W)。
- *
- * 裁判系统尚未提供有效功率值时作为兜底值；HKUST 超电也会收到这个兜底值。
- * 旧协议超电的电压状态机仍按原有规则决定功率预算。
- *
- * 典型用法：台架调试时给一个安全的固定值；有裁判系统的整车上不用调用。
- */
-void ChassisSetPowerLimit(uint16_t power_limit);
-
-/**
- * @brief 当前生效的底盘功率上限(W)。
- *
- * 无有效裁判系统功率值、且没有可用的 HKUST 回传时返回
- * ChassisSetPowerLimit() 设定的值(默认 80W)，
- * 而不是 0 —— 否则轮电机会被功率环削到没有电流。
- */
-uint16_t ChassisGetPowerLimit(void);

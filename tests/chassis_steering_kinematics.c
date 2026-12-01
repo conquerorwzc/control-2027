@@ -38,7 +38,7 @@ static const char *NAME[4] = {"LF", "LB", "RB", "RF"};
 
 static float rad2deg(float r) { return r * 57.2957795f; }
 
-/* 逆运动学: 与 SteeringCalculate() 相同 */
+/* 逆运动学: 与 CalculateSteering() 相同 */
 static void ik(float vx, float vy, float wz, Vec *v, float *st_deg) {
     for (int i = 0; i < 4; ++i) {
         v[i].x = vx + (+kSteerCwSign * wz * kSteerPos[i].y);
@@ -69,7 +69,7 @@ static float enc_to_st_deg(float enc_deg) {
 /* 解算角 st(度) -> 该姿态下应读到的编码器角(度, 逆时针为正) */
 static float st_deg_to_enc(float st_deg) { return kEncoderCcwPositive ? -st_deg : st_deg; }
 
-/* 正运动学: 与 ForwardKinematicCal() 相同 */
+/* 正运动学: 与 CalculateForwardKinematics() 相同 */
 static void fk(const Vec *v, float *vx, float *vy, float *wz) {
     float ox[4], oy[4];
     for (int i = 0; i < 4; ++i) {
@@ -268,7 +268,7 @@ int main(void) {
     printf("\n=== 9. 世界系 <-> 底盘系变换 (虚拟云台/自旋平移依赖它) ===\n");
     {
         /**
-         * 对应 chassis.c 的 TransformCommandToChassisFrame():
+         * 对应 chassis.c 的 TransformCommandToWorld():
          *     chassis_vx = vx*cos(th) - vy*sin(th)
          *     chassis_vy = vx*sin(th) + vy*cos(th)
          * th = offset_angle = "底盘相对世界系(上电朝向)转过的角", 顺时针为正。

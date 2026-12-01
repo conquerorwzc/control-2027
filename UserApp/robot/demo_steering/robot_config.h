@@ -81,7 +81,7 @@
  *
  *   - 上电即注册全部 8 个电机, 四个 GM6020 会立刻朝"零偏对应的绝对角度"闭环;
  *   - 组件已内置保护: `rudder_motor_offset` 中存在 0 时会拒绝使能舵电机
- *     (轮电机不受影响), 可用 `ChassisIsRudderReady()` 查询;
+ *     (轮电机不受影响), 并在组件内部打印错误;
  *   - 组件还会在使能后的第一次任务里用【舵机实测角】播种舵角参考, 避免四个舵机
  *     一起朝参考初值 0 度冲过去(那等于一次满舵动作);
  *   - 超电与裁判系统都是可选的: 超电未配置时不注册 CAN 实例;
@@ -104,7 +104,7 @@
  * 标定步骤:
  *   1. 打开本文件的 DEMO_CALIB_MODE=1 -> 烧录(组件会拒绝使能舵电机, 手掰无阻力);
  *   2. 上电, 逐个用手把舵轮掰到指向车头正前方, 松手应停在原地;
- *   3. 按 LF LB RB RF 的顺序读 [dbg] 的 ecd= 四个值;
+ *   3. 按 LF LB RB RF 的顺序读 [chassis] 的 ecd= 四个原始计数(0~8191);
  *   4. 【按同样的顺序】填进下面这一行, DEMO_CALIB_MODE 置回 0 -> 重新烧录。
  *
  * @note 与两个 reverse flag 无关, 照抄读数即可, 不需要加减任何数。
@@ -128,7 +128,7 @@
  * (但保留 CAN 反馈)。于是:
  *   - 舵机不会上电锁死, 也不会把轮子往某个目标角度拉;
  *   - 你可以放心用手把舵轮掰到机械正前方, 松手后它【停在原地】;
- *   - [dbg] 的 ecd= 仍会正常刷新(那是原始编码器值, 与零偏无关)。
+ *   - [chassis] 的 ecd= 仍会正常刷新(0~8191 原始计数, 与零偏无关)。
  *
  * @attention 为什么需要它: 正常模式下若零偏已存在, 角度环会把舵轮闭环到
  *   "零偏对应的姿态"。此时用手掰轮子是在和电机较劲, 一松手就被拉走,
@@ -156,24 +156,7 @@
 #define DEMO_SPIN_TEST 0
 #define DEMO_SPIN_SPEED 1000.0f  // 速度目标(近似电流指令), 3508 满量程 16384
 #define DEMO_SPIN_PERIOD_MS 1000 // 单个缓升缓降周期
-#define DEMO_REPORT_PERIOD_MS 500 // 连通性自检打印周期(2Hz, 看得清)
-
-/**
- * @brief 状态报告: 一行四个轮子, 只在"变了"或"有错"时才打印。
- *
- * 打开时终端是【安静】的 —— 静止且正常时不输出任何东西, 一旦你动摇杆或者出现
- * 故障才会打印, 所以不会像以前那样刷屏。
- *
- * 输出形如:
- *   [dbg] cmd(0,0,0) wheel=OK | LF st=0 cur=0 e=0 o=0
- *                               LB st=0 cur=0 e=0 o=0
- *                               RB st=0 cur=0 e=0 o=0
- *                               RF st=0 cur=0 e=0 o=0
- *
- * 列: st=舵角目标  cur=现在实际指向  e=跟随误差(cur-st, 应接近 0)  o=角度环输出
- */
-#define DEMO_DEBUG_WHEELS 1
-#define DEMO_DEBUG_PERIOD_MS 500 // 评估周期(实际打印只在内容变化时发生)
+#define DEMO_REPORT_PERIOD_MS 500 // 遥控器状态打印周期(2Hz, 看得清)
 
 /* ======================= 三点五、虚拟云台(自旋平移) ======================= */
 
@@ -184,7 +167,7 @@
  * 之后车体怎么自转, 平移方向都锁死在这个朝向上 —— 于是可以一边自旋一边直行。
  *
  * 原理: IMU 的 Yaw 给出"底盘相对上电朝向转过了多少度", 把它写进
- * chassis_ctrl_cmd->offset_angle, 组件的 TransformCommandToChassisFrame()
+ * chassis_ctrl_cmd->offset_angle, 组件的 TransformCommandToWorld()
  * 就会自动把世界系平移指令旋回当前底盘系。
  *
  * 置 0 = 整个功能编译掉, 手感完全回到"前进 = 车头方向"。
@@ -199,7 +182,7 @@
  * 所以默认 -1.0f。
  *
  * 【实测方法】静止时把右摇杆向右打到底(指令 +wz = 顺时针):
- *   [dbg] 里 off= 应该【增大】 -> 保持 -1.0f
+ *   [chassis] 里 off= 应该【增大】 -> 保持 -1.0f
  *   off= 减小                  -> 改成 +1.0f
  * 若改完自旋时车仍然画弧而不是直行, 就别再动这个符号了, 先确认
  * DEMO_SIGN_YAW 是否让"右打 = 顺时针"(见下面第五节)。
@@ -250,7 +233,7 @@ static IMU_Init_Config_s imu_init_config = {.flag = 1,
 
 // 底盘功率上限(W)，裁判系统尚未提供有效功率值时作为兜底值。
 // 组件内部默认值也是 80W, 这里显式写出来是为了让整车联调时可以一处调整。
-// @attention 若置 0, 组件的功率环会把四个轮电流削到 0, 表现为"轮子完全不动"。
+// @note 置 0 时组件会回退到默认 80W；要限制输出请给非 0 值。
 #define DEMO_CHASSIS_POWER_LIMIT 40U
 
 // 遥控器开关: 1 = 初始化遥控器并允许用拨杆驱动底盘.
@@ -360,7 +343,7 @@ static IMU_Init_Config_s imu_init_config = {.flag = 1,
       .motor_type = M3508,                                                                                     \
   })
 
-// GM6020 舵电机: 角度-速度串级环. 底盘组件的 ConfigureRudderMotor() 也会强制一次, 这里保证单独使用时同样正确.
+// GM6020 舵电机: 角度-速度串级环. 底盘组件在 ChassisInit() 中也会强制一次, 这里保证单独使用时同样正确.
 #define RUDDER_MOTOR_CONFIG(handle, id)                                                                        \
   ((Motor_Init_Config_s){                                                                                      \
       .can_init_config =                                                                                       \
@@ -426,7 +409,7 @@ static IMU_Init_Config_s imu_init_config = {.flag = 1,
                * @note 零偏 = 舵轮指向正前方时的【原始 ecd】。必须让舵机【失能】后再读,                          \
                *       否则读到的可能是被闭环拉住的位置而不是真正的机械正前方(见 README 标定章节)。              \
                *                                                                                               \
-               * @note ForwardKinematicCal 读的是 angle_single_round(正数, 0~360), 它【不受】                   \
+               * @note CalculateForwardKinematics 读的是 angle_single_round(正数, 0~360), 它【不受】                   \
                *       feedback_reverse_flag 影响, 所以那里另外显式处理了方向, 两处不要互相套用。               \
                */                                                                                              \
               .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,                                                    \
@@ -438,6 +421,8 @@ static IMU_Init_Config_s imu_init_config = {.flag = 1,
 /* ============================ 五、底盘初始化配置 ============================ */
 
 static Chassis_Init_Config_s chassis_init_config = {
+    // 裁判系统无有效功率值时的兜底功率；组件内部默认 80W，这里按 demo 需要显式给定。
+    .power_limit = DEMO_CHASSIS_POWER_LIMIT,
     .chassis_param =
         {
             // 机械参数: 以下均为占位值, 整车装配完成后必须按实车测量更新, 单位 mm.
@@ -456,12 +441,6 @@ static Chassis_Init_Config_s chassis_init_config = {
             .power_param.k4 = 0.1580143850678086f,
             .power_param.k5 = 2.896721772539512e-05f,
 
-            /**
-             * GM6020 舵机零位编码器偏移, 按 LF LB RB RF 顺序。
-             *
-             * 数值定义在文件顶部的 DEMO_RUDDER_OFFSET_* 宏里 —— 标定时只改那里,
-             * 不用在几百行里找。详细标定步骤见那组宏上方的注释 / README。
-             */
             /**
              * GM6020 舵机零位编码器偏移, 下标顺序固定为 LF LB RB RF。
              *
@@ -508,6 +487,3 @@ static Chassis_Init_Config_s chassis_init_config = {
             .MaxOut = 40000.0f,
         },
 };
-//#define BUZZER_BOT_SUITE kRinascitaSuite
-#define BUZZER_BOT_SERVICE_PERIOD_MS 20.0f
-#define BUZZER_BOT_SUITE kWuciYouciSuite

@@ -1,5 +1,5 @@
 //
-// 四舵轮 demo: robot 层初始化、遥控与周期性自检
+// 四舵轮 demo: robot 层初始化、遥控与状态记录
 //
 // 底盘组件使用 dev 分支的 chassis_steering 版本(2026/1/1 重写版)。
 // 该组件的 ChassisInit() 会无条件注册 4 个 3508 + 4 个 6020, 没有使能掩码;
@@ -8,26 +8,20 @@
 // 因此本文件只负责:
 //   1. 初始化底盘与遥控器;
 //   2. 把摇杆映射成底盘指令;
-//   3. 周期性打印观测信息(供调试)。
+//   3. 记录遥控器链路状态(底盘状态与故障由组件内部记录)。
 //
 #include "robot.h"
 
 #include <math.h>
 
-#include "arm_math.h"
 #include "bsp_dwt.h"
 #include "bsp_log.h"
 #include "ins_task.h"
 #include "robot_config.h"
 #include "user_lib.h"
-#include "buzzer.h"
-#include "rinascita_suite.h"
-#include "wuci_youci_suite.h"
-static uint8_t music_submitted;
 static RobotInstance *robot;
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
-static float service_mark_ms;
-/* 自检打印的计时锚点, 使用 DWT 时间轴(ms) */
+/* 遥控器状态打印的计时锚点, 使用 DWT 时间轴(ms) */
 static uint32_t last_report_ms;
 #if DEMO_SPIN_TEST
 static uint32_t spin_start_ms;
@@ -64,54 +58,27 @@ static float StickToCmd(int16_t stick, float max_cmd) {
 #endif
 
 /**
- * @brief 周期性观测打印: 四个轮电机的反馈 + 遥控器链路状态.
+ * @brief 周期记录遥控器链路状态（底盘状态由 chassis 组件内部记录）。
  *
- * 全部使用整数格式: 本工程的 SEGGER_RTT_printf 未开启浮点格式化,
- * 日志接口也不支持 %f(见 bsp_log.h 的说明), 因此速度等浮点量按整数打印.
+ * 全部使用整数格式：本工程的 SEGGER_RTT_printf 未开启浮点格式化。
  */
-static void ConnectivityReport(void) {
+static void RemoteStatusReport(void) {
   if ((uint32_t)(DWT_GetTimeline_ms() - last_report_ms) < DEMO_REPORT_PERIOD_MS) return;
   last_report_ms = DWT_GetTimeline_ms();
 
-  static const char *const kName[4] = {"LF", "LB", "RB", "RF"};
-
-  for (uint8_t i = 0; i < 4; ++i) {
-    DJIMotorInstance *m = robot->chassis->wheel_motor[i];
-    if (m == NULL) continue;
-
-    // online=1 表示 C620 正在回传 0x200+ID 报文(即收发至少一帧);
-    // 手动转动轮子时 ecd 应连续变化, 停止后 speed 回到 0.
-    LOGINFO("[demo] wheel %s online=%d ecd=%d speed=%d temp=%d out=%d", kName[i], DaemonIsOnline(m->daemon),
-            (int)m->measure.ecd, (int)m->measure.speed_aps, (int)m->measure.temperature,
-            (int)m->motor_controller.final_output);
-  }
-
 #if DEMO_USE_REMOTE
-  /**
-   * 遥控器链路 + 【原始摇杆值】+ 【换算后的指令】。
-   *
-   * raw 用的是同一个函数的原始值, 用来判定极性: 把某个摇杆往某个方向拨到底,
-   * 看 raw 的符号即可确定映射对不对 —— 不用再靠猜。
-   *     rawL1 = 左竖直(前进轴)   rawL_ = 左水平(横移轴)   rawR_ = 右水平(自转轴)
-   *     rawSL = 左侧开关
-   */
-  if (rc_data != NULL) {
-    LOGINFO("[demo] rc online=%d rawL1=%d rawL_=%d rawR_=%d rawSL=%d | cmd vx=%d vy=%d wz=%d mode=%d",
-            (int)RemoteControlIsOnline(), (int)rc_data[TEMP].rc.rocker_l1, (int)rc_data[TEMP].rc.rocker_l_,
-            (int)rc_data[TEMP].rc.rocker_r_, (int)rc_data[TEMP].rc.switch_left, (int)chassis_ctrl_cmd->vx,
-            (int)chassis_ctrl_cmd->vy, (int)chassis_ctrl_cmd->wz, (int)chassis_ctrl_cmd->chassis_mode);
-  } else {
+  if (rc_data == NULL) {
     LOGINFO("[demo] rc NOT initialized");
+    return;
   }
+  LOGINFO("[demo] rc online=%d rawL1=%d rawL_=%d rawR_=%d rawSL=%d",
+          (int)RemoteControlIsOnline(), (int)rc_data[TEMP].rc.rocker_l1, (int)rc_data[TEMP].rc.rocker_l_,
+          (int)rc_data[TEMP].rc.rocker_r_, (int)rc_data[TEMP].rc.switch_left);
+#if DEMO_VIRTUAL_GIMBAL
+  LOGINFO("[demo] vgimbal=%d imu=%d off=%d", (int)virtual_gimbal_on,
+          (ins == NULL) ? 0 : (int)ins->YawTotalAngle, (int)chassis_ctrl_cmd->offset_angle);
 #endif
-  Chassis_SuperCap_State_s cap_state;
-  ChassisGetSuperCapState(&cap_state);
-  if (cap_state.configured) {
-    LOGINFO("[demo] hkust cap online=%d error=%d energy=%d limit=%dW budget=%dW boost=%d",
-            (int)cap_state.online, (int)cap_state.error_code, (int)cap_state.energy,
-            (int)cap_state.reported_power_limit, (int)ChassisGetPowerLimit(),
-            (int)(chassis_ctrl_cmd->SuperCapBoost & 1U));
-  }
+#endif
 }
 
 /**
@@ -140,158 +107,6 @@ static void SpinTest(void) {
 }
 
 /**
- * @brief 舵机零偏标定检查.
- *
- * 组件会无条件注册四个 GM6020; 若某个零偏仍是 0, 组件自身会拒绝使能舵电机
- * (轮电机不受影响, 台架单轮组调试照常)。这里只是把结论显式打印出来,
- * 免得"舵机不动"被误判成硬件故障。
- */
-static void VerifyRudderCalibration(void) {
-  static const char *const kName[4] = {"LF", "LB", "RB", "RF"};
-
-  for (uint8_t i = 0; i < 4; ++i) {
-    if (chassis_init_config.chassis_param.rudder_motor_offset[i] == 0) {
-      LOGERROR("[demo] rudder %s offset is 0: calibrate it before powering the servos", kName[i]);
-    }
-  }
-
-  if (!ChassisIsRudderReady()) {
-    LOGWARNING("[demo] rudder motors will stay DISABLED until all four offsets are non-zero");
-  }
-}
-
-/**
- * @brief 周期性状态报告 —— 一行、带结论、只在"变了"或"有错"时才打印。
- *
- * 【为什么要这样设计】之前的版本每 100ms 打 5 行原始数据, 加上电机离线警告
- * (见 dji_motor.c 的限流说明), RTT 会刷到看不清。这里做了三件事:
- *   1. 四个轮子压缩成【一行】, 只列关键列;
- *   2. 每隔 DEMO_REPORT_PERIOD_MS 才评估一次(默认 500ms, 2Hz, 看得清);
- *   3. 只有内容变化或存在故障时才输出 —— 静止正常时终端是安静的。
- *
- * 输出示例:
- *   [dbg] cmd(0,0,0) wheel=OK | LF st=0 cur=0 e=0 o=0
- *                               LB st=0 cur=0 e=0 o=0
- *                               RB st=0 cur=0 e=0 o=0
- *                               RF st=0 cur=0 e=0 o=0
- *   [dbg] cmd(0,10000,0) wheel=OK | LF st=0 cur=1 e=0 o=0 ...
- *
- * 列含义(角度单位: 度):
- *   cmd   = (vx, vy, wz) 坐标变换后的底盘系指令
- *   wheel = 四个 3508 的在线状态, OK / BAD(有轮子离线)
- *   st    = 舵角目标(0 = 指向正前方, +90 = 指向车头右侧)
- *   cur   = 原始ecd - 零偏 => 该轮【现在物理上指向哪】(与 reverse flag 无关)
- *   e     = cur - st => 跟随误差。正常应在个位数; 持续很大说明舵机跟不上
- *   o     = 舵机角度环输出(上限 ±1920)。静止时有明显非零值 => 在较劲
- *
- * 期望值速查:
- *   推前进(cmd vy>0) -> 四轮 st 全 0
- *   推右移(cmd vx>0) -> 四轮 st 全 +90
- *   顺时针自转       -> LF +45  LB -45  RB -135  RF +135
- */
-static void DebugWheelDump(void) {
-#if DEMO_DEBUG_WHEELS
-  static uint32_t last_debug_ms;
-  static Chassis_Debug_State_s last;
-  static int8_t last_online[4] = {-1, -1, -1, -1};
-  static uint8_t has_last;
-  static float last_offset_angle;  /* 用于判断 offset_angle 是否变化 */
-#if DEMO_VIRTUAL_GIMBAL
-  static float last_imu_yaw;
-  static uint8_t last_vgimbal;
-#endif
-
-  if ((uint32_t)(DWT_GetTimeline_ms() - last_debug_ms) < DEMO_REPORT_PERIOD_MS) return;
-  last_debug_ms = DWT_GetTimeline_ms();
-
-  static const char *const kName[4] = {"LF", "LB", "RB", "RF"};
-
-  Chassis_Debug_State_s dbg;
-  ChassisGetDebugState(&dbg);
-
-#if DEMO_VIRTUAL_GIMBAL
-  int imu_yaw = (ins == NULL) ? 0 : (int)ins->YawTotalAngle;
-  int vgimbal = (int)virtual_gimbal_on;
-#else
-  int imu_yaw = 0;
-  int vgimbal = 0;
-#endif
-  int offset_angle = (int)chassis_ctrl_cmd->offset_angle;
-
-  // 每个轮子的在线状态与跟随误差
-  int8_t online[4];
-  int err[4], out[4];
-  uint8_t wheels_ok = 1;
-
-  for (uint8_t i = 0; i < 4; ++i) {
-    DJIMotorInstance *w = robot->chassis->wheel_motor[i];
-    DJIMotorInstance *r = robot->chassis->rudder_motor[i];
-
-    online[i] = (r != NULL && DaemonIsOnline(r->daemon)) ? 1 : 0;
-    out[i] = (r == NULL) ? 0 : (int)r->motor_controller.angle_PID.Output;
-
-    float e = dbg.cur[i] - dbg.st[i];
-    while (e > 180.0f) e -= 360.0f;
-    while (e < -180.0f) e += 360.0f;
-    err[i] = (int)e;
-
-    if (w == NULL || !DaemonIsOnline(w->daemon)) wheels_ok = 0;
-  }
-
-  /**
-   * 判断"有没有变化": 指令变了 / 某个 st 或 cur 变了超过 2 度 / 在线状态变了 /
-   * offset_angle 变了超过 1 度 / 虚拟云台开关状态变了。
-   *
-   * @note offset_angle 必须纳入判据: 自旋时它每周期都在变, 不判它就会退化成刷屏;
-   *       但也正因为它在变, 自旋时本来就该打印 —— 这正是我们要观察的量。
-   */
-  uint8_t changed = 0;
-  if (!has_last) {
-    changed = 1;
-  } else {
-    if (fabsf(dbg.chassis_vx - last.chassis_vx) > 1.0f || fabsf(dbg.chassis_vy - last.chassis_vy) > 1.0f) changed = 1;
-    if (abs(offset_angle - (int)last_offset_angle) > 1) changed = 1;
-#if DEMO_VIRTUAL_GIMBAL
-    if (abs(imu_yaw - (int)last_imu_yaw) > 2) changed = 1;
-    if (vgimbal != (int)last_vgimbal) changed = 1;
-#endif
-    for (uint8_t i = 0; i < 4; ++i) {
-      if (fabsf(dbg.st[i] - last.st[i]) > 2.0f) changed = 1;
-      if (fabsf(dbg.cur[i] - last.cur[i]) > 2.0f) changed = 1;
-      if (online[i] != last_online[i]) changed = 1;
-    }
-  }
-
-  last = dbg;
-  for (uint8_t i = 0; i < 4; ++i) last_online[i] = online[i];
-  last_offset_angle = (float)offset_angle;
-#if DEMO_VIRTUAL_GIMBAL
-  last_imu_yaw = (float)imu_yaw;
-  last_vgimbal = (uint8_t)vgimbal;
-#endif
-  has_last = 1;
-
-  if (!changed) return;  // 一切照旧 -> 不刷屏
-
-  for (uint8_t i = 0; i < 4; ++i) {
-    if (i == 0) {
-      /**
-       * imu = IMU 的累计 yaw(度, 逆时针为正, 未取模)
-       * off = offset_angle(度) —— 虚拟云台算出"底盘相对上电朝向转过了多少度"
-       * vg  = 虚拟云台开关(1=开)
-       */
-      LOGINFO("[dbg] cmd(%d,%d,%d) vg=%d imu=%d off=%d wheel=%s | %s st=%d cur=%d e=%d o=%d", (int)dbg.chassis_vx,
-              (int)dbg.chassis_vy, (int)chassis_ctrl_cmd->wz, vgimbal, imu_yaw, offset_angle,
-              wheels_ok ? "OK" : "BAD(offline)", kName[i], (int)dbg.st[i], (int)dbg.cur[i], err[i], out[i]);
-    } else {
-      LOGINFO("                             | %s st=%d cur=%d e=%d o=%d", kName[i], (int)dbg.st[i], (int)dbg.cur[i],
-              err[i], out[i]);
-    }
-  }
-#endif
-}
-
-/**
  * @brief 遥控器初始化. 未接遥控器或不需要拨杆驱动时把 DEMO_USE_REMOTE 置 0.
  */
 static void RemoteControlInitIfNeeded(void) {
@@ -308,8 +123,8 @@ static void RemoteControlInitIfNeeded(void) {
  * @brief 虚拟云台: 用 IMU 的 Yaw 算出底盘相对"上电朝向"转过了多少度, 写进 offset_angle。
  *
  * 【它解决什么问题】
- *   组件在 TransformCommandToChassisFrame() 里用 offset_angle 把【世界系】平移指令
- *   旋回【底盘系】。把它设成"底盘相对上电朝向的转角", 平移方向就被锁死在上电时的
+ *   组件在 TransformCommandToWorld() 里用 offset_angle 把【底盘系】平移指令
+ *   旋到【世界系】。把它设成"底盘相对上电朝向的转角", 平移方向就被锁死在上电时的
  *   车头朝向上: 车体自转多少度都不影响前进方向, 于是能一边自旋一边直行。
  *
  * 【为什么用相对差而不是绝对值】
@@ -364,7 +179,7 @@ static void CalcOffsetAngle(void) {
 /**
  * @brief 摇杆 → 底盘指令.
  *
- * 【坐标系】(与 chassis.c 的 SteeringCalculate 约定一致)
+ * 【坐标系】(与 chassis.c 的 CalculateSteering() 约定一致)
  *    +y  = 前进          +x  = 向右横移          +wz = 顺时针自转
  *
  * 【摇杆映射】(DBUS: rocker_l1 左竖直"正=上", rocker_l_ 左水平"正=右", rocker_r_ 右水平"正=右")
@@ -375,7 +190,8 @@ static void CalcOffsetAngle(void) {
  *    右侧开关   : 下 = 底盘断电(急停)
  *
  * @attention 左侧开关三位已被"关/关/开"占满, 因此【下位不再断电】。
- *            断电入口移到【右开关下位】, 这也符合仓库惯例(infantry_steering 用右开关下位做底盘失能)。
+ *            断电入口移到【右开关下位】, 这也符合仓库惯例
+ *            (infantry_steering 用右开关下位做底盘失能)。
  *
  * @attention 上板第一步先验三个方向, 不对只改对应的一个符号宏, 不要动解算公式:
  *    1. 推左摇杆向上, 车应【向前】     -> 不对: 把 DEMO_SIGN_FWD 取负;
@@ -399,7 +215,7 @@ static void CalcOffsetAngle(void) {
  *       积分器 —— 车会自己越转越快。
  * @note 为什么不用 CHASSIS_ROTATE
  *       组件在该模式下会【自己】持续累加 offset_angle(且那行符号与
- *       TransformCommandToChassisFrame 相反), 会和我们从 IMU 算出来的值打架,
+ *       TransformCommandToWorld 的变换方向相反), 会和我们从 IMU 算出来的值打架,
  *       所以虚拟云台必须走 CHASSIS_FREE, 由本文件独占 offset_angle。
  */
 static void RemoteControlSet(void) {
@@ -486,12 +302,6 @@ void RobotInit() {
     }
   }
 
-  // 裁判系统尚未提供有效值时，底盘与 HKUST 超电都使用这个兜底功率。
-  // @attention 若这里传 0, 组件的功率环会把四个轮电流削到 0, 轮子完全不动。
-  ChassisSetPowerLimit(DEMO_CHASSIS_POWER_LIMIT);
-
-  VerifyRudderCalibration();
-
   chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
   // 上电默认断电: 遥控器在线后由开关决定是否使能, 避免一上电就窜出去.
   chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
@@ -533,49 +343,16 @@ void RobotInit() {
           DEMO_WHEEL_ID_LB, DEMO_WHEEL_ID_RB, DEMO_WHEEL_ID_RF);
   LOGINFO("[demo] remote use=%d vx_max=%d vy_max=%d wz_max=%d", (int)DEMO_USE_REMOTE, (int)DEMO_RC_MAX_VX,
           (int)DEMO_RC_MAX_VY, (int)DEMO_RC_MAX_WZ);
-  Chassis_SuperCap_State_s cap_state;
-  ChassisGetSuperCapState(&cap_state);
-  LOGINFO("[demo] chassis: hkust_cap=%d rudder_ready=%d power_limit=%dW", (int)cap_state.configured,
-          (int)ChassisIsRudderReady(), (int)ChassisGetPowerLimit());
-
-  /**
-   * 上电自检汇总 —— 这一行是用来"一眼确认配置对不对"的, 不用翻源码。
-   *
-   *   rudder_ready 必须为 1, 否则舵机电机会被组件拒绝使能(零偏里有 0)。
-   *   rudder_only=1 表示轮子被锁死不会滚, 只验舵向; 要开车必须是 0。
-   *   offsets 应等于 DEMO_RUDDER_OFFSET_* 那四个值。
-   */
-  LOGINFO("[demo] SELFCHECK rudder_ready=%d rudder_only=%d calib_mode=%d offsets=(%d,%d,%d,%d)", 
-          (int)ChassisIsRudderReady(), (int)DEMO_RUDDER_ONLY_TEST, (int)DEMO_CALIB_MODE,
-          (int)chassis_init_config.chassis_param.rudder_motor_offset[0],
-          (int)chassis_init_config.chassis_param.rudder_motor_offset[1],
-          (int)chassis_init_config.chassis_param.rudder_motor_offset[2],
-          (int)chassis_init_config.chassis_param.rudder_motor_offset[3]);
-
-  if (!ChassisIsRudderReady()) {
-    LOGERROR("[demo] rudder NOT ready -> servo will stay disabled. Check DEMO_RUDDER_OFFSET_* (a 0 means uncalibrated).");
-  }
 #if DEMO_RUDDER_ONLY_TEST
   LOGWARNING("[demo] RUDDER-ONLY TEST: wheels are locked at zero speed, the car will NOT drive.");
 #endif
-    music_submitted=0;
-
 }
 
 void RobotTask() {
-    float now_ms = DWT_GetTimeline_ms();
   RemoteControlSet();   // 1. 摇杆 -> vx/vy/wz 与 chassis_mode
   EmergencyHandler();   // 2. 失联/急停兜底(会清掉 offset_angle)
   CalcOffsetAngle();    // 3. 定 offset_angle —— 必须在 ChassisTask() 之前, 组件要用它做坐标变换
-  ChassisTask();        // 4. 组件: 世界系 -> 底盘系变换 + 逆解算 + 功率限制
+  ChassisTask();        // 4. 组件: 坐标变换 + 逆解算 + 功率限制 + 状态记录
   SpinTest();
-  ConnectivityReport();
-  DebugWheelDump();
-    if (!music_submitted) {
-        music_submitted = BuzzerMusicSuitePlay(&BUZZER_BOT_SUITE, NULL) == BUZZER_OK;
-    }
-    if (now_ms - service_mark_ms >= BUZZER_BOT_SERVICE_PERIOD_MS) {
-        service_mark_ms = now_ms;
-        BuzzerMusicSuiteService();
-    }
+  RemoteStatusReport();
 }
