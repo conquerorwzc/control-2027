@@ -8,7 +8,6 @@
 #include "robot_config.h"
 #include "user_lib.h"
 #define USECANREMOTE 0  // 是否使用云台板的遥控数据
-
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -42,7 +41,8 @@ static void CalcOffsetAngle() {
   } else if (delta <= -180.0f) {
     delta += 360.0f;
   }
-  chassis_ctrl_cmd->offset_angle = delta;
+  // 双板反馈是云台相对底盘的角度，底盘解算使用底盘相对云台的角度。
+  chassis_ctrl_cmd->offset_angle = -delta;
 }
 
 /**
@@ -58,8 +58,8 @@ static void RemoteControlSet() {
   } else {
     chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
   }
-  chassis_ctrl_cmd->vx = -60.0f * (float)rc_data[TEMP].rc.rocker_l1;
-  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;
+  chassis_ctrl_cmd->vx = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;
+  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;
   chassis_ctrl_cmd->wz = 42.0f * (float)rc_data[TEMP].rc.rocker_r_;
 }
 // 解析底盘板收到的遥控数据
@@ -211,6 +211,10 @@ void RobotInit() {
   // #endif
 
   robot->chassis = ChassisInit(&chassis_init_config);
+  if (robot->chassis == NULL) {
+    LOGERROR("[robot] steering chassis initialization failed");
+    return;
+  }
 
   // 初始化控制命令指针
   chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
@@ -233,13 +237,18 @@ static void Chassis_CANCommSend() {
   tx.buffer_energy = ref->PowerHeatData.buffer_energy;
   tx.shooter_heat = ref->PowerHeatData.shooter_17mm_barrel_heat;
   tx.heat_limit = ref->GameRobotState.shooter_barrel_heat_limit;
-  tx.super_cap_voltage_x100 = (uint16_t)(robot->chassis->super_cap->cap_msg.cap_v * 100.0f);
+  tx.super_cap_voltage_x100 = robot->chassis->super_cap != NULL
+                                 ? (uint16_t)(robot->chassis->super_cap->cap_msg.cap_v * 100.0f)
+                                 : 0U;
   tx.robot_id = (uint8_t)ref->GameRobotState.robot_id;
   tx.super_cap_mode = (uint8_t)robot->chassis->super_cap_mode;
   CANCommSend(can_comm_instance, (uint8_t *)&tx);
 }
 
 void RobotTask() {
+  if (chassis_ctrl_cmd == NULL) {
+    return;
+  }
   RobotCMDTask();
   ChassisTask();
     //进行了降频
