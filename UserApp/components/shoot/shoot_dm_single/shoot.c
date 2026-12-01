@@ -6,8 +6,13 @@
 #include "user_lib.h"
 #include <math.h>
 
+//标定连发用
 #ifdef SHOOT_LOADER_CALIB_RAW
 #pragma message("提示：SHOOT_LOADER_CALIB_RAW 已启用，退弹检测与拨弹前馈已关闭，仅用于原始曲线标定")
+#endif
+//标定单发用
+#ifdef SHOOT_LOADER_CALIB_SINGLE_FF
+#pragma message("提示：SHOOT_LOADER_CALIB_SINGLE_FF 已启用，单发推进段注入固定前馈，连发前馈与退弹检测保持")
 #endif
 
 static ShootInstance *shoot;
@@ -226,21 +231,28 @@ static float LoaderFeedforward(void)
     if (shoot->shoot_ctrl_cmd.load_mode == LOAD_BURSTFIRE)
         return 1.67f + 0.47f * cosf((phase - 6.3f) * 0.20943951f);
 
-    // 单发：准静态锚点曲线。落座区移动负载实测延伸到约25°（10251445剩余退弹
-    // 全部位于φ22~26°、确认力矩2.2~3.8），平台延至24°后平滑回落；到位即门控关闭。
+#ifdef SHOOT_LOADER_CALIB_SINGLE_FF
+    // 单发标定：注入固定前馈，PI 只承担剩余负载；总力矩 = 固定值 + PI。
+    // 固定值低于退弹力矩阈值，正常慢速推进不会被前馈直接触发退弹。
+    return SHOOT_LOADER_CALIB_SINGLE_FF_NM;
+#else
+    // 单发：2026-12-01 标定（1201单发标定.csv，81 个台阶）。折叠低速推进段，
+    // 落座阻力峰在 φ≈2~9°（约2.2~2.4 N*m），6.5°后回落；其余相位保持已验证的
+    // 1.2 N*m 基线。旧锚点 0.9→3.8（平台13~24°）与本次数据相位不符，已废弃。
     float blend;
-    if (phase < 3.0f)
-        return 0.9f;
-    else if (phase < 13.0f)
-        blend = (phase - 3.0f) / 10.0f;
-    else if (phase <= 24.0f)
-        return 3.8f;
-    else if (phase < 29.5f)
-        blend = (29.5f - phase) / 5.5f;
+    if (phase < 2.0f)
+        blend = (phase - 0.5f) / 1.5f;
+    else if (phase <= 6.5f)
+        return 2.3f;
+    else if (phase < 10.5f)
+        blend = (10.5f - phase) / 4.0f;
     else
-        return 0.9f;
-    return 0.9f + 2.9f * blend * blend * (3.0f - 2.0f * blend);
-#endif
+        return 1.2f;
+    if (blend < 0.0f)
+        blend = 0.0f;
+    return 1.2f + 1.1f * blend * blend * (3.0f - 2.0f * blend);
+#endif // SHOOT_LOADER_CALIB_SINGLE_FF
+#endif // SHOOT_LOADER_CALIB_RAW
 }
 
 static void LoaderBurst(float speed, uint32_t now)

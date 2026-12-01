@@ -14,6 +14,15 @@
 // 进入连发时直接预置，使速度约 0.3 s 内进入稳态；折叠取稳态段，预置不影响纹波形状。
 #define SHOOT_LOADER_CALIB_I_PRELOAD 2.9f
 
+// 单发标定开关：定义后向单发推进段注入固定前馈，连发前馈和自动退弹保持原样。
+// 固定值接近实测低载段力矩：既能越过低力矩蠕动区，又低于 1.5 N*m 退弹力矩阈值，
+// 避免正常慢速推进仅靠前馈就满足退弹条件。
+// 标定取总力矩直接读 measure.torque；final_output 在 DMMotorSetRef 后已被覆盖为
+// 含前馈的总输出，不要再叠加本固定值。
+// 2026-12-01 标定已完成，新曲线已写入 LoaderFeedforward()；保留宏和固定值便于复标。
+// #define SHOOT_LOADER_CALIB_SINGLE_FF
+#define SHOOT_LOADER_CALIB_SINGLE_FF_NM 1.2f
+
 typedef enum
 {
     SHOOT_OFF = 0,
