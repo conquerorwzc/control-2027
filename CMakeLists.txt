@@ -29,9 +29,7 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "sentry_omni_gimbal")
 # set(ROBOT_TYPE "sentry_gimbal_demo")
 # set(ROBOT_TYPE "gimbal_test_demo")
-#if (NOT DEFINED ROBOT_TYPE)
 #    set(ROBOT_TYPE "leg_length_demo")
-#endif ()
 set(ROBOT_TYPE "motor_sysid")
 # set(ROBOT_TYPE "infantry_wheel_legged_sjtu")
 # set(ROBOT_TYPE "loader_test")
@@ -137,6 +135,6 @@ add_custom_command(
         TARGET ${PROJECT_NAME}.elf POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -Oihex $<TARGET_FILE:${PROJECT_NAME}.elf> ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${PROJECT_NAME}.elf> ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin
-        COMMENT "Building hex & bin file...\nEXCUTABLE SIZE:"
+        COMMENT "Building hex and bin files"
         COMMAND ${SIZE} ${PROJECT_NAME}.elf
 )
