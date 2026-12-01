@@ -190,11 +190,12 @@ static Chassis_Init_Config_s chassis_init_config = {
     .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
 
     // 按原始编码器顺时针增大的约定配置舵电机，输出与反馈同号。
+    // 四个舵电机采用接地阶跃测试的增益和正常运行的输出限幅。
     // 参数顺序为角度环 Kp、Kd，速度环 Kp、Ki。
-    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 55.0f, 0.14f, 18.0f, 200.0f),
-    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 37.0f, 0.12f, 10.5f, 100.0f),
-    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 38.0f, 0.12f, 11.5f, 105.0f),
-    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 40.0f, 0.10f, 12.2f, 140.0f),
+    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 52.0f, 0.16f, 18.0f, 185.0f),
+    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 51.0f, 0.23f, 17.5f, 205.0f),
+    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 49.0f, 0.20f, 15.7f, 175.0f),
+    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 52.0f, 0.21f, 17.0f, 195.0f),
     .yaw_motor_config = RUDDER_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 30.0f, 0.10f, 8.0f, 20.0f),
 
     .follow_pid =
