@@ -50,7 +50,7 @@
     }
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
-#define FRICTION_SPEED_MID_APS 5000.0f         //55000
+#define FRICTION_SPEED_MID_APS 55000.0f         //55000
 #define FRICTION_SPEED_UP_APS 15000.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz，无需增加遥控档位。
@@ -167,20 +167,21 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 2.25f,              // N*m/rad，速度误差积分增益
+                            .Ki = 3.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
-                            .IntegralLimit = 0.35f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .IntegralLimit = 3.0f,  // N*m，积分输出限幅
+                            .Output_LPF_RC = 0.0005f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
-                            .Kp = 60.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 70.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .Kd = 0.0f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
+                            .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
-                            .MaxOut = 8.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
+                            .MaxOut = 25.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
                             .IntegralLimit = 0.5f,  // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
                         },
@@ -202,18 +203,19 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 1.8f,              // N*m/rad，速度误差积分增益
+                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.65f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
+                            .Kp = 0.7f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
-                            .Kd = 0.0f,         // (rad/s)/(deg/s)，角度误差微分增益
+                            .Kd = 0.005f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
                             .MaxOut = 5.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
@@ -242,7 +244,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.35f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
@@ -271,13 +274,14 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.4f,                // N*m/(rad/s)，数值复用大 Pitch 速度环
+                            .Kp = 0.6f,                // N*m/(rad/s)，数值复用大 Pitch 速度环
                             .Ki = 3.5f,                // N*m/rad，数值复用大 Pitch 速度环
                             .Kd = 0.0f,                // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,          // rad/s，速度误差死区
-                            .MaxOut = 7.0f,           // N*m，数值复用大 Pitch 速度环
-                            .IntegralLimit = 0.35f,   // N*m，数值复用大 Pitch 速度环
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,
+                            .MaxOut = 10.0f,           // N*m，数值复用大 Pitch 速度环
+                            .IntegralLimit = 3.5f,   // N*m，数值复用大 Pitch 速度环
+                            .Output_LPF_RC = 0.002f,  // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
@@ -311,7 +315,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = -90.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00164795644f, -0.00277691358f, 0.000660890015f},
+            .GyroOffset = {-0.00168097997f, -0.00281717977f, 0.000636175042f},
         },
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
