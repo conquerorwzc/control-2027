@@ -43,5 +43,13 @@ static Motor_Init_Config_s wheel_motor_config[WHEEL_COUNT] = {
     [WHEEL_LEFT] = WHEEL_MOTOR_CONFIG(WHEEL_LEFT, &hcan1, 1u, MOTOR_DIRECTION_REVERSE),
     [WHEEL_RIGHT] = WHEEL_MOTOR_CONFIG(WHEEL_RIGHT, &hcan2, 2u, MOTOR_DIRECTION_NORMAL),
 };
-
+static Chassis_Init_Config_s Chassis_Init_Config =
+    {
+    .chassis_param = {
+        .first_m = 0.210f,
+        .second_m = 0.248f,
+        .virtual_second_m = 0.135f,
+        .center_delta_rad = -1.4397221f,
+    },
+};
 #undef WHEEL_MOTOR_CONFIG

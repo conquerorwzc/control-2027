@@ -34,17 +34,24 @@ typedef struct
     // uint8_t SuperCapBoost; // bit0：超电加速请求，bit1：UI 重新初始化触发
 } Chassis_Ctrl_Cmd_s;
 
-
+typedef struct
+{
+    float first_m;
+    float second_m;
+    float virtual_second_m;
+    float center_delta_rad;      // 标定姿态下前髋角减后髋角
+} Leg_Param_s;
 
 typedef struct
 {
     Motor_Init_Config_s joint_motor_config[JOINT_COUNT];
     Motor_Init_Config_s wheel_motor_config;
+    float joint_zero_rad[JOINT_COUNT];
 } Leg_Init_Config_s;
 
 typedef struct
 {
-    Chassis_Param_s chassis_param;
+    Leg_Param_s leg_param;
     Leg_Init_Config_s leg_init_config[LEG_COUNT];
 } Chassis_Init_Config_s;
 
@@ -52,10 +59,11 @@ typedef struct
 {
     DMMotorInstance *joint_motor[JOINT_COUNT];
     DJIMotorInstance *wheel_motor;
-
-    float joint_position_rad[JOINT_COUNT];
-    float joint_velocity_rad_s[JOINT_COUNT];
-    float wheel_speed_rad_s;
+    const Leg_Param_s *leg_param;
+    float joint_angle_rad[JOINT_COUNT];
+    float leg_length_m;
+    float leg_angle_rad;
+    int geometry_valid;
 } LegInstance;
 
 typedef struct
