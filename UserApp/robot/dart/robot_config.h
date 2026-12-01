@@ -56,15 +56,15 @@
 /* ================= 零位校准(只做同步带) =================
  * 上电使能后自动执行: 双带以低力矩顶释放方向硬限位(堵转判据=速度阈值, 两侧都堵转才算到)
  * -> 各记两侧编码器零点 -> 回撤到释放位置。全程严格限流, 完成后才允许储能/发射。 */
-#define DART_BELT_CALI_SPEED_DPS 1000.0f           // 顶硬限位速度 (deg/s)
+#define DART_BELT_CALI_SPEED_DPS 1500.0f           // 顶硬限位速度 (deg/s)
 #define DART_BELT_CALI_DIRECTION (-1.0f)           // 释放方向符号(零点取这一端); 实机相反改 +1.0f
-#define DART_BELT_CALI_MAX_OUT 1000.0f             // 校准严格限流 (M3508 满量程 16384)
-#define DART_BELT_CALI_INTEGRAL_LIMIT 1000.0f      // 校准积分限幅(给定 0 时的保持力矩只来自积分)
+#define DART_BELT_CALI_MAX_OUT 3000.0f             // 校准严格限流 (M3508 满量程 16384)
+#define DART_BELT_CALI_INTEGRAL_LIMIT 2000.0f      // 校准积分限幅(给定 0 时的保持力矩只来自积分)
 #define DART_BELT_CALI_TIMEOUT_MS 75000            // 顶限位步超时 (ms): 最坏 ~49000°/1000°/s≈49s, ×1.5
 #define DART_BELT_CALI_BACKOFF_DEG 320.0f          // 顶到限位后回撤距离 = 释放位(挡块退离平台活动范围)
 #define DART_BELT_CALI_BACKOFF_SPEED_DPS 1000.0f   // 回撤限速 (deg/s, 顶死后必须慢速退开)
-#define DART_CALI_STALL_SPEED_DPS 100.0f           // 堵转判据: 实测速度阈值 (deg/s)
-#define DART_CALI_STALL_MS 500                     // 堵转判据: 持续时间 (ms)
+#define DART_CALI_STALL_SPEED_DPS 80.0f           // 堵转判据: 实测速度阈值 (deg/s)
+#define DART_CALI_STALL_MS 1000                     // 堵转判据: 持续时间 (ms)
 #define DART_CALI_START_GRACE_MS 500               // 起步宽限: 进入步骤后先忽略堵转判定
 
 /* ================= 同步带(储能)行程/限速/力矩 =================
@@ -76,8 +76,8 @@
 #define DART_BELT_POS_TOL_DEG 30.0f                    // 到位容差(按两侧平均位置判) ≈0.46mm;
                                                        // 校准限流下位置环稳态残差 ≈4°, 容差必须更大
 #define DART_BELT_END_TOL_DEG 5000.0f                  // "拉到底"容差: 两侧顶死且离目标 < 此值 = 拉到机械末端(正常完成)
-#define DART_BELT_MAX_OUT 12000.0f                     // 正常工作电流限幅
-#define DART_BELT_INTEGRAL_LIMIT 4000.0f               // 正常工作积分限幅(速度给定 0 时的保持力矩来源)
+#define DART_BELT_MAX_OUT 15000.0f                     // 正常工作电流限幅
+#define DART_BELT_INTEGRAL_LIMIT 8000.0f               // 正常工作积分限幅(速度给定 0 时的保持力矩来源)
 #define DART_BELT_MAX_SPEED_DPS 54000.0f               // 速度给定硬上限(共模/差模合成后再钳一次)
 #define DART_BELT_HOME_SPEED_DPS 14000.0f              // 复位/回撤到释放位限速 (deg/s)
 #define DART_BELT_CHARGE_SPEED_DPS 14000.0f            // 储能拉拽限速 (deg/s)
@@ -136,7 +136,7 @@
  * 位置差 ≠ 标定基准, 差模环会一直维持一个张力差 -> 一侧电机电流很小、几乎不出力。
  * 本外环用两侧电流差(低通)慢调位置差目标: 实际目标 = diff_base + tension_trim,
  * 直到两侧出力接近一致。速率慢(秒级)且 trim 限幅, 不会和位置差环抢, 也不会让一侧皮带松掉。 */
-#define DART_BELT_BALANCE_KP 0.01f               // 快速均流增益 (deg/电流单位): 电流差 1000 -> 等效误差 10°,
+#define DART_BELT_BALANCE_KP 0.015f               // 快速均流增益 (deg/电流单位): 电流差 1000 -> 等效误差 10°,
                                                  // 经差模环(40倍)毫秒级压电流差; 环路增益≈2*40*Kb=0.8(<1 不振荡)。
                                                  // 想更狠可试 0.02~0.03, 出现高频抖动就降回来
 #define DART_BELT_BALANCE_LPF_TAU_S 0.02f        // 快速均流用的电流差低通 (s): 滤 PWM/反馈噪声, 别太大(否则不快)
@@ -251,8 +251,8 @@
           {                                                                    \
               .speed_PID =                                                     \
                   {                                                            \
-                      .Kp = 2.0f,                                              \
-                      .Ki = 0.3f,                                              \
+                      .Kp = 2.6f,                                              \
+                      .Ki = 0.9f,                                              \
                       .Kd = 0.0f,                                              \
                       .MaxOut = DART_YAW_MAX_OUT,                              \
                       .IntegralLimit = DART_YAW_INTEGRAL_LIMIT,                \
