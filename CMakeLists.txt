@@ -130,7 +130,7 @@ set_source_files_properties(${ASM_SOURCES} PROPERTIES COMPILE_FLAGS "-x assemble
 
 # build binary and hex file
 add_executable(${PROJECT_NAME}.elf ${SOURCES} ${ASM_SOURCES} ${LINKER_SCRIPT})
-target_link_libraries(${PROJECT_NAME}.elf ${DSP_NAME} m) # link DSP lib and math lib
+target_link_libraries(${PROJECT_NAME}.elf ${DSP_NAME} ${ROBOT_LIBRARIES} m)
 
 add_custom_command(
         TARGET ${PROJECT_NAME}.elf POST_BUILD
