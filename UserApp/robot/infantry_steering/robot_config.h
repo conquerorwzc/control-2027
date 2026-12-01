@@ -44,7 +44,7 @@
 // 轮电机参数模板，追求响应一致，所以参数一样的，只有id有所区别
 #define WHEEL_MAX_SLEW_RATE 100.0f
 //  轮电机参数模板，追求响应一致，所以参数一样的，只有id有所区别
-#define WHEEL_MOTOR_CONFIG(handle, id, reverse_flag)                                        \
+#define WHEEL_MOTOR_CONFIG(handle, id, reverse_flag, speed_kp, speed_ki)                                        \
   ((Motor_Init_Config_s){                                                                                      \
       .can_init_config =                                                                                       \
           {                                                                                                    \
@@ -55,8 +55,8 @@
           {                                                                                                    \
               .speed_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 1,                                                                               \
-                      .Ki = 0,                                                                               \
+                      .Kp = speed_kp,                                                                        \
+                      .Ki = speed_ki,                                                                        \
                       .Kd = 0,                                                                                 \
                       .IntegralLimit = 6000,                                                                   \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
@@ -83,7 +83,7 @@
           },                                                                                                   \
       .motor_type = M3508,                                                                                     \
   })
-#define RUDDER_MOTOR_CONFIG(handle, id, reverse_flag)                    \
+#define RUDDER_MOTOR_CONFIG(handle, id, reverse_flag, angle_kp, angle_kd, speed_kp, speed_ki)                    \
   ((Motor_Init_Config_s){                                                                                      \
       .can_init_config =                                                                                       \
           {                                                                                                    \
@@ -94,17 +94,17 @@
           {                                                                                                    \
               .angle_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 30,                                                                               \
+                      .Kp = angle_kp,                                                                         \
                       .Ki = 0,                                                                                 \
-                      .Kd = 0.1f,                                                                             \
+                      .Kd = angle_kd,                                                                         \
                       .IntegralLimit = 960,                                                                  \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
                       .MaxOut = 1920,                                                                          \
                   },                                                                                           \
               .speed_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 8,                                                                                \
-                      .Ki = 20,                                                                               \
+                      .Kp = speed_kp,                                                                         \
+                      .Ki = speed_ki,                                                                         \
                       .Kd = 0,                                                                                 \
                       .IntegralLimit = 12500,                                                                   \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
@@ -183,17 +183,19 @@ static Chassis_Init_Config_s chassis_init_config = {
         },
     },
 
-    .wheel_motor_config[LF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL),
-    .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE),
-    .wheel_motor_config[RB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE),
-    .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL),
+    // 四轮速度环按台架正反向阶跃分别匹配响应。
+    .wheel_motor_config[LF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL, 0.78f, 8.0f),
+    .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
+    .wheel_motor_config[RB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE, 0.80f, 7.0f),
+    .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
 
     // 按原始编码器顺时针增大的约定配置舵电机，输出与反馈同号。
-    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL),
-    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL),
-    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL),
-    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL),
-    .yaw_motor_config = RUDDER_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE),
+    // 参数顺序为角度环 Kp、Kd，速度环 Kp、Ki。
+    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 55.0f, 0.14f, 18.0f, 200.0f),
+    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 37.0f, 0.12f, 10.5f, 100.0f),
+    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 38.0f, 0.12f, 11.5f, 105.0f),
+    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 40.0f, 0.10f, 12.2f, 140.0f),
+    .yaw_motor_config = RUDDER_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 30.0f, 0.10f, 8.0f, 20.0f),
 
     .follow_pid =
         {
