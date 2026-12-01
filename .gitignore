@@ -114,6 +114,7 @@ doc
 [Tt]est/
 [Tt]ests/
 .pytest_cache/
+__pycache__/
 
 /Utils
 
