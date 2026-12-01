@@ -1,7 +1,8 @@
 #include "chassis.h"
 
-void ChassisInit(void)
+ChassisInstance *ChassisInit(Chassis_Init_Config_s *config);
 {
+    ;
 }
 
 void ChassisTask(void)
