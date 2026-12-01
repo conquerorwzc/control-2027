@@ -6,7 +6,8 @@
 #ifndef PI
 #define PI 3.14159265358979f
 #endif
-#define UP_ANGLE (0.00f)
+// #define UP_ANGLE (-0.40f)
+#define UP_ANGLE (0.10f)
 #define DOWN_ANGLE (0.60f)
 
 
