@@ -6,6 +6,10 @@
 #include "user_lib.h"
 #include <math.h>
 
+#ifdef SHOOT_LOADER_CALIB_RAW
+#pragma message("提示：SHOOT_LOADER_CALIB_RAW 已启用，退弹检测与拨弹前馈已关闭，仅用于原始曲线标定")
+#endif
+
 static ShootInstance *shoot;
 
 typedef enum
@@ -93,6 +97,12 @@ static void LoaderMode(Load_Mode_e mode, uint32_t now)
     DMMotorOuterLoop(motor, mode == LOAD_BURSTFIRE ? SPEED_LOOP : ANGLE_LOOP);
     PIDClear(&motor->motor_controller.angle_PID);
     PIDClear(&motor->motor_controller.speed_PID);
+#ifdef SHOOT_LOADER_CALIB_RAW
+    // 标定：预置积分，避免 Ki 从零建积分耗时数秒、而弹链只能维持 ~2.5 s。
+    // 只影响均值收敛速度，稳态纹波形状与预置值无关。
+    if (mode == LOAD_BURSTFIRE)
+        motor->motor_controller.speed_PID.Iout = SHOOT_LOADER_CALIB_I_PRELOAD;
+#endif
     // Ref 同时保存连发斜坡状态，必须在清 PID 后重建。
     motor->motor_controller.speed_PID.Ref = mode == LOAD_BURSTFIRE ? motor->measure.velocity : 0.0f;
     shoot->loader_torque_feedforward = 0.0f;
@@ -103,6 +113,12 @@ static void LoaderMode(Load_Mode_e mode, uint32_t now)
 // 返回 1 表示状态机已接管本周期输出；speed 为正常拨弹的目标平均角速度。
 static uint8_t LoaderJam(float speed, uint32_t now)
 {
+#ifdef SHOOT_LOADER_CALIB_RAW
+    // 标定模式：不检测卡弹，拨弹盘始终按原指令推进，避免退弹掩盖真实负载。
+    (void)speed;
+    (void)now;
+    return 0;
+#else
     // CHECK 使用独立计时；resume_angle 保存退弹前尚未完成的单发目标。
     static uint32_t start_tick;
     static float angle_min, angle_max, resume_angle;
@@ -143,14 +159,14 @@ static uint8_t LoaderJam(float speed, uint32_t now)
             angle_min = angle_max = angle;
             return 0;
         }
-        // 无符号时间差兼容毫秒计数回绕；连续满足 70 ms 才确认卡弹。
+        // 无符号时间差兼容毫秒计数回绕；连续满足 80 ms 才确认卡弹。
         if ((uint32_t)(now - start_tick) < 80U)
             return 0;
 
-        // 仅在确认瞬间设置一次实际角度减 18°，后续周期不再累加退角。
+        // 仅在确认瞬间设置一次实际角度减 18°，后续周期不再累加退角；18° 实机效果优于 22°。
         resume_angle = motor->motor_controller.pid_ref;
         LoaderMode(LOAD_1_BULLET, now);
-        motor->motor_controller.pid_ref = angle - 22.0f * DEGREE_2_RAD;
+        motor->motor_controller.pid_ref = angle - 18.0f * DEGREE_2_RAD;
         motor->motor_controller.angle_PID.MaxOut = 4.0f;
         motor->motor_controller.speed_PID.MaxOut = 3.0f;
         loader_state = LOADER_BACK;
@@ -158,7 +174,7 @@ static uint8_t LoaderJam(float speed, uint32_t now)
         // 确认当周期直接执行退弹输出，不额外等待一个控制周期。
         /* fall through */
     case LOADER_BACK:
-        // 到位只看角度误差；即使未到位，满 180 ms 也立即恢复原模式。
+        // 到位只看角度误差；即使未到位，满 200 ms 也立即恢复原模式。
         if (fabsf(motor->motor_controller.pid_ref - angle) < 3.0f * DEGREE_2_RAD ||
             (uint32_t)(now - shoot->last_load_tick) >= 200U)
         {
@@ -173,6 +189,7 @@ static uint8_t LoaderJam(float speed, uint32_t now)
         return 1;
     }
     return 0;
+#endif
 }
 
 static void LoaderStop(void)
@@ -193,6 +210,10 @@ static void LoaderStop(void)
 // 连发与单发推进段共用：按实际拨盘角度所在的齿相位补偿阻力，返回力矩，单位 N*m。
 static float LoaderFeedforward(void)
 {
+#ifdef SHOOT_LOADER_CALIB_RAW
+    // 标定模式：不叠加阻力前馈，PI 输出即为待辨识的原始负载力矩。
+    return 0.0f;
+#else
     // 相位以接触角为 0°，30° 齿距取模到 [0°, 30°)。
     float phase = fmodf(shoot->loader_motor->measure.total_angle - shoot->config->loader_contact_angle,
                         shoot->config->loader_step_angle);
@@ -200,9 +221,10 @@ static float LoaderFeedforward(void)
         phase += shoot->config->loader_step_angle;
     phase *= RAD_2_DEGREE;
 
-    // 连发：五轮稳态数据辨识的单谐波滑动负载；峰位与均值按当前弹链（后两轮）取值。
+    // 连发：261201 数据 117 齿稳态段（10.5~12.3 s，Iout 已收敛到 1.72）折叠的单谐波；
+    // 均值 1.67、幅值 0.47、峰位 +6.3°。旧五轮辨识为 2.9/0.8/+9°，对当前弹链过补偿约 1.2 N·m。
     if (shoot->shoot_ctrl_cmd.load_mode == LOAD_BURSTFIRE)
-        return 2.9f + 0.8f * cosf((phase - 9.0f) * 0.20943951f);
+        return 1.67f + 0.47f * cosf((phase - 6.3f) * 0.20943951f);
 
     // 单发：准静态锚点曲线。落座区移动负载实测延伸到约25°（10251445剩余退弹
     // 全部位于φ22~26°、确认力矩2.2~3.8），平台延至24°后平滑回落；到位即门控关闭。
@@ -218,6 +240,7 @@ static float LoaderFeedforward(void)
     else
         return 0.9f;
     return 0.9f + 2.9f * blend * blend * (3.0f - 2.0f * blend);
+#endif
 }
 
 static void LoaderBurst(float speed, uint32_t now)

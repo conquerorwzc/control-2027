@@ -73,8 +73,10 @@ static Shoot_Init_Config_s shoot_init_config = {
     .friction_single_current_ff = 350.0f, // 单发及仅开摩擦轮；置 0 关闭对应前馈。
     .friction_burst_current_ff = 1100.0f,  // 连发；先沿用原值，实机分别调参。
     .loader_step_angle = 30.0f * DEGREE_2_RAD,
+    // 261201 标定只更新了连发相位曲线（见 LoaderFeedforward）：负载峰值位于 φ=+6.3°，
+    // 仍以本接触角为相位零点，故两值保持；到位容差属单发位置环，需另采完整 30° 台阶重标。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.78f,
+    .loader_contact_angle = 7.78f, // 连发折叠相位基准；若改锚点会同时旋转单发 13~24° 落座区曲线。
     .loader_burst_pid = {
         .Kp = 0.16f,
         .Ki = 0.3f,
@@ -82,7 +84,14 @@ static Shoot_Init_Config_s shoot_init_config = {
         // N*m，同时用作 PI 输出限幅和 PI + 阻力前馈的总输出限幅。
         .MaxOut = 7.0f,
         .DeadBand = 0.0f, // 禁用死区；PID 库已修复零误差时丢失积分输出的问题。
+#ifdef SHOOT_LOADER_CALIB_RAW
+        // 标定：前馈关闭后 PI 需独自承担平均负载（历史辨识约 2.9 N*m），
+        // 2.0 限幅会使积分卡死、实际转速到不了 600°/s，只能用大误差的 P 项顶住。
+        // 首轮数据 Iout 已顶到 4.0，说明峰值负载处仍可能被削，标定期间放宽到 6.0。
+        .IntegralLimit = 6.0f,
+#else
         .IntegralLimit = 2.0f, // N*m，较原方案 ±1 放宽；复用现有库，不增加抗饱和包装。
+#endif
         .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
     },
     // 沿用 loader_test 已配置的 J4310 总线、ID、方向和串级 PID；角度单位 rad。
@@ -275,7 +284,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .Kp = 0.7f,                   // (rad/s)/deg，保留原小 Yaw IMU 角度环参数
                             .Ki = 0.0f,                   // (rad/s)/(deg*s)
                             .Kd = 0.0f,                   // (rad/s)/(deg/s)
-                            .DeadBand = 0.15f,            // deg，IMU 角度误差死区
+                            .DeadBand = 0.1f,            // deg，IMU 角度误差死区
                             .MaxOut = 6.0f,               // rad/s，目标速度限幅
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
                             .Improve = PID_IMPROVE_NONE,
