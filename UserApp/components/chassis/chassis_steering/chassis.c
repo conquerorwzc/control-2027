@@ -70,6 +70,7 @@ static float chassis_vy;
 static float wheel_speed_ref[WHEEL_COUNT] = {0.0f};
 static float rudder_angle_ref[WHEEL_COUNT] = {0.0f};
 static int8_t wheel_direction[WHEEL_COUNT] = {1, 1, 1, 1};
+static WheelVector_s wheel_vector[WHEEL_COUNT];
 static float omega_x[WHEEL_COUNT] = {0.0f};
 static float omega_y[WHEEL_COUNT] = {0.0f};
 static uint8_t follow_enabled;
@@ -589,11 +590,12 @@ static void LimitChassisOutput(void)
 static void SteeringCalculate(void)
 {
     LimitTranslationForSpin();
-    WheelVector_s wheel_vector[WHEEL_COUNT];
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
     {
+        // wheel_vector[i].x = chassis_vx - chassis_ctrl_cmd->wz * k_wheel_pos[i].ry;
+        // wheel_vector[i].y = chassis_vy + chassis_ctrl_cmd->wz * k_wheel_pos[i].rx;
         wheel_vector[i].x = chassis_vx - chassis_ctrl_cmd->wz * k_wheel_pos[i].ry;
-        wheel_vector[i].y = chassis_vy + chassis_ctrl_cmd->wz * k_wheel_pos[i].rx;
+        wheel_vector[i].y = chassis_vy - chassis_ctrl_cmd->wz * k_wheel_pos[i].rx;
     }
 
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
@@ -614,9 +616,9 @@ static void SteeringCalculate(void)
 
         for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
         {
-            float current_angle = chassis->rudder_motor[i]->measure.total_angle;
-            rudder_angle_ref[i] =
-                AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
+            // float current_angle = chassis->rudder_motor[i]->measure.total_angle;
+            // rudder_angle_ref[i] =
+            //     AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
         }
     }
     else
@@ -624,11 +626,11 @@ static void SteeringCalculate(void)
        //修了bug，不加这段上电之后会向编码器极限位跑
         for (uint8_t i = 0; i < WHEEL_COUNT; ++i)
         {
-            rudder_angle_ref[i] = -(float)chassis->rudder_offset[i] * ECD_ANGLE_COEF_DJI;
-
-            float current_angle = chassis->rudder_motor[i]->measure.total_angle;
-            rudder_angle_ref[i] =
-                AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
+            // rudder_angle_ref[i] = -(float)chassis->rudder_offset[i] * ECD_ANGLE_COEF_DJI;
+            //
+            // float current_angle = chassis->rudder_motor[i]->measure.total_angle;
+            // rudder_angle_ref[i] =
+            //     AngleToOptimalAngle(rudder_angle_ref[i], current_angle, &wheel_direction[i]);
         }
     }
 

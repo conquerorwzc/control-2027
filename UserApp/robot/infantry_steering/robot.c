@@ -58,8 +58,8 @@ static void RemoteControlSet() {
   } else {
     chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
   }
-  chassis_ctrl_cmd->vx = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;   // _水平方向
-  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;   // 1数值方向
+  chassis_ctrl_cmd->vx = -60.0f * (float)rc_data[TEMP].rc.rocker_l1;
+  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;
   chassis_ctrl_cmd->wz = 42.0f * (float)rc_data[TEMP].rc.rocker_r_;
 }
 // 解析底盘板收到的遥控数据
