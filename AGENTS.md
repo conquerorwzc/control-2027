@@ -124,6 +124,14 @@ Dual-board communication is via CAN (shared bus — watch out for ID conflicts a
 - `#ifdef USE_DUAL_RC` / `#elifdef USE_DUAL_RC_NEW` — remote type
 - `#pragma message(...)` patters used for config-change warnings
 
+## Defensive checks
+
+- Validate at system boundaries once, then trust internal data and fixed generated contracts.
+- After CubeAI initialization succeeds, do not repeatedly check generated input/output counts, descriptor pointers, or activation-buffer addresses. Those values are fixed by the generated model and build.
+- Initialization failure must enter the robot fault/safe state and report the error. Do not silently return and add a `ready` flag check to every control-cycle call.
+- Keep checks that represent real runtime or physical risk, including inference-call failure, non-finite policy outputs, stale external feedback, actuator limits, and mechanism singularities. Put safety checks in the single safety-arbitration path instead of scattering them through internal helpers.
+- Before adding an `if` as protection, state the concrete reachable failure that triggers it. Do not add checks solely for pointer corruption, impossible generated-model mismatches, or hypothetical future callers.
+
 ## Commit and PR style
 
 Follow [PR_CI使用说明.md](PR_CI使用说明.md), sections 3.2 and 3.3.
