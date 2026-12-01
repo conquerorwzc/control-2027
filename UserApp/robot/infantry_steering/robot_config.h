@@ -132,6 +132,13 @@
       .motor_type = GM6020,                                                                                    \
   })
 
+// 舵轮零偏标定：置 1 后舵电机保持失能并回传编码器。
+// 本地遥控器右拨杆中/上位时，前推左摇杆给四轮正向速度，用于确认舵轮朝向。
+// 把机械正前方对应的 RTT ecd 填入 rudder_motor_offset，再置回 0。
+#ifndef RUDDER_CALIB_MODE
+#define RUDDER_CALIB_MODE 0
+#endif
+
 static Chassis_Init_Config_s chassis_init_config = {
     // 裁判系统未提供有效上限时的兜底功率
     .power_limit = 80U,

@@ -210,6 +210,10 @@ void RobotInit() {
   //   robot->shoot = ShootInit(&shoot_init_config);
   // #endif
 
+#if RUDDER_CALIB_MODE
+  LOGWARNING("[robot] RUDDER CALIB MODE: steering disabled, push the left stick forward to check wheel direction");
+#endif
+
   robot->chassis = ChassisInit(&chassis_init_config);
   if (robot->chassis == NULL) {
     LOGERROR("[robot] steering chassis initialization failed");
@@ -223,9 +227,15 @@ void RobotInit() {
 
 /* 机器人核心控制任务,200Hz频率运行(必须高于视觉发送频率) */
 void RobotCMDTask() {
+  RemoteControlSet();
+  if (RUDDER_CALIB_MODE) {
+    const uint8_t enable = chassis_ctrl_cmd->chassis_mode == CHASSIS_FREE && RemoteControlIsOnline();
+    chassis_ctrl_cmd->chassis_mode = enable ? CHASSIS_RUDDER_CALIB : CHASSIS_POWER_OFF;
+    return;
+  }
+
   // 根据gimbal的反馈值计算云台和底盘正方向的夹角             ,不需要传参,通过static私有变量完成
   CalcOffsetAngle();
-  RemoteControlSet();
   DualBoardCtrlSet();
   // MouseKeySet();
   EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况

@@ -145,14 +145,17 @@ static uint8_t IsRudderCalibrated(void) {
     return 1U;
 }
 
-/** @brief 同时使能或停止四个轮电机和四个舵电机。 */
-static void EnableChassisMotors(uint8_t enable) {
+/** @brief 分别控制四个轮电机和四个舵电机的使能。 */
+static void EnableChassisMotors(uint8_t enable_wheels, uint8_t enable_rudders) {
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
-        if (enable) {
+        if (enable_wheels) {
             DJIMotorEnable(chassis->wheel_motor[i]);
-            DJIMotorEnable(chassis->rudder_motor[i]);
         } else {
             DJIMotorStop(chassis->wheel_motor[i]);
+        }
+        if (enable_rudders) {
+            DJIMotorEnable(chassis->rudder_motor[i]);
+        } else {
             DJIMotorStop(chassis->rudder_motor[i]);
         }
     }
@@ -667,11 +670,14 @@ static void TransformCommandToChassisFrame(void) {
 }
 
 /** @brief 写入轮电机/舵电机 PID 参考值，然后执行功率限制。 */
-static void ApplyMotorOutput(void) {
+static void ApplyMotorOutput(uint8_t enable_rudders) {
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
         // 只验舵向时，轮电机执行零速闭环。
-        DJIMotorSetPIDRef(chassis->wheel_motor[i], chassis->rudder_only ? 0.0f : wheel_speed_ref[i]);
-        DJIMotorSetPIDRef(chassis->rudder_motor[i], rudder_angle_ref[i]);
+        const float wheel_ref = enable_rudders && chassis->rudder_only ? 0.0f : wheel_speed_ref[i];
+        DJIMotorSetPIDRef(chassis->wheel_motor[i], wheel_ref);
+        if (enable_rudders) {
+            DJIMotorSetPIDRef(chassis->rudder_motor[i], rudder_angle_ref[i]);
+        }
     }
 
     ApplyPowerLimit();
@@ -686,7 +692,7 @@ static void ApplyMotorOutput(void) {
  * 覆盖模式、指令、解算速度、功率上限、舵机标定、轮/舵在线状态、超电状态，
  * 以及四轮舵角目标/实测/跟随误差/角度环输出。日志均为整数格式。
  * wheel/rudder 为在线掩码（bit0..3 = LF/LB/RB/RF），非 0x0F 表示有电机离线；
- * ready=0 表示舵机零偏或反馈未就绪，底盘保持停机。
+ * ready=0 表示舵机零偏或反馈未就绪，常规模式下底盘保持停机。
  */
 static void ChassisReport(void) {
     static uint32_t last_ms;
@@ -835,23 +841,35 @@ void ChassisTask(void) {
     UpdatePowerBudget();
     chassis_ctrl_cmd->max_power = chassis_power_limit;
 
-    const uint8_t enable = chassis_ctrl_cmd->chassis_mode != CHASSIS_POWER_OFF && RuddersReady();
-    if (enable) {
+    const Chassis_Mode_e mode = chassis_ctrl_cmd->chassis_mode;
+    const uint8_t calibrating = mode == CHASSIS_RUDDER_CALIB;
+    const uint8_t enable_rudders = mode != CHASSIS_POWER_OFF && !calibrating && RuddersReady();
+    if (enable_rudders) {
         SeedRudderReference();
         ApplyChassisMode();
         TransformCommandToChassisFrame();
         CalculateSteering();
         CalculateForwardKinematics();
         ApplyRudderPriority();
-        ApplyMotorOutput();
-        EnableChassisMotors(1U);
     } else {
-        EnableChassisMotors(0U);
         rudder_ref_seeded = 0U;
         follow_enabled = 0U;
         chassis_vx = 0.0f;
         chassis_vy = 0.0f;
+        if (calibrating) {
+            // 直接用正向轮速验零位，跳过舵角解算、短弧换向和舵角门控。
+            chassis_vy = fminf(MAX_WHEEL_SPEED, fmaxf(0.0f, chassis_ctrl_cmd->vy));
+            for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
+                wheel_speed_ref[i] = chassis_vy;
+            }
+        }
     }
+
+    const uint8_t enable_wheels = enable_rudders || calibrating;
+    if (enable_wheels) {
+        ApplyMotorOutput(enable_rudders);
+    }
+    EnableChassisMotors(enable_wheels, enable_rudders);
 
     SendSuperCapCommand();
 #if !DISABLE_LOG_SYSTEM

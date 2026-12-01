@@ -47,6 +47,7 @@ typedef enum
     CHASSIS_FOLLOW,          // 跟随云台零位
     CHASSIS_FOLLOW_DIAGONAL, // 跟随云台并保持 45 度底盘偏置
     CHASSIS_FREE,            // 平移与自转由上层给定，跳过跟随 PID
+    CHASSIS_RUDDER_CALIB,    // 舵电机失能，四轮使用 vy 作为正向速度参考
 } Chassis_Mode_e;
 
 #pragma pack(1)
