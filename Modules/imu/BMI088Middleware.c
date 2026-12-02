@@ -23,7 +23,12 @@ void BMI088_GYRO_NS_H(void)
 
 uint8_t BMI088_read_write_byte(uint8_t txdata)
 {
-  uint8_t rx_data;
+  uint8_t rx_data = 0;
   HAL_SPI_TransmitReceive(BMI088_SPI, &txdata, &rx_data, 1, 1000);
   return rx_data;
+}
+
+uint8_t BMI088_Transfer(uint8_t *tx, uint8_t *rx, uint16_t length)
+{
+  return HAL_SPI_TransmitReceive(BMI088_SPI, tx, rx, length, 1) == HAL_OK;
 }

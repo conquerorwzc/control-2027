@@ -22,6 +22,7 @@ extern void BMI088_GYRO_NS_L(void);
 extern void BMI088_GYRO_NS_H(void);
 
 extern uint8_t BMI088_read_write_byte(uint8_t reg);
+extern uint8_t BMI088_Transfer(uint8_t *tx, uint8_t *rx, uint16_t length);
 
 extern SPI_HandleTypeDef *BMI088_SPI;
 

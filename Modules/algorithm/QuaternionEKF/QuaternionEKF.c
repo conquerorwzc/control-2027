@@ -26,12 +26,19 @@ static const float kAccelNormHardLimit = 1.5f;     // m/s^2
 static const float kAccelJerkSoftLimit = 200.0f;    // m/s^3
 static const float kAccelJerkHardLimit = 800.0f;    // m/s^3
 static const float kAccelRecoveryTime = 0.04f;      // s
+static const float kInnovationRecoveryTime = 0.05f;
+static const float kReferencePeriod = 0.001f;
 static const float kRadiansToDegrees = 57.295779513f;
 
 static float last_accel[3];
 static float accel_disturbance;
 static float accel_trust;
 static uint8_t accel_initialized;
+static uint8_t accel_seen;
+static uint8_t accel_measurement_ready;
+static uint8_t yaw_seen;
+static float accel_period;
+static float accel_error_time;
 
 const float IMU_QuaternionEKF_F[36] = {1, 0, 0, 0, 0, 0,
                                        0, 1, 0, 0, 0, 0,
@@ -49,7 +56,9 @@ float IMU_QuaternionEKF_K[18];
 float IMU_QuaternionEKF_H[18];
 
 static uint8_t NormalizeQuaternion(float q[4]);
-static void UpdateAccelerometer(const float accel[3], float dt);
+static void UpdateAccelerometer(const float accel[3], float dt, float age);
+static void PublishEulerAngles(void);
+static float WrapDegrees(float angle);
 static void IMU_QuaternionEKF_Observe(KalmanFilter_t *kf);
 static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf);
 static void IMU_QuaternionEKF_SetH(KalmanFilter_t *kf);
@@ -73,13 +82,19 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     QEKF_INS.ConvergeFlag = 0;
     QEKF_INS.ErrorCount = 0;
     QEKF_INS.UpdateCount = 0;
+    QEKF_INS.AccelMeasurementCount = 0;
     QEKF_INS.YawRoundCount = 0;
     QEKF_INS.YawAngleLast = 0.0f;
+    QEKF_INS.YawTotalAngle = 0.0f;
+    QEKF_INS.EulerFeedbackValid = 0;
     memset(QEKF_INS.GyroBias, 0, sizeof(QEKF_INS.GyroBias));
     accel_initialized = 0;
+    accel_seen = 0;
+    yaw_seen = 0;
+    accel_error_time = 0.0f;
     accel_disturbance = 0.0f;
     accel_trust = 0.0f;
-    if (lambda > 1)
+    if (lambda <= 0.0f || lambda > 1.0f)
     {
         lambda = 1;
     }
@@ -97,6 +112,8 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
         QEKF_INS.IMU_QuaternionEKF.xhat_data[0] = 1.0f;
         memset(&QEKF_INS.IMU_QuaternionEKF.xhat_data[1], 0, 3 * sizeof(float));
     }
+    memcpy(QEKF_INS.q, QEKF_INS.IMU_QuaternionEKF.xhat_data, sizeof(QEKF_INS.q));
+    PublishEulerAngles();
 
     // 自定义函数初始化,用于扩展或增加kf的基础功能
     QEKF_INS.IMU_QuaternionEKF.User_Func0_f = IMU_QuaternionEKF_Observe;
@@ -121,6 +138,14 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
  */
 void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, float az, float dt)
 {
+    const float gyro[3] = {gx, gy, gz};
+    const float accel[3] = {ax, ay, az};
+    IMU_QuaternionEKF_UpdateTimed(gyro, dt, accel, dt, 0.0f);
+}
+
+void IMU_QuaternionEKF_UpdateTimed(const float gyro[3], float dt, const float accel[3],
+                                   float accel_dt, float accel_age)
+{
     if (!(dt > 0.0f))
     {
         return;
@@ -136,9 +161,9 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     */
     QEKF_INS.dt = dt;
 
-    QEKF_INS.Gyro[0] = gx - QEKF_INS.GyroBias[0];
-    QEKF_INS.Gyro[1] = gy - QEKF_INS.GyroBias[1];
-    QEKF_INS.Gyro[2] = gz - QEKF_INS.GyroBias[2];
+    QEKF_INS.Gyro[0] = gyro[0] - QEKF_INS.GyroBias[0];
+    QEKF_INS.Gyro[1] = gyro[1] - QEKF_INS.GyroBias[1];
+    QEKF_INS.Gyro[2] = gyro[2] - QEKF_INS.GyroBias[2];
 
     // set F
     float halfgxdt = 0.5f * QEKF_INS.Gyro[0] * dt;
@@ -165,8 +190,13 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.IMU_QuaternionEKF.F_data[19] = halfgydt;
     QEKF_INS.IMU_QuaternionEKF.F_data[20] = -halfgxdt;
 
-    const float accel[3] = {ax, ay, az};
-    UpdateAccelerometer(accel, dt);
+    accel_measurement_ready = accel != NULL && accel_dt > 0.0f;
+    if (accel_measurement_ready)
+    {
+        accel_period = accel_dt;
+        UpdateAccelerometer(accel, accel_dt, accel_age);
+        QEKF_INS.AccelMeasurementCount++;
+    }
 
     // set Q R,过程噪声和观测噪声矩阵
     QEKF_INS.IMU_QuaternionEKF.Q_data[0] = QEKF_INS.Q1 * QEKF_INS.dt;
@@ -175,9 +205,14 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.IMU_QuaternionEKF.Q_data[21] = QEKF_INS.Q1 * QEKF_INS.dt;
     QEKF_INS.IMU_QuaternionEKF.Q_data[28] = QEKF_INS.Q2 * QEKF_INS.dt;
     QEKF_INS.IMU_QuaternionEKF.Q_data[35] = QEKF_INS.Q2 * QEKF_INS.dt;
-    QEKF_INS.IMU_QuaternionEKF.R_data[0] = QEKF_INS.R;
-    QEKF_INS.IMU_QuaternionEKF.R_data[4] = QEKF_INS.R;
-    QEKF_INS.IMU_QuaternionEKF.R_data[8] = QEKF_INS.R;
+    if (accel_measurement_ready)
+    {
+        // 保持单位时间内的重力观测权重。漏掉样本时不提高单次观测的权重。
+        float measurement_noise = QEKF_INS.R * (kReferencePeriod / fminf(accel_period, kReferencePeriod));
+        QEKF_INS.IMU_QuaternionEKF.R_data[0] = measurement_noise;
+        QEKF_INS.IMU_QuaternionEKF.R_data[4] = measurement_noise;
+        QEKF_INS.IMU_QuaternionEKF.R_data[8] = measurement_noise;
+    }
 
     // 调用kalman_filter.c封装好的函数,注意几个User_Funcx_f的调用
     Kalman_Filter_Update(&QEKF_INS.IMU_QuaternionEKF);
@@ -191,25 +226,42 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.GyroBias[1] = QEKF_INS.IMU_QuaternionEKF.FilteredValue[5];
     QEKF_INS.GyroBias[2] = 0; // 大部分时候z轴通天,无法观测yaw的漂移
 
-    const float previous[3] = {QEKF_INS.Yaw, QEKF_INS.Pitch, QEKF_INS.Roll};
+    PublishEulerAngles();
+    QEKF_INS.UpdateCount++;
+}
+
+static void PublishEulerAngles(void)
+{
     float angles[3];
-    IMU_QuaternionToEuler(QEKF_INS.q, QEKF_INS.UpdateCount ? previous : NULL, angles);
+    IMU_QuaternionToEuler(QEKF_INS.q, angles);
     QEKF_INS.Yaw = angles[0];
     QEKF_INS.Pitch = angles[1];
     QEKF_INS.Roll = angles[2];
 
-    // get Yaw total, yaw数据可能会超过360,处理一下方便其他功能使用(如小陀螺)
-    if (QEKF_INS.UpdateCount && QEKF_INS.Yaw - QEKF_INS.YawAngleLast > 180.0f)
+    // 在欧拉奇点和 Pitch 的 ±180° 换周前留出余量，使用迟滞防止反馈频繁使能。
+    float max_roll = QEKF_INS.EulerFeedbackValid ? 80.0f : 75.0f;
+    float max_pitch = QEKF_INS.EulerFeedbackValid ? 170.0f : 165.0f;
+    QEKF_INS.EulerFeedbackValid = fabsf(QEKF_INS.Roll) < max_roll && fabsf(QEKF_INS.Pitch) < max_pitch;
+    if (!QEKF_INS.EulerFeedbackValid)
+    {
+        // 跨出欧拉角可跟踪区间后，无法继续可靠累计 Yaw 圈数。
+        yaw_seen = 0;
+        QEKF_INS.YawRoundCount = 0;
+        return;
+    }
+
+    float yaw_delta = QEKF_INS.Yaw - QEKF_INS.YawAngleLast;
+    if (yaw_seen && yaw_delta > 180.0f)
     {
         QEKF_INS.YawRoundCount--;
     }
-    else if (QEKF_INS.UpdateCount && QEKF_INS.Yaw - QEKF_INS.YawAngleLast < -180.0f)
+    else if (yaw_seen && yaw_delta < -180.0f)
     {
         QEKF_INS.YawRoundCount++;
     }
     QEKF_INS.YawTotalAngle = 360.0f * QEKF_INS.YawRoundCount + QEKF_INS.Yaw;
     QEKF_INS.YawAngleLast = QEKF_INS.Yaw;
-    QEKF_INS.UpdateCount++; // 初始化低通滤波用,计数测试用
+    yaw_seen = 1;
 }
 
 /**
@@ -250,8 +302,10 @@ static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf)
     kf->F_data[23] = -q1 * QEKF_INS.dt / 2;
 
     // fading filter,防止零飘参数过度收敛
-    kf->P_data[28] /= QEKF_INS.lambda;
-    kf->P_data[35] /= QEKF_INS.lambda;
+    // lambda 的配置以 1 ms 为基准。按实际预测间隔换算一阶渐消量。
+    float fading = 1.0f + (1.0f / QEKF_INS.lambda - 1.0f) * QEKF_INS.dt / kReferencePeriod;
+    kf->P_data[28] *= fading;
+    kf->P_data[35] *= fading;
 
     // 限幅,防止发散
     if (kf->P_data[28] > 10000)
@@ -271,6 +325,10 @@ static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf)
  */
 static void IMU_QuaternionEKF_SetH(KalmanFilter_t *kf)
 {
+    if (!accel_measurement_ready || !(accel_trust > 0.0f))
+    {
+        return;
+    }
     static float doubleq0, doubleq1, doubleq2, doubleq3;
     /* H
      0     1     2     3     4     5
@@ -348,9 +406,15 @@ static void UpdateCovariance(KalmanFilter_t *kf, const mat *innovation_covarianc
  */
 static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
 {
+    if (!accel_measurement_ready)
+    {
+        UsePrediction(kf);
+        return;
+    }
     if (!(accel_trust > 0.0f))
     {
         QEKF_INS.ErrorCount = 0;
+        accel_error_time = 0.0f;
         UsePrediction(kf);
         return;
     }
@@ -373,6 +437,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     if (kf->MatStatus != ARM_MATH_SUCCESS)
     {
         QEKF_INS.ErrorCount = 0;
+        accel_error_time = 0.0f;
         UsePrediction(kf);
         return;
     }
@@ -409,7 +474,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     kf->MatStatus = Matrix_Transpose(&kf->temp_vector1, &kf->temp_vector); // temp_vector = z(k) - h(xhat'(k))'
     kf->MatStatus = Matrix_Multiply(&kf->temp_vector, &kf->temp_matrix, &QEKF_INS.ChiSquare);
     // rk is small,filter converged/converging
-    float chi_square = QEKF_INS.ChiSquare_Data[0];
+    float chi_square = QEKF_INS.ChiSquare_Data[0] * (kReferencePeriod / fminf(accel_period, kReferencePeriod));
     float chi_square_threshold = QEKF_INS.ChiSquareTestThreshold;
     if (accel_trust >= 0.9f && chi_square < 0.5f * chi_square_threshold)
     {
@@ -419,7 +484,8 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     if (chi_square > chi_square_threshold && QEKF_INS.ConvergeFlag)
     {
         QEKF_INS.ErrorCount = QEKF_INS.StableFlag ? QEKF_INS.ErrorCount + 1 : 0;
-        if (QEKF_INS.ErrorCount <= 50)
+        accel_error_time = QEKF_INS.StableFlag ? accel_error_time + fminf(accel_period, 0.002f) : 0.0f;
+        if (accel_error_time < kInnovationRecoveryTime)
         {
             UsePrediction(kf);
             return;
@@ -433,6 +499,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
         QEKF_INS.AdaptiveGainScale *= (chi_square_threshold - chi_square) / (0.9f * chi_square_threshold);
     }
     QEKF_INS.ErrorCount = 0;
+    accel_error_time = 0.0f;
 
     // cal kf-gain K
     kf->temp_matrix.numRows = kf->Pminus.numRows;
@@ -477,13 +544,14 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     {
         for (uint8_t i = 4; i < 6; ++i)
         {
-            if (kf->temp_vector.pData[i] > 1e-2f * QEKF_INS.dt)
+            float bias_limit = 1e-2f * fminf(accel_period, 0.002f);
+            if (kf->temp_vector.pData[i] > bias_limit)
             {
-                kf->temp_vector.pData[i] = 1e-2f * QEKF_INS.dt;
+                kf->temp_vector.pData[i] = bias_limit;
             }
-            if (kf->temp_vector.pData[i] < -1e-2f * QEKF_INS.dt)
+            if (kf->temp_vector.pData[i] < -bias_limit)
             {
-                kf->temp_vector.pData[i] = -1e-2f * QEKF_INS.dt;
+                kf->temp_vector.pData[i] = -bias_limit;
             }
         }
     }
@@ -538,13 +606,13 @@ static void RotateAccelWithGyro(const float accel[3], float dt, float rotated[3]
     rotated[2] = accel[2] - dt * (gyro[0] * accel[1] - gyro[1] * accel[0]);
 }
 
-static void UpdateAccelerometer(const float accel[3], float dt)
+static void UpdateAccelerometer(const float accel[3], float dt, float age)
 {
     QEKF_INS.accl_norm = Norm3(accel);
     QEKF_INS.gyro_norm = Norm3(QEKF_INS.Gyro);
     float norm_error = fabsf(QEKF_INS.accl_norm - kGravity);
     float disturbance = (norm_error - kAccelNormSoftLimit) / (kAccelNormHardLimit - kAccelNormSoftLimit);
-    if (QEKF_INS.UpdateCount)
+    if (accel_seen)
     {
         float predicted_accel[3];
         RotateAccelWithGyro(last_accel, dt, predicted_accel);
@@ -555,6 +623,7 @@ static void UpdateAccelerometer(const float accel[3], float dt)
         disturbance = fmaxf(disturbance, jerk_disturbance);
     }
     memcpy(last_accel, accel, sizeof(last_accel));
+    accel_seen = 1;
 
     // 瞬时冲击立即降权，可信度随时间恢复，避免周期性冲击在过零点重新进入滤波器。
     accel_disturbance = fminf(1.0f, fmaxf(disturbance, fmaxf(0.0f, accel_disturbance - dt / kAccelRecoveryTime)));
@@ -595,11 +664,19 @@ static void UpdateAccelerometer(const float accel[3], float dt)
     {
         QEKF_INS.IMU_QuaternionEKF.MeasuredVector[i] = QEKF_INS.Accel[i] * inv_norm;
     }
+    // 在加速度计自身采样时刻做低通和突变判断，观测向量再对齐到当前陀螺仪时刻。
+    float aligned[3];
+    RotateAccelWithGyro(QEKF_INS.IMU_QuaternionEKF.MeasuredVector, age, aligned);
+    float aligned_inv_norm = 1.0f / Norm3(aligned);
+    for (uint8_t i = 0; i < 3; ++i)
+    {
+        QEKF_INS.IMU_QuaternionEKF.MeasuredVector[i] = aligned[i] * aligned_inv_norm;
+    }
 }
 
 static float WrapDegrees(float angle)
 {
-    if (angle > 180.0f)
+    if (angle >= 180.0f)
     {
         return angle - 360.0f;
     }
@@ -610,7 +687,7 @@ static float WrapDegrees(float angle)
     return angle;
 }
 
-void IMU_QuaternionToEuler(const float q[4], const float previous[3], float angles[3])
+void IMU_QuaternionToEuler(const float q[4], float angles[3])
 {
     // 齐次旋转矩阵公式。保持框架的 ZYX 约定：Yaw=Z，Pitch=X，Roll=Y。
     float r00 = q[0] * q[0] + q[1] * q[1] - q[2] * q[2] - q[3] * q[3];
@@ -619,37 +696,16 @@ void IMU_QuaternionToEuler(const float q[4], const float previous[3], float angl
     float r21 = 2.0f * (q[0] * q[1] + q[2] * q[3]);
     float r22 = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
     float cos_roll = sqrtf(r00 * r00 + r10 * r10);
-    angles[0] = atan2f(r10, r00) * kRadiansToDegrees;
-    angles[1] = atan2f(r21, r22) * kRadiansToDegrees;
+    angles[0] = WrapDegrees(atan2f(r10, r00) * kRadiansToDegrees);
+    angles[1] = WrapDegrees(atan2f(r21, r22) * kRadiansToDegrees);
     angles[2] = atan2f(-r20, cos_roll) * kRadiansToDegrees;
 
-    if (previous != NULL)
-    {
-        const float alternate[3] = {WrapDegrees(angles[0] + 180.0f), WrapDegrees(angles[1] + 180.0f),
-                                    copysignf(180.0f, angles[2]) - angles[2]};
-        float primary_distance = 0.0f;
-        float alternate_distance = 0.0f;
-        for (uint8_t i = 0; i < 3; ++i)
-        {
-            float primary_delta = WrapDegrees(angles[i] - previous[i]);
-            float alternate_delta = WrapDegrees(alternate[i] - previous[i]);
-            primary_distance += primary_delta * primary_delta;
-            alternate_distance += alternate_delta * alternate_delta;
-        }
-        if (alternate_distance < primary_distance)
-        {
-            memcpy(angles, alternate, sizeof(alternate));
-        }
-    }
-
-    const float singularity_cosine = previous != NULL ? 1e-3f : 1e-6f;
-    if (cos_roll < singularity_cosine)
+    if (cos_roll < 1e-6f)
     {
         // 中间轴接近 ±90° 时，只能稳定地提取 Yaw 与 Pitch 的组合。
         float r01 = 2.0f * (q[1] * q[2] - q[0] * q[3]);
         float r11 = q[0] * q[0] - q[1] * q[1] + q[2] * q[2] - q[3] * q[3];
-        angles[1] = previous != NULL ? previous[1] : 0.0f;
-        float combined = atan2f(-r01, r11) * kRadiansToDegrees;
-        angles[0] = WrapDegrees(combined + copysignf(1.0f, -r20) * angles[1]);
+        angles[1] = 0.0f;
+        angles[0] = WrapDegrees(atan2f(-r01, r11) * kRadiansToDegrees);
     }
 }

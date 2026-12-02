@@ -23,14 +23,12 @@
 #define Y 1
 #define Z 2
 
-#define INS_TASK_PERIOD 1
-
 typedef struct {
   float Gyro[3];   // 三个轴的角速度数据 [0]-Pitch方向 [1]-Roll方向 [2]-Yaw方向 单位: rad/s
   float Accel[3];  // 三个轴的加速度数据 [0]-X方向 [1]-Y方向 [2]-Z方向 单位: m/s^2
   // float Ang_accel[3]; // 加角速度数据
 
-  float Roll;           // 绕 Y 轴的 ZYX 中间角，INS 按上一拍选支，单位: °
+  float Roll;           // 绕 Y 轴的 ZYX 中间角主值，单位: °
   float Pitch;          // 绕 X 轴的 ZYX 欧拉角，单位: °
   float Yaw;            // 偏航角(绕Z轴旋转) 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度，可用于多圈控制 单位: °
@@ -58,10 +56,20 @@ typedef struct {
   float Accel[3];  // 加速度计原始测量加速度 [0]-X方向 [1]-Y方向 [2]-Z方向 单位: m/s^2
 
   // 姿态解算结果
-  float Roll;           // 绕 Y 轴的 ZYX 中间角，跨 ±90° 时可选等价解，单位: °
+  float Roll;           // 绕 Y 轴的 ZYX 中间角主值，单位: °
   float Pitch;          // 绕 X 轴的 ZYX 欧拉角，单位: °
   float Yaw;            // 解算得到的偏航角 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度 单位: °
+
+  // 标量角度闭环使用此反馈。失效时保持上一组有效反馈，等待显式解除。
+  float ControlPitch;
+  float ControlYaw;
+  uint32_t GyroSamples;
+  uint32_t AccelSamples;
+  uint32_t GyroDropped;
+  uint32_t AccelDropped;
+  uint32_t MaxServiceCycles;
+  uint32_t ControlFaults;
 
   uint8_t init;  // 初始化标志位 0-未初始化 1-已初始化
 } INS_t;
@@ -95,19 +103,14 @@ typedef struct {
 INS_t *INS_Init(IMU_Init_Config_s *imu_init_config);
 
 /**
- * @brief 此函数放入实时系统中,以1kHz频率运行
- *        p.s. osDelay(1);
- *
- */
-void INS_Task(void);
-
-/**
  * @brief INS任务主函数
  *
  */
 void StartINSTASK(void const *argument);
 
 uint8_t INS_GetAttitude(attitude_t *attitude);
+// gimbal 已处于 POWER_OFF 时可确认并解除失效锁存。
+uint8_t INS_EulerControlReady(uint8_t acknowledge);
 
 /**
  * @brief 四元数更新函数,即实现dq/dt=0.5Ωq

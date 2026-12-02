@@ -20,7 +20,8 @@
 static GimbalInstance* gimbal;
 static Gimbal_Ctrl_Cmd_s* gimbal_ctrl_cmd;  // 声明但不初始化
 static float pitch_feedforward_scale;
-static float last_yaw_cmd=0.0f;
+static float last_yaw_cmd;
+static uint8_t tracking_enabled;
 
 /**
  * @brief pitch重力补偿前馈
@@ -42,7 +43,7 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
   pitch_feedforward_scale = gimbal_init_config->pitch_feedforward_scale;
   // YAW控制器参数配置
   gimbal_init_config->yaw_motor_config.controller_param_init_config.other_angle_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->YawTotalAngle;
+      &gimbal_instance->gimbal_IMU_data->ControlYaw;
   gimbal_init_config->yaw_motor_config.controller_param_init_config.other_speed_feedback_ptr =
       &gimbal_instance->gimbal_IMU_data->Gyro[2];
 
@@ -54,7 +55,7 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
 
   // PITCH控制器参数配置
   gimbal_init_config->pitch_motor_config.controller_param_init_config.other_angle_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->Pitch;
+      &gimbal_instance->gimbal_IMU_data->ControlPitch;
   // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
   gimbal_init_config->pitch_motor_config.controller_param_init_config.other_speed_feedback_ptr =
       &gimbal_instance->gimbal_IMU_data->Gyro[0];
@@ -70,26 +71,48 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
   gimbal_init_config->yaw_motor_config.controller_param_init_config.speed_feedforward_ptr=&gimbal_ctrl_cmd->chassis_rotate_wz;
   gimbal_instance->yaw_motor = DJIMotorInit(&gimbal_init_config->yaw_motor_config);
   gimbal_instance->pitch_motor = DJIMotorInit(&gimbal_init_config->pitch_motor_config);
+  DJIMotorStop(gimbal_instance->yaw_motor);
+  DJIMotorStop(gimbal_instance->pitch_motor);
   return gimbal_instance;
+}
+
+static void ResetTrackingMotor(DJIMotorInstance *motor) {
+  PIDClear(&motor->motor_controller.angle_PID);
+  PIDClear(&motor->motor_controller.speed_PID);
+  PIDClear(&motor->motor_controller.current_PID);
+  DJIMotorSetRef(motor, 0.0f);
 }
 
 /* 机器人云台控制核心任务,后续考虑只保留IMU控制,不再需要电机的反馈 */
 void GimbalTask() {
   // 根据控制模式进行电机反馈切换和过渡,视觉模式在robot_cmd模块就已经设置好,gimbal只看yaw_ref和pitch_ref
-  if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
+  uint8_t power_off = gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF;
+  uint8_t feedback_ready = INS_EulerControlReady(power_off);
+  if (power_off || !feedback_ready) {
     // 停止
     DJIMotorStop(gimbal->yaw_motor);
     DJIMotorStop(gimbal->pitch_motor);
-    gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
+    gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->ControlYaw;
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
+    if (tracking_enabled) {
+      ResetTrackingMotor(gimbal->yaw_motor);
+      ResetTrackingMotor(gimbal->pitch_motor);
+    }
+    tracking_enabled = 0;
   } else {
-    DJIMotorEnable(gimbal->yaw_motor);
-    DJIMotorEnable(gimbal->pitch_motor);
+    if (!tracking_enabled) {
+      gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->ControlYaw;
+      gimbal_ctrl_cmd->pitch = gimbal->gimbal_IMU_data->ControlPitch;
+      last_yaw_cmd = gimbal_ctrl_cmd->yaw;
+      tracking_enabled = 1;
+    }
     //pid调参测试用
     //gimbal_ctrl_cmd->yaw=40*sin(DWT_GetTimeline_s()*2.5f);
     gimbal_ctrl_cmd->yaw = last_yaw_cmd + wrap180(gimbal_ctrl_cmd->yaw - last_yaw_cmd);
     DJIMotorSetPIDRef(gimbal->yaw_motor, gimbal_ctrl_cmd->yaw);  // yaw和pitch会在robot_cmd中处理好多圈和单圈
     DJIMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
+    DJIMotorEnable(gimbal->yaw_motor);
+    DJIMotorEnable(gimbal->pitch_motor);
     // gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();  // pitch重力补偿前馈
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
   }

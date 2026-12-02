@@ -15,8 +15,8 @@
 
 #include "QuaternionEKF.h"
 #include "bsp_dwt.h"
+#include "bsp_gpio.h"
 #include "bsp_pwm.h"
-#include "bsp_spi.h"
 #include "cmsis_os.h"
 #include "controller.h"
 #include "general_def.h"
@@ -24,28 +24,61 @@
 #include "tim.h"
 #include "user_lib.h"
 
+#include <string.h>
+
 static INS_t INS;
 static IMU_Init_Config_s IMU_Param;
-// BMI088Instance* BMI;
 static PIDInstance TempCtrl = {0};
-static osThreadId insTaskHandle;
+static osThreadId ins_task_handle;
+
+typedef struct {
+  volatile uint32_t sequence;
+  volatile uint32_t cycles;
+} IMUReadyEvent;
+
+typedef struct {
+  uint32_t consumed;
+  uint32_t last_sample;
+  uint8_t valid;
+} IMUInputState;
+
+typedef struct {
+  float acceleration[3];
+  uint32_t cycles;
+} TimedAccelSample;
+
+static IMUReadyEvent gyro_ready;
+static IMUReadyEvent accel_ready;
+static IMUInputState gyro_input;
+static IMUInputState accel_input;
+static TimedAccelSample pending_accel[2];
+static uint8_t pending_count;
+static uint32_t last_fused_accel;
+static uint8_t accel_fused;
+static uint8_t control_ready;
+static uint8_t control_latched;
+static float seconds_per_cycle;
 
 // body2earth
 const float xb[3] = {1, 0, 0};
 const float yb[3] = {0, 1, 0};
 const float zb[3] = {0, 0, 1};
 
-// 用于获取两次采样之间的时间间隔
-static uint32_t INS_DWT_Count = 0;
-static float dt = 0, t = 0;
-static float RefTemp = 40;  // 恒温设定温度
+static const float kGyroPeriod = 0.0005f;
+static const float kAccelPeriod = 0.000625f;
+static const float kGyroTimeout = 0.003f;
+static const float kAccelTimeout = 0.012f;
+static const float kMaxAccelAge = 0.0015f;
+// Bosch BMI088 应用笔记的典型群延时：1600 Hz 加速度为 1.1 ms，2000 Hz 陀螺仪为 1.5 ms。
+static const float kAccelRelativeDelay = 0.0004f;
 
 static void IMU_Param_Correction(IMU_Init_Config_s *param, float gyro[3], float accel[3]);
+static void INS_Task(void);
 
 static void IMUPWMSet(uint16_t pwm) {
 #ifdef STM32F407xx
   __HAL_TIM_SetCompare(&htim10, TIM_CHANNEL_1, pwm);
-#elifdef STM32H7
+#elif defined(STM32H7)
   __HAL_TIM_SetCompare(&htim3, TIM_CHANNEL_4, pwm);
 #endif
 }
@@ -87,18 +120,50 @@ static void InitQuaternion(float *init_q4) {
   }
 }
 
+static void IMUDataReady(GPIOInstance *gpio) {
+  IMUReadyEvent *event = gpio->id;
+  event->cycles = DWT->CYCCNT;
+  event->sequence++;
+  BaseType_t woken = pdFALSE;
+  vTaskNotifyGiveFromISR(ins_task_handle, &woken);
+  portYIELD_FROM_ISR(woken);
+}
+
 __attribute__((noreturn)) void StartINSTASK(void const *argument) {
-  static float ins_start;
-  static float ins_dt;
+  (void)argument;
+  ins_task_handle = osThreadGetId();
+  seconds_per_cycle = 1.0f / (float)SystemCoreClock;
+  GPIO_Init_Config_s gyro_irq = {
+      .exti_mode = GPIO_EXTI_MODE_FALLING, .gpio_model_callback = IMUDataReady, .id = &gyro_ready,
+#ifdef STM32F407xx
+      .GPIOx = INT_GYRO_GPIO_Port, .GPIO_Pin = INT_GYRO_Pin,
+#else
+      .GPIOx = GYRO_INT_GPIO_Port, .GPIO_Pin = GYRO_INT_Pin,
+#endif
+  };
+  GPIO_Init_Config_s accel_irq = {
+      .exti_mode = GPIO_EXTI_MODE_FALLING, .gpio_model_callback = IMUDataReady, .id = &accel_ready,
+#ifdef STM32F407xx
+      .GPIOx = INT_ACC_GPIO_Port, .GPIO_Pin = INT_ACC_Pin,
+#else
+      .GPIOx = ACC_INT_GPIO_Port, .GPIO_Pin = ACC_INT_Pin,
+#endif
+  };
+  taskENTER_CRITICAL();
+  GPIORegister(&gyro_irq);
+  GPIORegister(&accel_irq);
+  taskEXIT_CRITICAL();
+
   LOGINFO("[freeRTOS] INS Task Start");
   for (;;) {
-    // 1kHz
-    ins_start = DWT_GetTimeline_ms();
+    // 超时也检查样本新鲜度，传感器停更时可及时失效。
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+    uint32_t started = DWT->CYCCNT;
     INS_Task();
-    ins_dt = DWT_GetTimeline_ms() - ins_start;
-    if (ins_dt > 1) LOGERROR("[freeRTOS] INS Task is being DELAY! dt = [%f]", &ins_dt);
-    // VisionSend();  // 解算完成后发送视觉数据,但是当前的实现不太优雅,后续若添加硬件触发需要重新考虑结构的组织
-    osDelay(1);
+    uint32_t elapsed = DWT->CYCCNT - started;
+    if (elapsed > INS.MaxServiceCycles) {
+      INS.MaxServiceCycles = elapsed;
+    }
   }
 }
 
@@ -177,12 +242,12 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
 
 #ifdef STM32F407xx
   HAL_TIM_PWM_Start(&htim10, TIM_CHANNEL_1);
-#elifdef STM32H7
+#elif defined(STM32H7)
   HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_4);
 #endif
 #ifdef STM32F407xx
   while (BMI088Init(&hspi1, 0) != BMI088_NO_ERROR);
-#elifdef STM32H7
+#elif defined(STM32H7)
   while (BMI088Init(&hspi2, 0) != BMI088_NO_ERROR);
 #endif
   // 使用我们的调试校准函数来测量陀螺仪零偏值，绕过预定义值
@@ -234,77 +299,159 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
                          0.0085f);  // 增加测量噪声，启用渐消因子和低通滤波
   // noise of accel is relatively big and of high freq,thus lpf is used
   INS.AccelLPF = 0.0085;
-  DWT_GetDeltaT(&INS_DWT_Count);
+  memcpy(INS.q, QEKF_INS.q, sizeof(INS.q));
+  INS.Yaw = QEKF_INS.Yaw;
+  INS.Pitch = QEKF_INS.Pitch;
+  INS.Roll = QEKF_INS.Roll;
+  INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
+  INS.ControlPitch = INS.Pitch;
+  INS.ControlYaw = INS.YawTotalAngle;
   // 创建INS任务
   osThreadDef(instask, StartINSTASK, osPriorityAboveNormal, 0, 1024);
-  insTaskHandle = osThreadCreate(osThread(instask), NULL);
+  if (osThreadCreate(osThread(instask), NULL) == NULL) {
+    LOGERROR("[INS] Task creation failed");
+  }
   return &INS;  // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
 }
 
-/* 注意以1kHz的频率运行此任务 */
-void INS_Task(void) {
-  static uint32_t count = 0;
-  const float gravity[3] = {0, 0, 9.81f};  // 使用本地重力加速度值
+static float CyclesToSeconds(uint32_t cycles) {
+  return (float)cycles * seconds_per_cycle;
+}
 
-  dt = DWT_GetDeltaT(&INS_DWT_Count);
-  t += dt;
+static uint8_t ReadNewSample(const IMUReadyEvent *event, IMUInputState *input, uint32_t *samples,
+                             uint32_t *dropped, uint8_t (*read)(IMU_Data_t *), uint32_t *timestamp) {
+  taskENTER_CRITICAL();
+  uint32_t sequence = event->sequence;
+  *timestamp = event->cycles;
+  taskEXIT_CRITICAL();
+  uint32_t notifications = sequence - input->consumed;
+  if (notifications == 0) {
+    return 0;
+  }
 
-  // ins update
-  if ((count % 1) == 0) {
-    BMI088_Read(&BMI088);
+  input->consumed = sequence;
+  *dropped += notifications - 1;
+  // 寄存器只保留最新样本。读取期间若有新边沿，等待下一次读取以免给数据配错时间戳。
+  if (!read(&BMI088) || event->sequence != sequence) {
+    (*dropped)++;
+    return 0;
+  }
+  (*samples)++;
+  return 1;
+}
 
-    INS.Accel[X] = BMI088.Accel[X];
-    INS.Accel[Y] = BMI088.Accel[Y];
-    INS.Accel[Z] = BMI088.Accel[Z];
-    INS.Gyro[X] = BMI088.Gyro[X];
-    INS.Gyro[Y] = BMI088.Gyro[Y];
-    INS.Gyro[Z] = BMI088.Gyro[Z];
+static void SetControlReady(uint8_t ready) {
+  if (control_ready && !ready) {
+    control_latched = 1;
+    INS.ControlFaults++;
+  }
+  control_ready = ready;
+  if (ready && !control_latched) {
+    INS.ControlPitch = INS.Pitch;
+    INS.ControlYaw = INS.YawTotalAngle;
+  }
+}
 
-    // 修正安装误差
-    IMU_Param_Correction(&IMU_Param, INS.Gyro, INS.Accel);
+static void RemoveOldestAccel(void) {
+  pending_count--;
+  if (pending_count != 0) {
+    pending_accel[0] = pending_accel[1];
+  }
+}
 
-    // 计算重力加速度矢量和b系的XY两轴的夹角,可用作功能扩展,本demo暂时没用
-    // INS.atanxz = -atan2f(INS.Accel[X], INS.Accel[Z]) * 180 / PI;
-    // INS.atanyz = atan2f(INS.Accel[Y], INS.Accel[Z]) * 180 / PI;
-    // ==================== 【新增】 ====================
-    // 扣除小陀螺时的向心加速度，防止姿态解算发飘导致平移
-    // 必须放在 IMU_Param_Correction 之后，EKF_Update 之前
-    IMU_LeverArm_Compensation(INS.Accel, INS.Gyro, IMU_Param.CenterOffset);
-    // 核心函数,EKF更新四元数
-    IMU_QuaternionEKF_Update(INS.Gyro[X], INS.Gyro[Y], INS.Gyro[Z], INS.Accel[X], INS.Accel[Y], INS.Accel[Z], dt);
+static void UpdateAttitude(uint32_t gyro_cycles, float gyro_dt) {
+  float accel_dt = 0.0f;
+  float accel_age = 0.0f;
+  const float *observation = NULL;
+  if (pending_count != 0 && (int32_t)(gyro_cycles - pending_accel[0].cycles) >= 0) {
+    TimedAccelSample sample = pending_accel[0];
+    RemoveOldestAccel();
+    accel_age = CyclesToSeconds(gyro_cycles - sample.cycles);
+    if (accel_age <= kMaxAccelAge) {
+      accel_dt = accel_fused ? CyclesToSeconds(sample.cycles - last_fused_accel) : kAccelPeriod;
+      last_fused_accel = sample.cycles;
+      accel_fused = 1;
+      memcpy(INS.Accel, sample.acceleration, sizeof(INS.Accel));
+      IMU_LeverArm_Compensation(INS.Accel, INS.Gyro, IMU_Param.CenterOffset);
+      observation = INS.Accel;
+    } else {
+      INS.AccelDropped++;
+    }
+  }
 
-    memcpy(INS.q, QEKF_INS.q, sizeof(QEKF_INS.q));
+  IMU_QuaternionEKF_UpdateTimed(INS.Gyro, gyro_dt, observation, accel_dt, accel_age);
+  memcpy(INS.q, QEKF_INS.q, sizeof(INS.q));
+  BodyFrameToEarthFrame(xb, INS.xn, INS.q);
+  BodyFrameToEarthFrame(yb, INS.yn, INS.q);
+  BodyFrameToEarthFrame(zb, INS.zn, INS.q);
 
-    // 机体系基向量转换到导航坐标系，本例选取惯性系为导航系
-    BodyFrameToEarthFrame(xb, INS.xn, INS.q);
-    BodyFrameToEarthFrame(yb, INS.yn, INS.q);
-    BodyFrameToEarthFrame(zb, INS.zn, INS.q);
-
-    // 将重力从导航坐标系n转换到机体系b,随后根据加速度计数据计算运动加速度
+  if (observation != NULL) {
+    const float gravity[3] = {0, 0, 9.81f};
     float gravity_b[3];
     EarthFrameToBodyFrame(gravity, gravity_b, INS.q);
-    for (uint8_t i = 0; i < 3; ++i)  // 同样过一个低通滤波
-    {
-      INS.MotionAccel_b[i] = (INS.Accel[i] - gravity_b[i]) * dt / (INS.AccelLPF + dt) +
-                             INS.MotionAccel_b[i] * INS.AccelLPF / (INS.AccelLPF + dt);
+    float weight = accel_dt / (INS.AccelLPF + accel_dt);
+    for (uint8_t i = 0; i < 3; ++i) {
+      INS.MotionAccel_b[i] += weight * (INS.Accel[i] - gravity_b[i] - INS.MotionAccel_b[i]);
     }
-    BodyFrameToEarthFrame(INS.MotionAccel_b, INS.MotionAccel_n, INS.q);  // 转换回导航系n
+  }
+  BodyFrameToEarthFrame(INS.MotionAccel_b, INS.MotionAccel_n, INS.q);
 
-    INS.Yaw = QEKF_INS.Yaw;
-    INS.Pitch = QEKF_INS.Pitch;
-    INS.Roll = QEKF_INS.Roll;
-    INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
-    // VisionSetAltitude(INS.Yaw, INS.Pitch, INS.Roll);
+  INS.Yaw = QEKF_INS.Yaw;
+  INS.Pitch = QEKF_INS.Pitch;
+  INS.Roll = QEKF_INS.Roll;
+  INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
+}
+
+static void INS_Task(void) {
+  static uint32_t last_temperature;
+  uint32_t timestamp;
+  if (ReadNewSample(&accel_ready, &accel_input, &INS.AccelSamples, &INS.AccelDropped, BMI088_ReadAccel,
+                     &timestamp)) {
+    accel_input.last_sample = timestamp;
+    accel_input.valid = 1;
+    if (pending_count == 2) {
+      RemoveOldestAccel();
+      INS.AccelDropped++;
+    }
+    TimedAccelSample *sample = &pending_accel[pending_count++];
+    memcpy(sample->acceleration, BMI088.Accel, sizeof(sample->acceleration));
+    IMU_Param_Correction(&IMU_Param, NULL, sample->acceleration);
+    sample->cycles = timestamp + (uint32_t)(kAccelRelativeDelay * (float)SystemCoreClock);
   }
 
-  // temperature control
-  if ((count % 2) == 0) {
-    // 500hz
-    IMU_Temperature_Ctrl();
+  if (ReadNewSample(&gyro_ready, &gyro_input, &INS.GyroSamples, &INS.GyroDropped, BMI088_ReadGyro, &timestamp)) {
+    float gyro_dt = gyro_input.valid ? CyclesToSeconds(timestamp - gyro_input.last_sample) : kGyroPeriod;
+    if (gyro_dt > kGyroTimeout) {
+      SetControlReady(0);
+      gyro_dt = kGyroPeriod;
+    }
+    gyro_input.last_sample = timestamp;
+    gyro_input.valid = 1;
+    memcpy(INS.Gyro, BMI088.Gyro, sizeof(INS.Gyro));
+    IMU_Param_Correction(&IMU_Param, INS.Gyro, NULL);
+    UpdateAttitude(timestamp, gyro_dt);
   }
 
-  if ((count++ % 1000) == 0) {
-    // 1Hz 可以加入monitor函数,检查IMU是否正常运行/离线
+  uint32_t now = DWT->CYCCNT;
+  if (gyro_input.valid && CyclesToSeconds(now - gyro_input.last_sample) > kGyroTimeout) {
+    gyro_input.valid = 0;
+  }
+  if (accel_input.valid && CyclesToSeconds(now - accel_input.last_sample) > kAccelTimeout) {
+    accel_input.valid = 0;
+    INS.AccelDropped += pending_count;
+    pending_count = 0;
+    accel_fused = 0;
+  }
+  SetControlReady(gyro_input.valid && accel_input.valid && accel_fused && QEKF_INS.EulerFeedbackValid &&
+                  CyclesToSeconds(now - last_fused_accel) <= kAccelTimeout);
+
+  const uint32_t temperature_period = SystemCoreClock / 500U;
+  uint32_t temperature_elapsed = now - last_temperature;
+  if (temperature_elapsed >= temperature_period) {
+    last_temperature = now - temperature_elapsed % temperature_period;
+    if (BMI088_ReadTemperature(&BMI088)) {
+      IMU_Temperature_Ctrl();
+    }
   }
 }
 
@@ -376,19 +523,18 @@ static void IMU_Param_Correction(IMU_Init_Config_s *param, float gyro[3], float 
     c_33 = cosPitch * cosRoll;
     param->flag = 0;
   }
-  float gyro_temp[3];
-  for (uint8_t i = 0; i < 3; ++i) gyro_temp[i] = gyro[i] * param->scale[i];
-
-  gyro[X] = c_11 * gyro_temp[X] + c_12 * gyro_temp[Y] + c_13 * gyro_temp[Z];
-  gyro[Y] = c_21 * gyro_temp[X] + c_22 * gyro_temp[Y] + c_23 * gyro_temp[Z];
-  gyro[Z] = c_31 * gyro_temp[X] + c_32 * gyro_temp[Y] + c_33 * gyro_temp[Z];
-
-  float accel_temp[3];
-  for (uint8_t i = 0; i < 3; ++i) accel_temp[i] = accel[i] * param->scale[i];
-
-  accel[X] = c_11 * accel_temp[X] + c_12 * accel_temp[Y] + c_13 * accel_temp[Z];
-  accel[Y] = c_21 * accel_temp[X] + c_22 * accel_temp[Y] + c_23 * accel_temp[Z];
-  accel[Z] = c_31 * accel_temp[X] + c_32 * accel_temp[Y] + c_33 * accel_temp[Z];
+  float *vectors[] = {gyro, accel};
+  for (uint8_t i = 0; i < 2; ++i) {
+    float *v = vectors[i];
+    if (v != NULL) {
+      float x = v[X] * param->scale[X];
+      float y = v[Y] * param->scale[Y];
+      float z = v[Z] * param->scale[Z];
+      v[X] = c_11 * x + c_12 * y + c_13 * z;
+      v[Y] = c_21 * x + c_22 * y + c_23 * z;
+      v[Z] = c_31 * x + c_32 * y + c_33 * z;
+    }
+  }
 
   lastYawOffset = param->Yaw;
   lastPitchOffset = param->Pitch;
@@ -425,7 +571,7 @@ void QuaternionUpdate(float *q, float gx, float gy, float gz, float dt) {
  */
 void QuaternionToEularAngle(float *q, float *Yaw, float *Pitch, float *Roll) {
   float angles[3];
-  IMU_QuaternionToEuler(q, NULL, angles);
+  IMU_QuaternionToEuler(q, angles);
   *Yaw = angles[0];
   *Pitch = angles[1];
   *Roll = angles[2];
@@ -456,7 +602,7 @@ uint8_t INS_GetAttitude(attitude_t *attitude) {
     return 0;
   }
 
-  // 复制姿态数据
+  taskENTER_CRITICAL();
   attitude->Yaw = INS.Yaw;
   attitude->Pitch = INS.Pitch;
   attitude->Roll = INS.Roll;
@@ -465,6 +611,20 @@ uint8_t INS_GetAttitude(attitude_t *attitude) {
   attitude->Gyro[0] = INS.Gyro[0];
   attitude->Gyro[1] = INS.Gyro[1];
   attitude->Gyro[2] = INS.Gyro[2];
+  memcpy(attitude->Accel, INS.Accel, sizeof(attitude->Accel));
+  taskEXIT_CRITICAL();
 
   return 1;
+}
+
+uint8_t INS_EulerControlReady(uint8_t acknowledge) {
+  taskENTER_CRITICAL();
+  if (acknowledge && control_ready) {
+    control_latched = 0;
+    INS.ControlPitch = INS.Pitch;
+    INS.ControlYaw = INS.YawTotalAngle;
+  }
+  uint8_t ready = control_ready && !control_latched;
+  taskEXIT_CRITICAL();
+  return ready;
 }

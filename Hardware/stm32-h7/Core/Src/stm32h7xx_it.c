@@ -455,6 +455,12 @@ void FDCAN3_IT1_IRQHandler(void)
   /* USER CODE END FDCAN3_IT1_IRQn 1 */
 }
 
+void EXTI15_10_IRQHandler(void)
+{
+  HAL_GPIO_EXTI_IRQHandler(ACC_INT_Pin);
+  HAL_GPIO_EXTI_IRQHandler(GYRO_INT_Pin);
+}
+
 /* USER CODE BEGIN 1 */
 
 /* USER CODE END 1 */
