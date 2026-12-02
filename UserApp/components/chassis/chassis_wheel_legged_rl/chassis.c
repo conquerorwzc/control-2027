@@ -88,6 +88,15 @@ static void ChassisActuate(bool enabled)
     }
 }
 
+static void ClearMotorPID(Motor_Controller_s *controller)
+{
+    controller->final_output = 0.0f;
+    controller->pid_ref = 0.0f;
+    PIDClear(&controller->angle_PID);
+    PIDClear(&controller->speed_PID);
+    PIDClear(&controller->current_PID);
+}
+
 static void ChassisUpdatePolicyState(void)
 {
     PolicyState *state = &chassis->policy.state;
@@ -124,8 +133,18 @@ void ChassisTask(void)
         case CHASSIS_SPIN: PolicySelect(&chassis->policy, POLICY_P2_SPIN); break;
         case CHASSIS_JUMP: PolicySelect(&chassis->policy, POLICY_P3_JUMP); break;
         case CHASSIS_POWER_OFF:
+            ChassisActuate(false);
+            for (unsigned side = 0; side < LEG_COUNT; ++side)
+            {
+                LegInstance *leg = &chassis->leg[side];
+                for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
+                    ClearMotorPID(&leg->joint_motor[joint]->motor_controller);
+                ClearMotorPID(&leg->wheel_motor->motor_controller);
+            }
             chassis->policy.history_ready = false;
             memset(chassis->policy.state.action, 0, sizeof(chassis->policy.state.action));
+            policy_phase = 0;
+            return;
         default:
             policy_phase = 0;
             ChassisActuate(false);
