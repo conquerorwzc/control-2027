@@ -25,9 +25,7 @@ typedef struct {
 
     // SuperCapInstance* super_cap;
     ChassisInstance* chassis;
-    // GimbalInstance* gimbal;
     // ShootInstance* shoot;
-
 } RobotInstance;
 
 void RobotInit(void);
