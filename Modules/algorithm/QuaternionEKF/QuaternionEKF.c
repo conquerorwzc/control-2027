@@ -83,6 +83,9 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     QEKF_INS.ErrorCount = 0;
     QEKF_INS.UpdateCount = 0;
     QEKF_INS.AccelMeasurementCount = 0;
+#ifdef INS_BMI088_BENCH
+    QEKF_INS.AccelCorrectionCount = 0;
+#endif
     QEKF_INS.YawRoundCount = 0;
     QEKF_INS.YawAngleLast = 0.0f;
     QEKF_INS.YawTotalAngle = 0.0f;
@@ -563,6 +566,9 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
         return;
     }
     UpdateCovariance(kf, &innovation_covariance);
+#ifdef INS_BMI088_BENCH
+    QEKF_INS.AccelCorrectionCount += QEKF_INS.AdaptiveGainScale > 0.0f;
+#endif
 }
 
 /**

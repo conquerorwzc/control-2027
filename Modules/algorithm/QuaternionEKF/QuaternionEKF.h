@@ -33,6 +33,9 @@ typedef struct
     uint64_t ErrorCount;
     uint64_t UpdateCount;
     uint32_t AccelMeasurementCount;
+#ifdef INS_BMI088_BENCH
+    uint32_t AccelCorrectionCount;
+#endif
 
     float q[4];        // 四元数估计值
     float GyroBias[3]; // 陀螺仪零偏估计值

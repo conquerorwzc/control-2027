@@ -20,6 +20,7 @@
 #include "cmsis_os.h"
 #include "controller.h"
 #include "general_def.h"
+#include "ins_bench.h"
 #include "spi.h"
 #include "tim.h"
 #include "user_lib.h"
@@ -30,6 +31,13 @@ static INS_t INS;
 static IMU_Init_Config_s IMU_Param;
 static PIDInstance TempCtrl = {0};
 static osThreadId ins_task_handle;
+
+#ifdef INS_BMI088_BENCH
+static INS_BenchStartup_s bench_startup;
+#define INS_BENCH_RECORD(statement) do { statement; } while (0)
+#else
+#define INS_BENCH_RECORD(statement) ((void)0)
+#endif
 
 typedef struct {
   volatile uint32_t sequence;
@@ -206,6 +214,8 @@ static void IMU_LeverArm_Compensation(float accel[3], float gyro[3], float offse
  */
 static void INS_CalibrateGyroForDebug(uint16_t sample_count) {
   float gyro_sum[3] = {0.0f, 0.0f, 0.0f};
+  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_ZEROING);
+  INS_BENCH_RECORD(bench_startup.zero_target = sample_count);
 
   // 重置陀螺仪偏差值
   for (uint8_t i = 0; i < 3; i++) {
@@ -214,17 +224,32 @@ static void INS_CalibrateGyroForDebug(uint16_t sample_count) {
 
   // 采集指定次数的数据
   for (uint16_t i = 0; i < sample_count; i++) {
-
+    uint8_t valid;
     do {
-      BMI088_Read(&BMI088);
-      IMU_Temperature_Ctrl();
+      valid = BMI088_ReadAccel(&BMI088);
+      valid &= BMI088_ReadGyro(&BMI088);
+      uint8_t temperature_valid = BMI088_ReadTemperature(&BMI088);
+      valid &= temperature_valid;
+      INS_BENCH_RECORD(bench_startup.zero_read_errors += !valid);
+      if (temperature_valid) {
+        IMU_Temperature_Ctrl();
+      }
       DWT_Delay(0.001);
-    } while (BMI088.Temperature <= 39.0f || BMI088.Temperature >= 41.0f);
+    } while (!valid || BMI088.Temperature <= 39.0f || BMI088.Temperature >= 41.0f);
 
     // 累加陀螺仪读数
     for (uint8_t j = 0; j < 3; j++) {
       gyro_sum[j] += BMI088.Gyro[j];
     }
+#ifdef INS_BMI088_BENCH
+    float gyro_norm = sqrtf(BMI088.Gyro[X] * BMI088.Gyro[X] + BMI088.Gyro[Y] * BMI088.Gyro[Y] +
+                            BMI088.Gyro[Z] * BMI088.Gyro[Z]);
+    float accel_norm = sqrtf(BMI088.Accel[X] * BMI088.Accel[X] + BMI088.Accel[Y] * BMI088.Accel[Y] +
+                             BMI088.Accel[Z] * BMI088.Accel[Z]);
+    bench_startup.zero_peak_rad_s = fmaxf(bench_startup.zero_peak_rad_s, gyro_norm);
+    bench_startup.zero_accel_error_m_s2 = fmaxf(bench_startup.zero_accel_error_m_s2, fabsf(accel_norm - 9.81f));
+    bench_startup.zero_samples = i + 1U;
+#endif
     DWT_Delay(0.001);  // 1ms延时
   }
 
@@ -240,16 +265,20 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   else
     return &INS;
 
+  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_PROBE);
 #ifdef STM32F407xx
   HAL_TIM_PWM_Start(&htim10, TIM_CHANNEL_1);
+  SPI_HandleTypeDef *imu_spi = &hspi1;
 #elif defined(STM32H7)
   HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_4);
+  SPI_HandleTypeDef *imu_spi = &hspi2;
 #endif
-#ifdef STM32F407xx
-  while (BMI088Init(&hspi1, 0) != BMI088_NO_ERROR);
-#elif defined(STM32H7)
-  while (BMI088Init(&hspi2, 0) != BMI088_NO_ERROR);
-#endif
+  uint8_t sensor_error;
+  do {
+    sensor_error = BMI088Init(imu_spi, 0);
+    INS_BENCH_RECORD(bench_startup.probe_attempts++);
+    INS_BENCH_RECORD(bench_startup.sensor_error = sensor_error);
+  } while (sensor_error != BMI088_NO_ERROR);
   // 使用我们的调试校准函数来测量陀螺仪零偏值，绕过预定义值
 
   // imu heat init
@@ -262,6 +291,7 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
                               .Improve = 0x01};  // enable integratiaon limit
   PIDInit(&TempCtrl, &config);
 
+  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_WARMUP);
   for (int i=0;i<1000;i++) {
     BMI088_Read(&BMI088);
     IMU_Temperature_Ctrl();
@@ -291,6 +321,7 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   IMU_Param.CenterOffset[Z] = imu_init_config->CenterOffset[Z];
 
   // BMI088CalibrateGyroForDebug(BMI,1000);
+  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_ALIGNMENT);
   float init_quaternion[4] = {0};
   InitQuaternion(init_quaternion);
   // 改进的初始化方式：使用更稳定的四元数初始化
@@ -306,9 +337,17 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
   INS.ControlPitch = INS.Pitch;
   INS.ControlYaw = INS.YawTotalAngle;
+#ifdef INS_BMI088_BENCH
+  memcpy(bench_startup.initial_q, INS.q, sizeof(bench_startup.initial_q));
+  bench_startup.initial_ypr_deg[0] = INS.Yaw;
+  bench_startup.initial_ypr_deg[1] = INS.Pitch;
+  bench_startup.initial_ypr_deg[2] = INS.Roll;
+#endif
   // 创建INS任务
+  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_WAIT_STREAM);
   osThreadDef(instask, StartINSTASK, osPriorityAboveNormal, 0, 1024);
   if (osThreadCreate(osThread(instask), NULL) == NULL) {
+    INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_TASK_ERROR);
     LOGERROR("[INS] Task creation failed");
   }
   return &INS;  // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
@@ -405,6 +444,7 @@ static void UpdateAttitude(uint32_t gyro_cycles, float gyro_dt) {
 static void INS_Task(void) {
   static uint32_t last_temperature;
   uint32_t timestamp;
+  INS_BENCH_RECORD(INS_BenchCaptureTick(DWT->CYCCNT));
   if (ReadNewSample(&accel_ready, &accel_input, &INS.AccelSamples, &INS.AccelDropped, BMI088_ReadAccel,
                      &timestamp)) {
     accel_input.last_sample = timestamp;
@@ -417,6 +457,7 @@ static void INS_Task(void) {
     memcpy(sample->acceleration, BMI088.Accel, sizeof(sample->acceleration));
     IMU_Param_Correction(&IMU_Param, NULL, sample->acceleration);
     sample->cycles = timestamp + (uint32_t)(kAccelRelativeDelay * (float)SystemCoreClock);
+    INS_BENCH_RECORD(INS_BenchRecordAccel(timestamp, INS.AccelSamples, sample->acceleration));
   }
 
   if (ReadNewSample(&gyro_ready, &gyro_input, &INS.GyroSamples, &INS.GyroDropped, BMI088_ReadGyro, &timestamp)) {
@@ -430,6 +471,8 @@ static void INS_Task(void) {
     memcpy(INS.Gyro, BMI088.Gyro, sizeof(INS.Gyro));
     IMU_Param_Correction(&IMU_Param, INS.Gyro, NULL);
     UpdateAttitude(timestamp, gyro_dt);
+    INS_BENCH_RECORD(INS_BenchRecordGyro(timestamp, INS.GyroSamples, INS.Gyro, INS.q,
+                                       QEKF_INS.AccelCorrectionCount));
   }
 
   uint32_t now = DWT->CYCCNT;
@@ -444,6 +487,11 @@ static void INS_Task(void) {
   }
   SetControlReady(gyro_input.valid && accel_input.valid && accel_fused && QEKF_INS.EulerFeedbackValid &&
                   CyclesToSeconds(now - last_fused_accel) <= kAccelTimeout);
+#ifdef INS_BMI088_BENCH
+  if (bench_startup.stage == INS_BENCH_WAIT_STREAM && gyro_input.valid && accel_input.valid && accel_fused) {
+    bench_startup.stage = INS_BENCH_RUNNING;
+  }
+#endif
 
   const uint32_t temperature_period = SystemCoreClock / 500U;
   uint32_t temperature_elapsed = now - last_temperature;
@@ -628,3 +676,32 @@ uint8_t INS_EulerControlReady(uint8_t acknowledge) {
   taskEXIT_CRITICAL();
   return ready;
 }
+
+#ifdef INS_BMI088_BENCH
+void INS_BenchRead(INS_BenchSnapshot_s *snapshot) {
+  taskENTER_CRITICAL();
+  snapshot->startup = bench_startup;
+  snapshot->temperature = BMI088.Temperature;
+  memcpy(snapshot->zero_offset, BMI088.GyroOffset, sizeof(snapshot->zero_offset));
+  memcpy(snapshot->gyro, INS.Gyro, sizeof(snapshot->gyro));
+  memcpy(snapshot->accel, BMI088.Accel, sizeof(snapshot->accel));
+  memcpy(snapshot->q, INS.q, sizeof(snapshot->q));
+  snapshot->ypr[0] = INS.Yaw;
+  snapshot->ypr[1] = INS.Pitch;
+  snapshot->ypr[2] = INS.Roll;
+  snapshot->gyro_samples = INS.GyroSamples;
+  snapshot->accel_samples = INS.AccelSamples;
+  snapshot->gyro_dropped = INS.GyroDropped;
+  snapshot->accel_dropped = INS.AccelDropped;
+  snapshot->gyro_cycles = gyro_input.last_sample;
+  snapshot->accel_cycles = accel_input.last_sample;
+  snapshot->accel_observations = QEKF_INS.AccelMeasurementCount;
+  snapshot->accel_corrections = QEKF_INS.AccelCorrectionCount;
+  snapshot->max_service_cycles = INS.MaxServiceCycles;
+  snapshot->control_faults = INS.ControlFaults;
+  snapshot->stream_fresh = gyro_input.valid && accel_input.valid && accel_fused;
+  snapshot->tracking_valid = control_ready && !control_latched;
+  snapshot->capture_state = INS_BenchCaptureState();
+  taskEXIT_CRITICAL();
+}
+#endif
