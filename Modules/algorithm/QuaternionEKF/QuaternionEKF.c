@@ -16,7 +16,22 @@
  */
 #include "QuaternionEKF.h"
 
+#include <string.h>
+
 QEKF_INS_t QEKF_INS;
+
+static const float kGravity = 9.81f;
+static const float kAccelNormSoftLimit = 0.35f;    // m/s^2
+static const float kAccelNormHardLimit = 1.5f;     // m/s^2
+static const float kAccelJerkSoftLimit = 200.0f;    // m/s^3
+static const float kAccelJerkHardLimit = 800.0f;    // m/s^3
+static const float kAccelRecoveryTime = 0.04f;      // s
+static const float kRadiansToDegrees = 57.295779513f;
+
+static float last_accel[3];
+static float accel_disturbance;
+static float accel_trust;
+static uint8_t accel_initialized;
 
 const float IMU_QuaternionEKF_F[36] = {1, 0, 0, 0, 0, 0,
                                        0, 1, 0, 0, 0, 0,
@@ -33,7 +48,8 @@ float IMU_QuaternionEKF_P[36] = {100000, 0.1, 0.1, 0.1, 0.1, 0.1,
 float IMU_QuaternionEKF_K[18];
 float IMU_QuaternionEKF_H[18];
 
-static float invSqrt(float x);
+static uint8_t NormalizeQuaternion(float q[4]);
+static void UpdateAccelerometer(const float accel[3], float dt);
 static void IMU_QuaternionEKF_Observe(KalmanFilter_t *kf);
 static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf);
 static void IMU_QuaternionEKF_SetH(KalmanFilter_t *kf);
@@ -57,6 +73,12 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     QEKF_INS.ConvergeFlag = 0;
     QEKF_INS.ErrorCount = 0;
     QEKF_INS.UpdateCount = 0;
+    QEKF_INS.YawRoundCount = 0;
+    QEKF_INS.YawAngleLast = 0.0f;
+    memset(QEKF_INS.GyroBias, 0, sizeof(QEKF_INS.GyroBias));
+    accel_initialized = 0;
+    accel_disturbance = 0.0f;
+    accel_trust = 0.0f;
     if (lambda > 1)
     {
         lambda = 1;
@@ -69,9 +91,11 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     Matrix_Init(&QEKF_INS.ChiSquare, 1, 1, (float *)QEKF_INS.ChiSquare_Data);
 
     // 姿态初始化
-    for(int i = 0; i < 4; i++)
+    memcpy(QEKF_INS.IMU_QuaternionEKF.xhat_data, init_quaternion, sizeof(QEKF_INS.q));
+    if (!NormalizeQuaternion(QEKF_INS.IMU_QuaternionEKF.xhat_data))
     {
-        QEKF_INS.IMU_QuaternionEKF.xhat_data[i] = init_quaternion[i];
+        QEKF_INS.IMU_QuaternionEKF.xhat_data[0] = 1.0f;
+        memset(&QEKF_INS.IMU_QuaternionEKF.xhat_data[1], 0, 3 * sizeof(float));
     }
 
     // 自定义函数初始化,用于扩展或增加kf的基础功能
@@ -80,9 +104,10 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     QEKF_INS.IMU_QuaternionEKF.User_Func2_f = IMU_QuaternionEKF_SetH;
     QEKF_INS.IMU_QuaternionEKF.User_Func3_f = IMU_QuaternionEKF_xhatUpdate;
 
-    // 设定标志位,用自定函数替换kf标准步骤中的SetK(计算增益)以及xhatupdate(后验估计/融合)
+    // 量测更新回调负责增益、后验状态和协方差。
     QEKF_INS.IMU_QuaternionEKF.SkipEq3 = TRUE;
     QEKF_INS.IMU_QuaternionEKF.SkipEq4 = TRUE;
+    QEKF_INS.IMU_QuaternionEKF.SkipEq5 = TRUE;
 
     memcpy(QEKF_INS.IMU_QuaternionEKF.F_data, IMU_QuaternionEKF_F, sizeof(IMU_QuaternionEKF_F));
     memcpy(QEKF_INS.IMU_QuaternionEKF.P_data, IMU_QuaternionEKF_P, sizeof(IMU_QuaternionEKF_P));
@@ -96,9 +121,10 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
  */
 void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, float az, float dt)
 {
-    // 0.5(Ohm-Ohm^bias)*deltaT,用于更新工作点处的状态转移F矩阵
-    static float halfgxdt, halfgydt, halfgzdt;
-    static float accelInvNorm;
+    if (!(dt > 0.0f))
+    {
+        return;
+    }
 
     /*   F, number with * represent vals to be set
      0      1*     2*     3*     4     5
@@ -115,9 +141,9 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.Gyro[2] = gz - QEKF_INS.GyroBias[2];
 
     // set F
-    halfgxdt = 0.5f * QEKF_INS.Gyro[0] * dt;
-    halfgydt = 0.5f * QEKF_INS.Gyro[1] * dt;
-    halfgzdt = 0.5f * QEKF_INS.Gyro[2] * dt;
+    float halfgxdt = 0.5f * QEKF_INS.Gyro[0] * dt;
+    float halfgydt = 0.5f * QEKF_INS.Gyro[1] * dt;
+    float halfgzdt = 0.5f * QEKF_INS.Gyro[2] * dt;
 
     // 此部分设定状态转移矩阵F的左上角部分 4x4子矩阵,即0.5(Ohm-Ohm^bias)*deltaT,右下角有一个2x2单位阵已经初始化好了
     // 注意在predict步F的右上角是4x2的零矩阵,因此每次predict的时候都会调用memcpy用单位阵覆盖前一轮线性化后的矩阵
@@ -139,40 +165,8 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.IMU_QuaternionEKF.F_data[19] = halfgydt;
     QEKF_INS.IMU_QuaternionEKF.F_data[20] = -halfgxdt;
 
-    // accel low pass filter,加速度过一下低通滤波平滑数据,降低撞击和异常的影响
-    if (QEKF_INS.UpdateCount == 0) // 如果是第一次进入,需要初始化低通滤波
-    {
-        QEKF_INS.Accel[0] = ax;
-        QEKF_INS.Accel[1] = ay;
-        QEKF_INS.Accel[2] = az;
-    }
-    QEKF_INS.Accel[0] = QEKF_INS.Accel[0] * QEKF_INS.accLPFcoef / (QEKF_INS.dt + QEKF_INS.accLPFcoef) + ax * QEKF_INS.dt / (QEKF_INS.dt + QEKF_INS.accLPFcoef);
-    QEKF_INS.Accel[1] = QEKF_INS.Accel[1] * QEKF_INS.accLPFcoef / (QEKF_INS.dt + QEKF_INS.accLPFcoef) + ay * QEKF_INS.dt / (QEKF_INS.dt + QEKF_INS.accLPFcoef);
-    QEKF_INS.Accel[2] = QEKF_INS.Accel[2] * QEKF_INS.accLPFcoef / (QEKF_INS.dt + QEKF_INS.accLPFcoef) + az * QEKF_INS.dt / (QEKF_INS.dt + QEKF_INS.accLPFcoef);
-
-    // set z,单位化重力加速度向量
-    accelInvNorm = invSqrt(QEKF_INS.Accel[0] * QEKF_INS.Accel[0] + QEKF_INS.Accel[1] * QEKF_INS.Accel[1] + QEKF_INS.Accel[2] * QEKF_INS.Accel[2]);
-    for (uint8_t i = 0; i < 3; ++i)
-    {
-        QEKF_INS.IMU_QuaternionEKF.MeasuredVector[i] = QEKF_INS.Accel[i] * accelInvNorm; // 用加速度向量更新量测值
-    }
-
-    // get body state
-    QEKF_INS.gyro_norm = 1.0f / invSqrt(QEKF_INS.Gyro[0] * QEKF_INS.Gyro[0] +
-                                        QEKF_INS.Gyro[1] * QEKF_INS.Gyro[1] +
-                                        QEKF_INS.Gyro[2] * QEKF_INS.Gyro[2]);
-    QEKF_INS.accl_norm = 1.0f / accelInvNorm;
-
-    // 如果角速度小于阈值且加速度处于设定范围内,认为运动稳定,加速度可以用于修正角速度
-    // 稍后在最后的姿态更新部分会利用StableFlag来确定
-    if (QEKF_INS.gyro_norm < 0.3f && QEKF_INS.accl_norm > 9.8f - 0.5f && QEKF_INS.accl_norm < 9.8f + 0.5f)
-    {
-        QEKF_INS.StableFlag = 1;
-    }
-    else
-    {
-        QEKF_INS.StableFlag = 0;
-    }
+    const float accel[3] = {ax, ay, az};
+    UpdateAccelerometer(accel, dt);
 
     // set Q R,过程噪声和观测噪声矩阵
     QEKF_INS.IMU_QuaternionEKF.Q_data[0] = QEKF_INS.Q1 * QEKF_INS.dt;
@@ -197,17 +191,19 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
     QEKF_INS.GyroBias[1] = QEKF_INS.IMU_QuaternionEKF.FilteredValue[5];
     QEKF_INS.GyroBias[2] = 0; // 大部分时候z轴通天,无法观测yaw的漂移
 
-    // 利用四元数反解欧拉角
-    QEKF_INS.Yaw = atan2f(2.0f * (QEKF_INS.q[0] * QEKF_INS.q[3] + QEKF_INS.q[1] * QEKF_INS.q[2]), 2.0f * (QEKF_INS.q[0] * QEKF_INS.q[0] + QEKF_INS.q[1] * QEKF_INS.q[1]) - 1.0f) * 57.295779513f;
-    QEKF_INS.Pitch = atan2f(2.0f * (QEKF_INS.q[0] * QEKF_INS.q[1] + QEKF_INS.q[2] * QEKF_INS.q[3]), 2.0f * (QEKF_INS.q[0] * QEKF_INS.q[0] + QEKF_INS.q[3] * QEKF_INS.q[3]) - 1.0f) * 57.295779513f;
-    QEKF_INS.Roll = asinf(-2.0f * (QEKF_INS.q[1] * QEKF_INS.q[3] - QEKF_INS.q[0] * QEKF_INS.q[2])) * 57.295779513f;
+    const float previous[3] = {QEKF_INS.Yaw, QEKF_INS.Pitch, QEKF_INS.Roll};
+    float angles[3];
+    IMU_QuaternionToEuler(QEKF_INS.q, QEKF_INS.UpdateCount ? previous : NULL, angles);
+    QEKF_INS.Yaw = angles[0];
+    QEKF_INS.Pitch = angles[1];
+    QEKF_INS.Roll = angles[2];
 
     // get Yaw total, yaw数据可能会超过360,处理一下方便其他功能使用(如小陀螺)
-    if (QEKF_INS.Yaw - QEKF_INS.YawAngleLast > 180.0f)
+    if (QEKF_INS.UpdateCount && QEKF_INS.Yaw - QEKF_INS.YawAngleLast > 180.0f)
     {
         QEKF_INS.YawRoundCount--;
     }
-    else if (QEKF_INS.Yaw - QEKF_INS.YawAngleLast < -180.0f)
+    else if (QEKF_INS.UpdateCount && QEKF_INS.Yaw - QEKF_INS.YawAngleLast < -180.0f)
     {
         QEKF_INS.YawRoundCount++;
     }
@@ -224,20 +220,14 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
  */
 static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf)
 {
-    static float q0, q1, q2, q3;
-    static float qInvNorm;
-
-    q0 = kf->xhatminus_data[0];
-    q1 = kf->xhatminus_data[1];
-    q2 = kf->xhatminus_data[2];
-    q3 = kf->xhatminus_data[3];
-
-    // quaternion normalize
-    qInvNorm = invSqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
-    for (uint8_t i = 0; i < 4; ++i)
+    if (!NormalizeQuaternion(kf->xhatminus_data))
     {
-        kf->xhatminus_data[i] *= qInvNorm;
+        memcpy(kf->xhatminus_data, kf->xhat_data, sizeof(QEKF_INS.q));
     }
+    float q0 = kf->xhatminus_data[0];
+    float q1 = kf->xhatminus_data[1];
+    float q2 = kf->xhatminus_data[2];
+    float q3 = kf->xhatminus_data[3];
     /*  F, number with * represent vals to be set
      0     1     2     3     4*     5*
      6     7     8     9    10*    11*
@@ -312,6 +302,43 @@ static void IMU_QuaternionEKF_SetH(KalmanFilter_t *kf)
     kf->H_data[15] = doubleq3;
 }
 
+static void UsePrediction(KalmanFilter_t *kf)
+{
+    memcpy(kf->xhat_data, kf->xhatminus_data, sizeof_float * kf->xhatSize);
+    memcpy(kf->P_data, kf->Pminus_data, sizeof_float * kf->xhatSize * kf->xhatSize);
+    QEKF_INS.AdaptiveGainScale = 0.0f;
+}
+
+static void UpdateCovariance(KalmanFilter_t *kf, const mat *innovation_covariance)
+{
+    // Joseph 形式的展开式，使用实际施加的 K：P = P' - KHP' - (KHP')ᵀ + KSKᵀ。
+    kf->temp_matrix.numRows = kf->H.numRows;
+    kf->temp_matrix.numCols = kf->Pminus.numCols;
+    Matrix_Multiply(&kf->H, &kf->Pminus, &kf->temp_matrix);
+    kf->temp_matrix1.numRows = kf->K.numRows;
+    kf->temp_matrix1.numCols = innovation_covariance->numCols;
+    Matrix_Multiply(&kf->K, innovation_covariance, &kf->temp_matrix1);
+
+    for (uint8_t i = 0; i < kf->xhatSize; ++i)
+    {
+        for (uint8_t j = i; j < kf->xhatSize; ++j)
+        {
+            float covariance = 0.5f * (kf->Pminus_data[i * kf->xhatSize + j] +
+                                       kf->Pminus_data[j * kf->xhatSize + i]);
+            for (uint8_t k = 0; k < kf->zSize; ++k)
+            {
+                float gain_i = kf->K_data[i * kf->zSize + k];
+                float gain_j = kf->K_data[j * kf->zSize + k];
+                covariance -= gain_i * kf->temp_matrix_data[k * kf->xhatSize + j];
+                covariance -= gain_j * kf->temp_matrix_data[k * kf->xhatSize + i];
+                covariance += kf->temp_matrix_data1[i * kf->zSize + k] * gain_j;
+            }
+            kf->P_data[i * kf->xhatSize + j] = covariance;
+            kf->P_data[j * kf->xhatSize + i] = covariance;
+        }
+    }
+}
+
 /**
  * @brief 利用观测值和先验估计得到最优的后验估计
  *        加入了卡方检验以判断融合加速度的条件是否满足
@@ -321,7 +348,12 @@ static void IMU_QuaternionEKF_SetH(KalmanFilter_t *kf)
  */
 static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
 {
-    static float q0, q1, q2, q3;
+    if (!(accel_trust > 0.0f))
+    {
+        QEKF_INS.ErrorCount = 0;
+        UsePrediction(kf);
+        return;
+    }
 
     kf->MatStatus = Matrix_Transpose(&kf->H, &kf->HT); // z|x => x|z
     kf->temp_matrix.numRows = kf->H.numRows;
@@ -333,12 +365,22 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     kf->S.numRows = kf->R.numRows;
     kf->S.numCols = kf->R.numCols;
     kf->MatStatus = Matrix_Add(&kf->temp_matrix1, &kf->R, &kf->S); // S = H P'(k) HT + R
+    // CMSIS 矩阵求逆可覆盖输入矩阵，保留 S 供协方差更新使用。
+    float innovation_data[9];
+    memcpy(innovation_data, kf->S_data, sizeof(innovation_data));
+    mat innovation_covariance = {.numRows = 3, .numCols = 3, .pData = innovation_data};
     kf->MatStatus = Matrix_Inverse(&kf->S, &kf->temp_matrix1);     // temp_matrix1 = inv(H·P'(k)·HT + R)
+    if (kf->MatStatus != ARM_MATH_SUCCESS)
+    {
+        QEKF_INS.ErrorCount = 0;
+        UsePrediction(kf);
+        return;
+    }
 
-    q0 = kf->xhatminus_data[0];
-    q1 = kf->xhatminus_data[1];
-    q2 = kf->xhatminus_data[2];
-    q3 = kf->xhatminus_data[3];
+    float q0 = kf->xhatminus_data[0];
+    float q1 = kf->xhatminus_data[1];
+    float q2 = kf->xhatminus_data[2];
+    float q3 = kf->xhatminus_data[3];
 
     kf->temp_vector.numRows = kf->H.numRows;
     kf->temp_vector.numCols = 1;
@@ -350,7 +392,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     // 计算预测值和各个轴的方向余弦
     for (uint8_t i = 0; i < 3; ++i)
     {
-        QEKF_INS.OrientationCosine[i] = acosf(fabsf(kf->temp_vector_data[i]));
+        QEKF_INS.OrientationCosine[i] = acosf(fminf(1.0f, fabsf(kf->temp_vector_data[i])));
     }
 
     // 利用加速度计数据修正
@@ -367,53 +409,30 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     kf->MatStatus = Matrix_Transpose(&kf->temp_vector1, &kf->temp_vector); // temp_vector = z(k) - h(xhat'(k))'
     kf->MatStatus = Matrix_Multiply(&kf->temp_vector, &kf->temp_matrix, &QEKF_INS.ChiSquare);
     // rk is small,filter converged/converging
-    if (QEKF_INS.ChiSquare_Data[0] < 0.5f * QEKF_INS.ChiSquareTestThreshold)
+    float chi_square = QEKF_INS.ChiSquare_Data[0];
+    float chi_square_threshold = QEKF_INS.ChiSquareTestThreshold;
+    if (accel_trust >= 0.9f && chi_square < 0.5f * chi_square_threshold)
     {
         QEKF_INS.ConvergeFlag = 1;
     }
     // rk is bigger than thre but once converged
-    if (QEKF_INS.ChiSquare_Data[0] > QEKF_INS.ChiSquareTestThreshold && QEKF_INS.ConvergeFlag)
+    if (chi_square > chi_square_threshold && QEKF_INS.ConvergeFlag)
     {
-        if (QEKF_INS.StableFlag)
+        QEKF_INS.ErrorCount = QEKF_INS.StableFlag ? QEKF_INS.ErrorCount + 1 : 0;
+        if (QEKF_INS.ErrorCount <= 50)
         {
-            QEKF_INS.ErrorCount++; // 载体静止时仍无法通过卡方检验
-        }
-        else
-        {
-            QEKF_INS.ErrorCount = 0;
-        }
-
-        if (QEKF_INS.ErrorCount > 50)
-        {
-            // 滤波器发散
-            QEKF_INS.ConvergeFlag = 0;
-            kf->SkipEq5 = FALSE; // step-5 is cov mat P updating
-        }
-        else
-        {
-            //  残差未通过卡方检验 仅预测
-            //  xhat(k) = xhat'(k)
-            //  P(k) = P'(k)
-            memcpy(kf->xhat_data, kf->xhatminus_data, sizeof_float * kf->xhatSize);
-            memcpy(kf->P_data, kf->Pminus_data, sizeof_float * kf->xhatSize * kf->xhatSize);
-            kf->SkipEq5 = TRUE; // part5 is P updating
+            UsePrediction(kf);
             return;
         }
+        // 连续可信的静止观测与姿态预测不符时，恢复重力修正。
+        QEKF_INS.ConvergeFlag = 0;
     }
-    else // if divergent or rk is not that big/acceptable,use adaptive gain
+    QEKF_INS.AdaptiveGainScale = accel_trust;
+    if (QEKF_INS.ConvergeFlag && chi_square > 0.1f * chi_square_threshold)
     {
-        // scale adaptive,rk越小则增益越大,否则更相信预测值
-        if (QEKF_INS.ChiSquare_Data[0] > 0.1f * QEKF_INS.ChiSquareTestThreshold && QEKF_INS.ConvergeFlag)
-        {
-            QEKF_INS.AdaptiveGainScale = (QEKF_INS.ChiSquareTestThreshold - QEKF_INS.ChiSquare_Data[0]) / (0.9f * QEKF_INS.ChiSquareTestThreshold);
-        }
-        else
-        {
-            QEKF_INS.AdaptiveGainScale = 1;
-        }
-        QEKF_INS.ErrorCount = 0;
-        kf->SkipEq5 = FALSE;
+        QEKF_INS.AdaptiveGainScale *= (chi_square_threshold - chi_square) / (0.9f * chi_square_threshold);
     }
+    QEKF_INS.ErrorCount = 0;
 
     // cal kf-gain K
     kf->temp_matrix.numRows = kf->Pminus.numRows;
@@ -431,6 +450,21 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
         for (uint8_t j = 0; j < 3; ++j)
         {
             kf->K_data[i * 3 + j] *= QEKF_INS.OrientationCosine[i - 4] / 1.5707963f; // 1 rad
+        }
+    }
+
+    // 重力无法观测绕导航系 Z 轴的旋转。从 K 的四元数部分剔除该旋转的切向分量。
+    const float yaw_tangent[4] = {-q3, -q2, q1, q0};
+    for (uint8_t j = 0; j < 3; ++j)
+    {
+        float yaw_gain = 0.0f;
+        for (uint8_t i = 0; i < 4; ++i)
+        {
+            yaw_gain += yaw_tangent[i] * kf->K_data[i * 3 + j];
+        }
+        for (uint8_t i = 0; i < 4; ++i)
+        {
+            kf->K_data[i * 3 + j] -= yaw_tangent[i] * yaw_gain;
         }
     }
 
@@ -454,9 +488,13 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
         }
     }
 
-    // 不修正yaw轴数据
-    kf->temp_vector.pData[3] = 0;
     kf->MatStatus = Matrix_Add(&kf->xhatminus, &kf->temp_vector, &kf->xhat);
+    if (!NormalizeQuaternion(kf->xhat_data))
+    {
+        UsePrediction(kf);
+        return;
+    }
+    UpdateCovariance(kf, &innovation_covariance);
 }
 
 /**
@@ -471,19 +509,147 @@ static void IMU_QuaternionEKF_Observe(KalmanFilter_t *kf)
     memcpy(IMU_QuaternionEKF_H, kf->H_data, sizeof(IMU_QuaternionEKF_H));
 }
 
-/**
- * @brief 自定义1/sqrt(x),速度更快
- *
- * @param x x
- * @return float
- */
-static float invSqrt(float x)
+static uint8_t NormalizeQuaternion(float q[4])
 {
-    float halfx = 0.5f * x;
-    float y = x;
-    long i = *(long *)&y;
-    i = 0x5f375a86 - (i >> 1);
-    y = *(float *)&i;
-    y = y * (1.5f - (halfx * y * y));
-    return y;
+    float norm = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(norm > 0.0f))
+    {
+        return 0;
+    }
+    float inv_norm = 1.0f / norm;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        q[i] *= inv_norm;
+    }
+    return 1;
+}
+
+static float Norm3(const float v[3])
+{
+    return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+static void RotateAccelWithGyro(const float accel[3], float dt, float rotated[3])
+{
+    const float *gyro = QEKF_INS.Gyro;
+    // 一阶近似：机体旋转时，重力在机体系中的变化为 -ω × a。
+    rotated[0] = accel[0] - dt * (gyro[1] * accel[2] - gyro[2] * accel[1]);
+    rotated[1] = accel[1] - dt * (gyro[2] * accel[0] - gyro[0] * accel[2]);
+    rotated[2] = accel[2] - dt * (gyro[0] * accel[1] - gyro[1] * accel[0]);
+}
+
+static void UpdateAccelerometer(const float accel[3], float dt)
+{
+    QEKF_INS.accl_norm = Norm3(accel);
+    QEKF_INS.gyro_norm = Norm3(QEKF_INS.Gyro);
+    float norm_error = fabsf(QEKF_INS.accl_norm - kGravity);
+    float disturbance = (norm_error - kAccelNormSoftLimit) / (kAccelNormHardLimit - kAccelNormSoftLimit);
+    if (QEKF_INS.UpdateCount)
+    {
+        float predicted_accel[3];
+        RotateAccelWithGyro(last_accel, dt, predicted_accel);
+        const float delta[3] = {accel[0] - predicted_accel[0], accel[1] - predicted_accel[1],
+                                accel[2] - predicted_accel[2]};
+        float jerk = Norm3(delta) / dt;
+        float jerk_disturbance = (jerk - kAccelJerkSoftLimit) / (kAccelJerkHardLimit - kAccelJerkSoftLimit);
+        disturbance = fmaxf(disturbance, jerk_disturbance);
+    }
+    memcpy(last_accel, accel, sizeof(last_accel));
+
+    // 瞬时冲击立即降权，可信度随时间恢复，避免周期性冲击在过零点重新进入滤波器。
+    accel_disturbance = fminf(1.0f, fmaxf(disturbance, fmaxf(0.0f, accel_disturbance - dt / kAccelRecoveryTime)));
+    accel_trust = 1.0f - accel_disturbance;
+    QEKF_INS.StableFlag = accel_trust >= 0.9f && QEKF_INS.gyro_norm < 0.3f;
+    if (!(accel_trust > 0.0f))
+    {
+        accel_initialized = 0;
+        return;
+    }
+
+    if (!accel_initialized)
+    {
+        memcpy(QEKF_INS.Accel, accel, sizeof(QEKF_INS.Accel));
+        accel_initialized = 1;
+    }
+    else
+    {
+        float predicted_accel[3];
+        RotateAccelWithGyro(QEKF_INS.Accel, dt, predicted_accel);
+        float weight = dt * accel_trust / (dt + QEKF_INS.accLPFcoef);
+        for (uint8_t i = 0; i < 3; ++i)
+        {
+            QEKF_INS.Accel[i] = predicted_accel[i] + weight * (accel[i] - predicted_accel[i]);
+        }
+    }
+
+    float filtered_norm = Norm3(QEKF_INS.Accel);
+    if (!(filtered_norm > 0.0f))
+    {
+        accel_trust = 0.0f;
+        QEKF_INS.StableFlag = 0;
+        accel_initialized = 0;
+        return;
+    }
+    float inv_norm = 1.0f / filtered_norm;
+    for (uint8_t i = 0; i < 3; ++i)
+    {
+        QEKF_INS.IMU_QuaternionEKF.MeasuredVector[i] = QEKF_INS.Accel[i] * inv_norm;
+    }
+}
+
+static float WrapDegrees(float angle)
+{
+    if (angle > 180.0f)
+    {
+        return angle - 360.0f;
+    }
+    if (angle < -180.0f)
+    {
+        return angle + 360.0f;
+    }
+    return angle;
+}
+
+void IMU_QuaternionToEuler(const float q[4], const float previous[3], float angles[3])
+{
+    // 齐次旋转矩阵公式。保持框架的 ZYX 约定：Yaw=Z，Pitch=X，Roll=Y。
+    float r00 = q[0] * q[0] + q[1] * q[1] - q[2] * q[2] - q[3] * q[3];
+    float r10 = 2.0f * (q[0] * q[3] + q[1] * q[2]);
+    float r20 = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+    float r21 = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+    float r22 = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
+    float cos_roll = sqrtf(r00 * r00 + r10 * r10);
+    angles[0] = atan2f(r10, r00) * kRadiansToDegrees;
+    angles[1] = atan2f(r21, r22) * kRadiansToDegrees;
+    angles[2] = atan2f(-r20, cos_roll) * kRadiansToDegrees;
+
+    if (previous != NULL)
+    {
+        const float alternate[3] = {WrapDegrees(angles[0] + 180.0f), WrapDegrees(angles[1] + 180.0f),
+                                    copysignf(180.0f, angles[2]) - angles[2]};
+        float primary_distance = 0.0f;
+        float alternate_distance = 0.0f;
+        for (uint8_t i = 0; i < 3; ++i)
+        {
+            float primary_delta = WrapDegrees(angles[i] - previous[i]);
+            float alternate_delta = WrapDegrees(alternate[i] - previous[i]);
+            primary_distance += primary_delta * primary_delta;
+            alternate_distance += alternate_delta * alternate_delta;
+        }
+        if (alternate_distance < primary_distance)
+        {
+            memcpy(angles, alternate, sizeof(alternate));
+        }
+    }
+
+    const float singularity_cosine = previous != NULL ? 1e-3f : 1e-6f;
+    if (cos_roll < singularity_cosine)
+    {
+        // 中间轴接近 ±90° 时，只能稳定地提取 Yaw 与 Pitch 的组合。
+        float r01 = 2.0f * (q[1] * q[2] - q[0] * q[3]);
+        float r11 = q[0] * q[0] - q[1] * q[1] + q[2] * q[2] - q[3] * q[3];
+        angles[1] = previous != NULL ? previous[1] : 0.0f;
+        float combined = atan2f(-r01, r11) * kRadiansToDegrees;
+        angles[0] = WrapDegrees(combined + copysignf(1.0f, -r20) * angles[1]);
+    }
 }

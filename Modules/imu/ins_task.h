@@ -30,8 +30,8 @@ typedef struct {
   float Accel[3];  // 三个轴的加速度数据 [0]-X方向 [1]-Y方向 [2]-Z方向 单位: m/s^2
   // float Ang_accel[3]; // 加角速度数据
 
-  float Roll;           // 横滚角(绕X轴旋转) 单位: °
-  float Pitch;          // 俯仰角(绕Y轴旋转) 单位: °
+  float Roll;           // 绕 Y 轴的 ZYX 中间角，INS 按上一拍选支，单位: °
+  float Pitch;          // 绕 X 轴的 ZYX 欧拉角，单位: °
   float Yaw;            // 偏航角(绕Z轴旋转) 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度，可用于多圈控制 单位: °
 } attitude_t;  // 最终解算得到的角度,以及yaw转动的总角度(方便多圈控制)。姿态信息包括三轴角速度、三轴加速度和欧拉角姿态
@@ -58,8 +58,8 @@ typedef struct {
   float Accel[3];  // 加速度计原始测量加速度 [0]-X方向 [1]-Y方向 [2]-Z方向 单位: m/s^2
 
   // 姿态解算结果
-  float Roll;           // 解算得到的横滚角 单位: °
-  float Pitch;          // 解算得到的俯仰角 单位: °
+  float Roll;           // 绕 Y 轴的 ZYX 中间角，跨 ±90° 时可选等价解，单位: °
+  float Pitch;          // 绕 X 轴的 ZYX 欧拉角，单位: °
   float Yaw;            // 解算得到的偏航角 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度 单位: °
 
@@ -121,7 +121,7 @@ uint8_t INS_GetAttitude(attitude_t *attitude);
 void QuaternionUpdate(float *q, float gx, float gy, float gz, float dt);
 
 /**
- * @brief 四元数转换成欧拉角 ZYX
+ * @brief 四元数转换成 ZYX 欧拉角主值，顺序为 Yaw(Z)、Pitch(X)、Roll(Y)
  *
  * @param q
  * @param Yaw

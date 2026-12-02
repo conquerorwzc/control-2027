@@ -71,5 +71,7 @@ extern float chiSquare;
 extern float ChiSquareTestThreshold;
 void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float process_noise2, float measure_noise, float lambda, float lpf);
 void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, float az, float dt);
+// 角度顺序为 Yaw(Z), Pitch(X), Roll(Y)。previous 为 NULL 时返回 ZYX 主值。
+void IMU_QuaternionToEuler(const float q[4], const float previous[3], float angles[3]);
 
 #endif

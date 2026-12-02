@@ -58,28 +58,33 @@ static void IMU_Temperature_Ctrl(void) {
   IMUPWMSet(float_constrain(float_rounding(TempCtrl.Output), 0, UINT32_MAX));
 }
 
-// 使用加速度计的数据初始化Roll和Pitch,而Yaw置0,这样可以避免在初始时候的姿态估计误差
+// 用平均加速度确定初始重力方向，选择将测量方向转到导航系 +Z 的最短旋转。
 static void InitQuaternion(float *init_q4) {
   float acc_init[3] = {0};
-  float gravity_norm[3] = {0, 0, 1};  // 导航系重力加速度矢量,归一化后为(0,0,1)
-  float axis_rot[3] = {0};            // 旋转轴
   // 读取100次加速度计数据,取平均值作为初始值
   for (uint8_t i = 0; i < 100; ++i) {
     BMI088_Read(&BMI088);
     IMU_Param_Correction(&IMU_Param, BMI088.Gyro, BMI088.Accel);
-    acc_init[X] += BMI088.Accel[X];  // X轴不变
-    acc_init[Y] += BMI088.Accel[Y];  // Y轴取反
-    acc_init[Z] += BMI088.Accel[Z];  // Z轴取反
+    acc_init[X] += BMI088.Accel[X];
+    acc_init[Y] += BMI088.Accel[Y];
+    acc_init[Z] += BMI088.Accel[Z];
     DWT_Delay(0.001);
   }
-  for (uint8_t i = 0; i < 3; ++i) acc_init[i] /= 100;
-  Norm3d(acc_init);
-  // 计算原始加速度矢量和导航系重力加速度矢量的夹角
-  float angle = acosf(Dot3d(acc_init, gravity_norm));
-  Cross3d(acc_init, gravity_norm, axis_rot);
-  Norm3d(axis_rot);
-  init_q4[0] = cosf(angle / 2.0f);
-  for (uint8_t i = 0; i < 2; ++i) init_q4[i + 1] = axis_rot[i] * sinf(angle / 2.0f);  // 轴角公式,第三轴为0(没有z轴分量)
+
+  float horizontal = sqrtf(acc_init[X] * acc_init[X] + acc_init[Y] * acc_init[Y]);
+  init_q4[3] = 0.0f;
+  if (horizontal > 0.0f) {
+    float half_angle = 0.5f * atan2f(horizontal, acc_init[Z]);
+    float axis_scale = sinf(half_angle) / horizontal;
+    init_q4[0] = cosf(half_angle);
+    init_q4[1] = acc_init[Y] * axis_scale;
+    init_q4[2] = -acc_init[X] * axis_scale;
+  } else {
+    // 倒置时可以绕任一水平轴转 180°，固定选用 X 轴。
+    init_q4[0] = acc_init[Z] < 0.0f ? 0.0f : 1.0f;
+    init_q4[1] = acc_init[Z] < 0.0f ? 1.0f : 0.0f;
+    init_q4[2] = 0.0f;
+  }
 }
 
 __attribute__((noreturn)) void StartINSTASK(void const *argument) {
@@ -347,7 +352,7 @@ void EarthFrameToBodyFrame(const float *vecEF, float *vecBF, float *q) {
  */
 static void IMU_Param_Correction(IMU_Init_Config_s *param, float gyro[3], float accel[3]) {
   static float lastYawOffset, lastPitchOffset, lastRollOffset;
-  static float c_11, c_12, c_13, c_21, c_22, c_23, c_31, c_32, c_33;
+  static float c_11 = 1.0f, c_12, c_13, c_21, c_22 = 1.0f, c_23, c_31, c_32, c_33 = 1.0f;
   float cosPitch, cosYaw, cosRoll, sinPitch, sinYaw, sinRoll;
 
   if (fabsf(param->Yaw - lastYawOffset) > 0.001f || fabsf(param->Pitch - lastPitchOffset) > 0.001f ||
@@ -419,9 +424,11 @@ void QuaternionUpdate(float *q, float gx, float gy, float gz, float dt) {
  * @brief        Convert quaternion to eular angle
  */
 void QuaternionToEularAngle(float *q, float *Yaw, float *Pitch, float *Roll) {
-  *Yaw = atan2f(2.0f * (q[0] * q[3] + q[1] * q[2]), 2.0f * (q[0] * q[0] + q[1] * q[1]) - 1.0f) * 57.295779513f;
-  *Pitch = atan2f(2.0f * (q[0] * q[1] + q[2] * q[3]), 2.0f * (q[0] * q[0] + q[3] * q[3]) - 1.0f) * 57.295779513f;
-  *Roll = asinf(2.0f * (q[0] * q[2] - q[1] * q[3])) * 57.295779513f;
+  float angles[3];
+  IMU_QuaternionToEuler(q, NULL, angles);
+  *Yaw = angles[0];
+  *Pitch = angles[1];
+  *Roll = angles[2];
 }
 
 /**
