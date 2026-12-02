@@ -104,17 +104,15 @@ static void SentryRefereeSend()
     sentry_cmd.fields.activate_power_rune = 1;
 }
 
-static float RemoteChannelToSpeed(int16_t channel, float max_speed)
+static float RemoteChannelToSpeed(int16_t channel, float max_speed, float deadband)
 {
+    if (channel >= -deadband && channel <= deadband)
+        return 0.0f;
+
     float normalized = (float)channel / REMOTE_CHANNEL_MAX;
     return normalized * max_speed;
 }
 
-static float RemoteDialToWz(int16_t dial)
-{
-    if (dial >= -REMOTE_DIAL_DEADBAND && dial <= REMOTE_DIAL_DEADBAND)  return 0.0f;
-    return -RemoteChannelToSpeed(dial, REMOTE_ROTATEMAX);
-}
 // 导航指令由云台板经 CAN2 0x210 的 nav_* 字段转发过来(导航小电脑接在云台板 USART1),
 // 导航和两种遥控共用三轴指令入口，保存本周期指令是否有效。
 // 参数用标量而非结构体指针, 这样 Send_Data_RC / Send_Data_RC_NEW 两种变体都能复用。
@@ -175,12 +173,13 @@ static void RemoteControlSet()
     if (robot->control_mode == MANUAL_MODE) // 手动控制，遥控器控制量
     {
         chassis_ctrl_cmd->vx = RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l1,
-                                                    REMOTE_SPEEDMAX); // 前进为 +x
+                                                    REMOTE_SPEEDMAX, 0.0f); // 前进为 +x
         chassis_ctrl_cmd->vy = -RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l_,
-                                                     REMOTE_SPEEDMAX); // 左移为 +y
+                                                     REMOTE_SPEEDMAX, 0.0f); // 左移为 +y
         // 右拨杆[中]/[上]: 底盘系; 其余情况: 云台系(以云台指向为前方, 由底盘任务按云台角度旋转)
         chassis_ctrl_cmd->cmd_frame = chassis_frame_cmd ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
-        chassis_ctrl_cmd->wz = RemoteDialToWz(rc_data[TEMP].rc.dial);
+        chassis_ctrl_cmd->wz = -RemoteChannelToSpeed(rc_data[TEMP].rc.dial,
+                                                  REMOTE_ROTATEMAX, REMOTE_DIAL_DEADBAND);
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
     {
@@ -205,9 +204,10 @@ static void RemoteControlSet()
     // 新遥控同样直接生成 SI 目标速度。
     if (robot->control_mode == MANUAL_MODE) // 手动控制，遥控器控制量
     {
-        vx_initial = RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l1, REMOTE_SPEEDMAX);  // 前进为 +x
-        vy_initial = -RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l_, REMOTE_SPEEDMAX); // 左移为 +y
-        chassis_ctrl_cmd->wz = RemoteDialToWz(vt13_rc_data->rc.dial);
+        vx_initial = RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l1, REMOTE_SPEEDMAX, 0.0f);  // 前进为 +x
+        vy_initial = -RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l_, REMOTE_SPEEDMAX, 0.0f); // 左移为 +y
+        chassis_ctrl_cmd->wz = -RemoteChannelToSpeed(vt13_rc_data->rc.dial,
+                                                  REMOTE_ROTATEMAX, REMOTE_DIAL_DEADBAND);
         auto_mode_time = time;
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
@@ -283,7 +283,8 @@ static void EmergencyHandler()
 // 手动与导航共用：旋转指令进入死区后，等待实测角速度稳定再锁定当前航向。
 static void YawHoldControlSet()
 {
-    static uint8_t active = 0;
+    static uint8_t active = 0; // 跨周期记录是否已锁定航向，避免重复更新目标角度和清空 PID。
+    CalcOffsetAngle();
     if (chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
         (robot->control_mode == NAVIGATOR_MODE && !nav_cmd_valid))
     {
@@ -293,7 +294,9 @@ static void YawHoldControlSet()
 
     // cmd_frame 统一由 RemoteControlSet() 决定(右[中]=云台系, 右[上]=底盘系, 导航=底盘系),
     // 这里不再改写, 否则锁航向时会把右[中]的云台系冲回底盘系。
-    if (fabsf(chassis_ctrl_cmd->wz) >= 0.05f || !robot->chassis->chassis_IMU->init)
+    // 实测角速度只在首次锁定前检查，已锁定时允许 PID 产生纠偏角速度。
+    if (fabsf(chassis_ctrl_cmd->wz) >= 0.05f || !robot->chassis->chassis_IMU->init ||
+        (!active && (robot->chassis->speed == NULL || fabsf(robot->chassis->speed->fused.wz) >= 0.1f)))
     {
         active = 0;
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
@@ -302,12 +305,6 @@ static void YawHoldControlSet()
     chassis_ctrl_cmd->wz = 0.0f;
     if (!active)
     {
-
-        if (robot->chassis->speed == NULL || fabsf(robot->chassis->speed->fused.wz) >= 0.1f)
-        {
-            chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-            return;
-        }
         chassis_ctrl_cmd->yaw_hold_ref = robot->chassis->chassis_IMU->YawTotalAngle;
         PIDClear(&robot->chassis->yaw_hold_pid);
         active = 1;
@@ -526,13 +523,12 @@ void RobotInit()
     chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
 }
 
-/* 机器人核心控制任务,200Hz频率运行(必须高于视觉发频率) */
-void RobotCMDTask()
+static void DualBoardCommUpdate()
 {
     static float last_rc_dualboard_time = 0.0f;
     static uint8_t rc_dualboard_first_run = 1;
     time = DWT_GetTimeline_s();
-    // 双板数据按100Hz更新，其他安全逻辑维持高频
+    // 双板数据每 12 ms 更新一次，首次调用立即发送。
     if (rc_dualboard_first_run || (time - last_rc_dualboard_time) >= 0.012f)
     {
         rc_dualboard_first_run = 0;
@@ -540,8 +536,13 @@ void RobotCMDTask()
         Chassis_CANCommSend();
         // SentryRefereeSend();
     }
+}
+
+/* 机器人核心控制任务,200Hz频率运行(必须高于视觉发频率) */
+void RobotCMDTask()
+{
+    DualBoardCommUpdate();
     DualBoardCtrlSet();
-    CalcOffsetAngle();
     RemoteControlSet();
     // MouseKeySet();
     EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
@@ -550,10 +551,6 @@ void RobotCMDTask()
 
 void RobotTask()
 {
-#if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
-    GimbalTask();
-#endif
-#if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
     RobotCMDTask();
     // SuperCapControl();
     chassis_ctrl_cmd->max_power = 120;
@@ -565,5 +562,5 @@ void RobotTask()
     //     (int16_t)robot->referee_data->GameRobotState.chassis_power_limit,
     //     robot->referee_data->PowerHeatData.buffer_energy,
     //     robot->referee_data->GameRobotState.power_management_chassis_output);
-#endif
+
 }
