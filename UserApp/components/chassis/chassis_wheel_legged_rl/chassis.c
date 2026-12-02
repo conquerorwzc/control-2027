@@ -15,9 +15,9 @@ static bool startup_pose_ready;
 static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param_s *param)
 {
     leg->leg_param = param;
-    memcpy(leg->offset_rad, config->offset_rad, sizeof leg->offset_rad);
     for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
     {
+        leg->offset_rad[joint] = config->offset_rad[joint];
         Motor_Init_Config_s *motor_config = &config->joint_motor_config[joint];
         leg->joint_motor[joint] = DMMotorInit(motor_config);
         DMMotorStop(leg->joint_motor[joint]);
