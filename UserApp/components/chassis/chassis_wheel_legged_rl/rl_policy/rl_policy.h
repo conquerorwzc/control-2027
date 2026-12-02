@@ -8,7 +8,7 @@ typedef enum
     POLICY_P1_LOCOMOTION = 0,
     POLICY_P2_SPIN,
     POLICY_P3_JUMP,
-} PolicyModel;
+} PolicyType;
 
 typedef struct
 {
@@ -35,7 +35,7 @@ typedef struct
 {
     PolicyState state;
     const PolicyScales *scales;
-    PolicyModel model;
+    PolicyType type;
     bool history_ready;
     bool ready;
     float obs[27];
@@ -48,5 +48,5 @@ typedef struct
 
 float PolicyHipDeltaRad(float offset_rad, float encoder_rad);
 bool PolicyInit(PolicyInstance *policy);
-void PolicySelect(PolicyInstance *policy, PolicyModel model);
+void PolicySelect(PolicyInstance *policy, PolicyType type);
 bool PolicyRun(PolicyInstance *policy);

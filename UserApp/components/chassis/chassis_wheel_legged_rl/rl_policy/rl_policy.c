@@ -28,7 +28,7 @@ static float ObsClip(float value, float lower, float upper)
 bool PolicyInit(PolicyInstance *policy)
 {
     policy->ready = false;
-    policy->model = POLICY_P1_LOCOMOTION;
+    policy->type = POLICY_P1_LOCOMOTION;
     policy->scales = &p1_scales;
     policy->history_ready = false;
     memset(policy->state.action, 0, sizeof(policy->state.action));
@@ -159,18 +159,18 @@ static bool RunP3Jump(PolicyState *state)
     return false;
 }
 
-void PolicySelect(PolicyInstance *policy, PolicyModel model)
+void PolicySelect(PolicyInstance *policy, PolicyType type)
 {
-    if (policy->model == model)
+    if (policy->type == type)
         return;
-    policy->model = model;
+    policy->type = type;
     policy->history_ready = false;
     memset(policy->state.action, 0, sizeof(policy->state.action));
 }
 
 bool PolicyRun(PolicyInstance *policy)
 {
-    switch (policy->model)
+    switch (policy->type)
     {
         case POLICY_P1_LOCOMOTION: return RunP1Locomotion(policy);
         case POLICY_P2_SPIN: return RunP2Spin(&policy->state);

@@ -38,11 +38,6 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
     return chassis;
 }
 
-static void ChassisUpdate(void)
-{
-    for (unsigned side = 0; side < LEG_COUNT; ++side)
-        UpdateLegKinematic(&chassis->leg[side]);
-}
 
 static void ChassisActuate(void)
 {
@@ -76,7 +71,7 @@ static void ClearMotorPID(Motor_Controller_s *controller)
     PIDClear(&controller->current_PID);
 }
 
-static void ChassisUpdatePolicyState(void)
+static void UpdatePolicyState(void)
 {
     PolicyState *state = &chassis->policy.state;
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
@@ -105,8 +100,9 @@ static void ChassisUpdatePolicyState(void)
 
 void ChassisTask(void)
 {
-    ChassisUpdate();
-    ChassisUpdatePolicyState();
+    UpdateLegKinematic(&chassis->leg[LEFT]);
+    UpdateLegKinematic(&chassis->leg[RIGHT]);
+    UpdatePolicyState();
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     switch (cmd->chassis_mode)
     {
