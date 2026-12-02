@@ -98,6 +98,7 @@ JLinkLog.txt
 # IDE / Editor
 .history/
 /.idea/*.iml
+/.idea/editor.xml
 
 # macOS
 .DS_Store
