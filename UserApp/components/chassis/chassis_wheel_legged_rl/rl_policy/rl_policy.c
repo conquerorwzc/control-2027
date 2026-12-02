@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// p1_flat_1127/model_1000, training commit 308b19b.
+// P1 obs v4：缩放系数与导出策略的 policy_meta.yaml 一致。
 static const PolicyScales p1_scales = {
     .command = {3.0f, 1.0f, 0.5f, 5.0f},
     .gyro = 0.5f, .gravity = 1.0f, .hip_position = 1.0f,

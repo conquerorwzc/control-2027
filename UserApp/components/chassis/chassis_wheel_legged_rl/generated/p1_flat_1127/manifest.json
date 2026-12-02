@@ -1,0 +1,33 @@
+{
+  "run": "p1_flat_1127_yaw020",
+  "checkpoint": "model_6600.pt",
+  "checkpoint_step": 6600,
+  "checkpoint_sha256": "a18d779ff1de4a9c25e455c6545fcb0fcc9396a447a2015707b87d6ed9ffc729",
+  "graph": "p1_flat_chassis.onnx",
+  "onnx_sha256": "32c374fdd8fd6f2080177193aa30cf028e580973e77613f513704ef548ecdc56",
+  "task": "p1-flat",
+  "training_git_commit": "448abf0d0b904f392d4f265098040c8a532ace87",
+  "observation_version": 4,
+  "inputs": {
+    "obs": [
+      1,
+      27
+    ],
+    "obs_history": [
+      1,
+      130
+    ]
+  },
+  "outputs": {
+    "actions": [
+      1,
+      6
+    ]
+  },
+  "dtype": "float32",
+  "opset": 17,
+  "inference_validator": "ONNX ReferenceEvaluator vs PyTorch",
+  "comparison_cases": 128,
+  "inference_max_abs_error": 2.086162567138672E-06,
+  "deployment": "inference_only_not_hardware_validated"
+}

@@ -4,6 +4,8 @@ add_compile_definitions(CHASSIS_BOARD FRICTION_NUM=2 USE_CUBE_AI ROBOT_TYPE_whee
 
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE})
+set(P1_NETWORK_DIR "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/generated/p1_flat_1127/cubeai")
+include_directories(BEFORE "${P1_NETWORK_DIR}")
 
 set(X_CUBE_AI_ROOT
     "$ENV{USERPROFILE}/STM32Cube/Repository/Packs/STMicroelectronics/X-CUBE-AI/10.2.1"
@@ -23,4 +25,9 @@ file(GLOB_RECURSE ROBOT_SOURCES
         "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/*.c"
 )
 
-list(APPEND SOURCES ${ROBOT_SOURCES})
+# Link the generated P1 network exactly once.
+list(FILTER ROBOT_SOURCES EXCLUDE REGEX "/generated/")
+list(APPEND SOURCES ${ROBOT_SOURCES}
+     "${P1_NETWORK_DIR}/shu_p1_1127.c"
+     "${P1_NETWORK_DIR}/shu_p1_1127_data.c"
+     "${P1_NETWORK_DIR}/shu_p1_1127_data_params.c")

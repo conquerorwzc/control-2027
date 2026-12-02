@@ -3,7 +3,7 @@
   ******************************************************************************
   * @file    shu_p1_1127_config.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-01T20:50:06+0800
+  * @date    2026-12-02T22:26:59+0800
   * @brief   AI Tool Automatic Code Generator for Custom Layers Implementation
   ******************************************************************************
   * @attention
@@ -16,15 +16,6 @@
   * If no LICENSE file comes with this software, it is provided AS-IS.
   ******************************************************************************
   */
-
-/*
- * 生成工具与接口版本
- * 这里记录 ST Edge AI Core 2.2.0 的工具版本和 Runtime 接口版本。
- * 这些版本号与训练观测版本 obs v4 分别描述不同接口。
- * 模型 .c、配套数据、ST 头文件和运行库需要配套使用。
- * 这里的版本宏用于生成代码与 ST Runtime 的兼容性检查。
- * 本中文注释为阅读补充，重新生成时需重新补注释。
- */
 
 #ifndef AI_SHU_P1_1127_CONFIG_H
 #define AI_SHU_P1_1127_CONFIG_H
