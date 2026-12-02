@@ -1,4 +1,6 @@
 #include "chassis.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "general_def.h"
 #include "ins_task.h"
 #include "kinematics.h"
@@ -10,6 +12,7 @@
 
 static ChassisInstance *chassis;
 static unsigned policy_phase;
+static bool motor_ref_ready;
 
 static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param_s *param)
 {
@@ -39,8 +42,16 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 }
 
 
-static void ChassisActuate(const float motor_ref[6])
+void ChassisSendMotor(void)
 {
+    // 与 RobotTask 发布新目标、关断清 PID 互斥；仍允许 CAN 反馈中断。
+    vTaskSuspendAll();
+    if (!motor_ref_ready)
+    {
+        xTaskResumeAll();
+        return;
+    }
+    const float *motor_ref = chassis->chassis_ctrl_cmd.motor_ref;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
@@ -58,6 +69,7 @@ static void ChassisActuate(const float motor_ref[6])
                           leg_ref[JOINT_COUNT] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE);
         DJIMotorEnable(leg->wheel_motor);
     }
+    xTaskResumeAll();
 }
 
 static void ClearMotorPID(Motor_Controller_s *controller)
@@ -110,6 +122,7 @@ void ChassisTask(void)
         case CHASSIS_JUMP: requested_type = POLICY_P3_JUMP; break;
         case CHASSIS_POWER_OFF:
         default:
+            motor_ref_ready = false;
             for (unsigned side = 0; side < LEG_COUNT; ++side)
             {
                 LegInstance *leg = &chassis->leg[side];
@@ -128,7 +141,16 @@ void ChassisTask(void)
     }
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
-    if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref))
-        ChassisActuate(cmd->motor_ref);
+    if (policy_phase == 0)
+    {
+        float next_ref[6];
+        if (PolicyRun(&chassis->policy, next_ref))
+        {
+            vTaskSuspendAll();
+            memcpy(cmd->motor_ref, next_ref, sizeof(next_ref));
+            motor_ref_ready = true;
+            xTaskResumeAll();
+        }
+    }
     policy_phase = (policy_phase + 1) % 5;
 }
