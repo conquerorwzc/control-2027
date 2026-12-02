@@ -72,6 +72,9 @@ __attribute__((noreturn)) void StartDAEMONTASK(void const *argument) {
   static float daemon_dt;
   static float daemon_start;
   BuzzerInit();
+#ifdef ROBOT_TYPE_wheel_legged_rl
+  BuzzerBeep(2);  // 开机提示，实际播放由下方 BuzzerTask 驱动。
+#endif
   LOGINFO("[freeRTOS] Daemon Task Start");
   for (;;) {
     // 100Hz

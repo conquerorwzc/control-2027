@@ -5,13 +5,13 @@
 static Chassis_Init_Config_s chassis_init_config = {
     .imu_config = {
         .flag = 1,
-        .offset_flag = 0,  // 启动时静止，在线标定陀螺仪零偏。
+        .offset_flag = 1,  // 启动时静止，离线标定陀螺仪零偏。
         .scale = {1.0f, 1.0f, 1.0f},
         // TODO：核对安装角，使修正后的坐标为 x前、y左、z上。
         .Yaw = 0.0f,
-        .Pitch = 0.0f,
+        .Pitch = 180.0f,
         .Roll = 0.0f,
-        .CenterOffset = {0.0f, 0.0f, 0.0f},  // TODO：测量杆臂，单位 m。
+        .GyroOffset = {0.00100411696f, -0.00261861901f, -0.000968750101f},
     },
     .leg_param = {
         .first_m = 0.210f,
