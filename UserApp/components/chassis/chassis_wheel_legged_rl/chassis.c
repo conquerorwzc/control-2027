@@ -1,6 +1,4 @@
 #include "chassis.h"
-#include "FreeRTOS.h"
-#include "task.h"
 #include "general_def.h"
 #include "ins_task.h"
 #include "kinematics.h"
@@ -42,16 +40,8 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 }
 
 
-void ChassisSendMotor(void)
+static void SendMotor(const float motor_ref[6])
 {
-    // 与 RobotTask 发布新目标、关断清 PID 互斥；仍允许 CAN 反馈中断。
-    vTaskSuspendAll();
-    if (!motor_ref_ready)
-    {
-        xTaskResumeAll();
-        return;
-    }
-    const float *motor_ref = chassis->chassis_ctrl_cmd.motor_ref;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
@@ -69,7 +59,6 @@ void ChassisSendMotor(void)
                           leg_ref[JOINT_COUNT] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE);
         DJIMotorEnable(leg->wheel_motor);
     }
-    xTaskResumeAll();
 }
 
 static void ClearMotorPID(Motor_Controller_s *controller)
@@ -141,16 +130,9 @@ void ChassisTask(void)
     }
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
-    if (policy_phase == 0)
-    {
-        float next_ref[6];
-        if (PolicyRun(&chassis->policy, next_ref))
-        {
-            vTaskSuspendAll();
-            memcpy(cmd->motor_ref, next_ref, sizeof(next_ref));
-            motor_ref_ready = true;
-            xTaskResumeAll();
-        }
-    }
+    if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref))
+        motor_ref_ready = true;
     policy_phase = (policy_phase + 1) % 5;
+    if (motor_ref_ready)
+        SendMotor(cmd->motor_ref);
 }

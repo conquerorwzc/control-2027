@@ -61,9 +61,6 @@ __attribute__((noreturn)) void StartMOTORTASK(void const *argument) {
   LOGINFO("[freeRTOS] MOTOR Task Start");
   for (;;) {
     motor_start = DWT_GetTimeline_ms();
-#ifdef WHEEL_LEGGED_RL
-    ChassisSendMotor();
-#endif
     MotorControlTask();
     motor_dt = DWT_GetTimeline_ms() - motor_start;
     if (motor_dt > 2) LOGERROR("[freeRTOS] MOTOR Task is being DELAY! dt = [%f]", &motor_dt);
