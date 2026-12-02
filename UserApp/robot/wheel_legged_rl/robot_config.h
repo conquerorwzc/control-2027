@@ -8,7 +8,7 @@ static Chassis_Init_Config_s chassis_init_config = {
         .offset_flag = 1,  // 启动时静止，离线标定陀螺仪零偏。
         .scale = {1.0f, 1.0f, 1.0f},
         // TODO：核对安装角，使修正后的坐标为 x前、y左、z上。
-        .Yaw = 0.0f,
+        .Yaw = -90.0f,
         .Pitch = 180.0f,
         .Roll = 0.0f,
         .GyroOffset = {0.00100411696f, -0.00261861901f, -0.000968750101f},

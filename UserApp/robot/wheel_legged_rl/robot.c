@@ -33,23 +33,21 @@ static void EmergencyHandler(void)
         chassis_ctrl_cmd->vx_m_s = 0.0f;
         chassis_ctrl_cmd->vy_m_s = 0.0f;
         chassis_ctrl_cmd->wz_rad_s = 0.0f;
-        chassis_ctrl_cmd->actuators_enabled = false;
     }
 }
 
 void RobotInit(void)
 {
     robot = zmalloc(sizeof(*robot));
-    robot->rc_data = RemoteControlInit(&huart5);
     robot->chassis = ChassisInit(&chassis_init_config);
+    robot->rc_data = RemoteControlInit(&huart5);
     chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
 
     chassis_ctrl_cmd->vx_m_s = 0.0f;
     chassis_ctrl_cmd->vy_m_s = 0.0f;  // P1 保留横移输入，当前填零。
     chassis_ctrl_cmd->wz_rad_s = 0.0f;
-    chassis_ctrl_cmd->height_m = 0.32f;
+    chassis_ctrl_cmd->height_m = 0.30f;
     chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-    chassis_ctrl_cmd->actuators_enabled = false;
 }
 
 static void RobotCMDTask(void)
