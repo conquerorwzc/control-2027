@@ -41,12 +41,21 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 
 static void ChassisActuate(void)
 {
-    const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
+    Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
+    const PolicyInstance *policy = &chassis->policy;
+    // P1 训练的绝对目标范围，已经包含 0.05 rad 的边距。
+    static const float lower_rad[JOINT_COUNT] = {[FRONT] = -2.76f, [REAR] = -2.03f};
+    static const float upper_rad[JOINT_COUNT] = {[FRONT] = 1.78f, [REAR] = 2.51f};
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
+        const unsigned first_axis = side * (JOINT_COUNT + 1);
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
+            const unsigned axis = first_axis + joint;
+            const float cad_target = P1_DEFAULT_HIP_RAD + policy->state.action[axis] * policy->scales->action[axis];
+            cmd->joint_target_rad[side][joint] =
+                float_constrain(cad_target, lower_rad[joint], upper_rad[joint]) - P1_DEFAULT_HIP_RAD;
             DMMotorInstance *motor = leg->joint_motor[joint];
             const float angle_rad = motor->measure.total_angle;
             const float encoder_target = leg->offset_rad[joint] - cmd->joint_target_rad[side][joint];
@@ -55,6 +64,9 @@ static void ChassisActuate(void)
             DMMotorEnable(motor);
         }
 
+        const unsigned wheel_axis = first_axis + JOINT_COUNT;
+        cmd->wheel_target_rad_s[side] =
+            float_constrain(policy->state.action[wheel_axis] * policy->scales->action[wheel_axis], -68.0f, 68.0f);
         const float motor_target_deg_s =
             cmd->wheel_target_rad_s[side] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE;
         DJIMotorSetPIDRef(leg->wheel_motor, motor_target_deg_s);
@@ -104,11 +116,12 @@ void ChassisTask(void)
     UpdateLegKinematic(&chassis->leg[RIGHT]);
     UpdatePolicyState();
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
+    PolicyType requested_type;
     switch (cmd->chassis_mode)
     {
-        case CHASSIS_FLAT: PolicySelect(&chassis->policy, POLICY_P1_LOCOMOTION); break;
-        case CHASSIS_SPIN: PolicySelect(&chassis->policy, POLICY_P2_SPIN); break;
-        case CHASSIS_JUMP: PolicySelect(&chassis->policy, POLICY_P3_JUMP); break;
+        case CHASSIS_FLAT: requested_type = POLICY_P1_LOCOMOTION; break;
+        case CHASSIS_SPIN: requested_type = POLICY_P2_SPIN; break;
+        case CHASSIS_JUMP: requested_type = POLICY_P3_JUMP; break;
         case CHASSIS_POWER_OFF:
         default:
             for (unsigned side = 0; side < LEG_COUNT; ++side)
@@ -127,8 +140,9 @@ void ChassisTask(void)
             policy_phase = 0;
             return;
     }
-    if (policy_phase == 0)
-        (void)PolicyRun(&chassis->policy);
+    if (PolicySelect(&chassis->policy, requested_type))
+        policy_phase = 0;
+    if (policy_phase == 0 && PolicyRun(&chassis->policy))
+        ChassisActuate();
     policy_phase = (policy_phase + 1) % 5;
-    ChassisActuate();
 }

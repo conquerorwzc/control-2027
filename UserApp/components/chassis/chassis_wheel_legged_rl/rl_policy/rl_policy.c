@@ -3,6 +3,7 @@
 #include "general_def.h"
 #include "shu_p1_1127.h"
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 // p1_flat_1127/model_1000, training commit 308b19b.
@@ -16,8 +17,7 @@ static const PolicyScales p1_scales = {
 float PolicyHipDeltaRad(float offset_rad, float encoder_rad)
 {
     // 在 CAD 坐标下取主值，再减去 P1 的默认髋角。
-    const float default_rad = -0.12268558214f;
-    return remainderf(offset_rad - encoder_rad + default_rad, PI2) - default_rad;
+    return remainderf(offset_rad - encoder_rad + P1_DEFAULT_HIP_RAD, PI2) - P1_DEFAULT_HIP_RAD;
 }
 
 static float ObsClip(float value, float lower, float upper)
@@ -128,19 +128,16 @@ static bool RunP1Locomotion(PolicyInstance *policy)
     ai_i32 batches = ai_shu_p1_1127_run(policy->network, policy->inputs, policy->outputs);
 
     if (batches != 1)
-    {
-        policy->ready = false;
         return false;
-    }
 
     /* 检查六个结果，全部有效后再交给调用方。 */
     for (unsigned int i = 0; i < 6; ++i)
     {
-        if (!isfinite(action_buffer[i]))
-        {
-            policy->ready = false;
+        // Release 使用 -Ofast，直接检查 float32 指数，保留 NaN/Inf 判定。
+        uint32_t bits;
+        memcpy(&bits, &action_buffer[i], sizeof(bits));
+        if ((bits & 0x7f800000u) == 0x7f800000u)
             return false;
-        }
     }
 
     memcpy(policy->state.action, action_buffer, sizeof(policy->state.action));
@@ -159,13 +156,14 @@ static bool RunP3Jump(PolicyState *state)
     return false;
 }
 
-void PolicySelect(PolicyInstance *policy, PolicyType type)
+bool PolicySelect(PolicyInstance *policy, PolicyType type)
 {
     if (policy->type == type)
-        return;
+        return false;
     policy->type = type;
     policy->history_ready = false;
     memset(policy->state.action, 0, sizeof(policy->state.action));
+    return true;
 }
 
 bool PolicyRun(PolicyInstance *policy)
