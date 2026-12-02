@@ -10,7 +10,6 @@
 
 static ChassisInstance *chassis;
 static unsigned policy_phase;
-static bool startup_pose_ready;
 
 static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param_s *param)
 {
@@ -36,20 +35,11 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
     if (!PolicyInit(&chassis->policy))
         LOGERROR("CubeAI initialization failed");
     policy_phase = 0;
-    startup_pose_ready = false;
     return chassis;
 }
 
-static bool ChassisUpdate(void)
+static void ChassisUpdate(void)
 {
-    if (!startup_pose_ready)
-    {
-        for (unsigned side = 0; side < LEG_COUNT; ++side)
-            for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
-                if (chassis->leg[side].joint_motor[joint]->feed_cnt == 0)
-                    return false;
-    }
-
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
@@ -63,16 +53,6 @@ static bool ChassisUpdate(void)
         }
         UpdateLegKinematic(leg);
     }
-
-    if (!startup_pose_ready)
-    {
-        // 四髋有反馈后，用实车上电时的策略相对角初始化位置目标。
-        for (unsigned side = 0; side < LEG_COUNT; ++side)
-            memcpy(chassis->chassis_ctrl_cmd.joint_target_rad[side], &chassis->policy.state.hip_delta_rad[side * JOINT_COUNT],
-                   sizeof(chassis->chassis_ctrl_cmd.joint_target_rad[side]));
-        startup_pose_ready = true;
-    }
-    return true;
 }
 
 static void ChassisActuate(bool enabled)
@@ -133,8 +113,9 @@ static void ChassisUpdatePolicyState(void)
     }
 }
 
-static bool ChassisRunPolicy(void)
+void ChassisTask(void)
 {
+    ChassisUpdate();
     ChassisUpdatePolicyState();
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     switch (cmd->chassis_mode)
@@ -147,16 +128,11 @@ static bool ChassisRunPolicy(void)
             memset(chassis->policy.state.action, 0, sizeof(chassis->policy.state.action));
         default:
             policy_phase = 0;
-            return false;
+            ChassisActuate(false);
+            return;
     }
     if (policy_phase == 0)
         (void)PolicyRun(&chassis->policy);
     policy_phase = (policy_phase + 1) % 5;
-    return true;
-}
-
-void ChassisTask(void)
-{
-    const bool control_ready = ChassisUpdate() && ChassisRunPolicy();
-    ChassisActuate(control_ready && chassis->chassis_ctrl_cmd.actuators_enabled);
+    ChassisActuate(cmd->actuators_enabled);
 }
