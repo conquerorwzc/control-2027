@@ -55,7 +55,7 @@ static void ChassisUpdate(void)
     }
 }
 
-static void ChassisActuate(bool enabled)
+static void ChassisActuate(void)
 {
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
@@ -64,27 +64,17 @@ static void ChassisActuate(bool enabled)
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
             DMMotorInstance *motor = leg->joint_motor[joint];
-            if (enabled)
-            {
-                const float angle_rad = motor->measure.total_angle;
-                const float encoder_target = leg->offset_rad[joint] - cmd->joint_target_rad[side][joint];
-                const float error_rad = remainderf(encoder_target - angle_rad, PI2);
-                DMMotorSetPIDRef(motor, angle_rad + error_rad);
-                DMMotorEnable(motor);
-            }
-            else
-                DMMotorStop(motor);
+            const float angle_rad = motor->measure.total_angle;
+            const float encoder_target = leg->offset_rad[joint] - cmd->joint_target_rad[side][joint];
+            const float error_rad = remainderf(encoder_target - angle_rad, PI2);
+            DMMotorSetPIDRef(motor, angle_rad + error_rad);
+            DMMotorEnable(motor);
         }
 
-        if (enabled)
-        {
-            const float motor_target_deg_s =
-                cmd->wheel_target_rad_s[side] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE;
-            DJIMotorSetPIDRef(leg->wheel_motor, motor_target_deg_s);
-            DJIMotorEnable(leg->wheel_motor);
-        }
-        else
-            DJIMotorStop(leg->wheel_motor);
+        const float motor_target_deg_s =
+            cmd->wheel_target_rad_s[side] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE;
+        DJIMotorSetPIDRef(leg->wheel_motor, motor_target_deg_s);
+        DJIMotorEnable(leg->wheel_motor);
     }
 }
 
@@ -133,25 +123,25 @@ void ChassisTask(void)
         case CHASSIS_SPIN: PolicySelect(&chassis->policy, POLICY_P2_SPIN); break;
         case CHASSIS_JUMP: PolicySelect(&chassis->policy, POLICY_P3_JUMP); break;
         case CHASSIS_POWER_OFF:
-            ChassisActuate(false);
+        default:
             for (unsigned side = 0; side < LEG_COUNT; ++side)
             {
                 LegInstance *leg = &chassis->leg[side];
                 for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
+                {
+                    DMMotorStop(leg->joint_motor[joint]);
                     ClearMotorPID(&leg->joint_motor[joint]->motor_controller);
+                }
+                DJIMotorStop(leg->wheel_motor);
                 ClearMotorPID(&leg->wheel_motor->motor_controller);
             }
             chassis->policy.history_ready = false;
             memset(chassis->policy.state.action, 0, sizeof(chassis->policy.state.action));
             policy_phase = 0;
             return;
-        default:
-            policy_phase = 0;
-            ChassisActuate(false);
-            return;
     }
     if (policy_phase == 0)
         (void)PolicyRun(&chassis->policy);
     policy_phase = (policy_phase + 1) % 5;
-    ChassisActuate(cmd->actuators_enabled);
+    ChassisActuate();
 }

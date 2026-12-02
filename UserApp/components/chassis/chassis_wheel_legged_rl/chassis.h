@@ -38,7 +38,6 @@ typedef struct
     float wz_rad_s;
     float height_m;
     Chassis_Mode_e chassis_mode;
-    bool actuators_enabled;
     float joint_target_rad[LEG_COUNT][JOINT_COUNT]; // 策略默认姿态的相对目标角，rad
     float wheel_target_rad_s[LEG_COUNT];
     // float offset_angle; // 底盘朝向相对云台朝向的偏角，单位：度
