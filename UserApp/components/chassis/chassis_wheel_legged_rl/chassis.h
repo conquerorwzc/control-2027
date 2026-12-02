@@ -59,6 +59,7 @@ typedef struct
     float center_delta_rad;      // 标定姿态下前髋角减后髋角
     float min_leg_length_m;      // 腿长有效范围下限
     float max_leg_length_m;      // 腿长有效范围上限
+    float wheel_reduction_ratio;
 } Leg_Param_s;
 
 typedef struct
@@ -73,8 +74,6 @@ typedef struct
     Leg_Param_s leg_param;
     IMU_Init_Config_s imu_config;
     Leg_Init_Config_s leg_init_config[LEG_COUNT];
-    float wheel_target_limit_rad_s;
-    float wheel_motor_deg_s_per_rad_s;
 } Chassis_Init_Config_s;
 
 typedef struct
@@ -92,6 +91,7 @@ typedef struct
 {
     Chassis_Ctrl_Cmd_s chassis_ctrl_cmd;
     LegInstance leg[LEG_COUNT];
+    INS_t *imu;
     // SuperCapInstance *super_cap;
     // SuperCapMode super_cap_mode;
 } ChassisInstance;

@@ -1,18 +1,17 @@
 #include "chassis.h"
+#include "general_def.h"
+#include "ins_task.h"
+#include "kinematics.h"
 #include "shu_p1_1127.h"
 #include "shu_p1_1127_data.h"
+#include "user_lib.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
-#include "ins_task.h"
-#include "FreeRTOS.h"
-#include "task.h"
-#include "kinematics.h"
-#include "user_lib.h"
 
-static INS_t *ins;
 static ChassisInstance *chassis;
 static const Chassis_Init_Config_s *chassis_config;
+
 static PolicyState state;
 static bool policy_ready = false;
 static ai_handle network = AI_HANDLE_NULL;
@@ -33,30 +32,33 @@ static float ObsClip(float value, float lower, float upper)
     return fminf(fmaxf(value, lower), upper);
 }
 
+static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param_s *param)
+{
+    leg->leg_param = param;
+    for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
+    {
+        Motor_Init_Config_s *motor_config = &config->joint_motor_config[joint];
+        motor_config->controller_param_init_config.other_angle_feedback_ptr = &leg->joint_angle_rad[joint];
+        leg->joint_motor[joint] = DMMotorInit(motor_config);
+        DMMotorStop(leg->joint_motor[joint]);
+    }
+    leg->wheel_motor = DJIMotorInit(&config->wheel_motor_config);
+    DJIMotorStop(leg->wheel_motor);
+}
+
 ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
     chassis = zmalloc(sizeof(*chassis));
     chassis_config = config;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
-    {
-        LegInstance *leg = &chassis->leg[side];
-        leg->leg_param = &config->leg_param;
-        for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
-        {
-            Motor_Init_Config_s *motor_config = &config->leg_init_config[side].joint_motor_config[joint];
-            motor_config->controller_param_init_config.other_angle_feedback_ptr = &leg->joint_angle_rad[joint];
-            leg->joint_motor[joint] = DMMotorInit(motor_config);
-            DMMotorStop(leg->joint_motor[joint]);
-        }
-        leg->wheel_motor = DJIMotorInit(&config->leg_init_config[side].wheel_motor_config);
-        DJIMotorStop(leg->wheel_motor);
-    }
-    ins = INS_Init(&config->imu_config);
+        LegInit(&chassis->leg[side], &config->leg_init_config[side], &config->leg_param);
+
+    chassis->imu = INS_Init(&config->imu_config);
     history_ready = false;
     memset(state.action, 0, sizeof(state.action));
     const ai_handle activation_map[] = {AI_HANDLE_PTR(activations)};
 
-    ai_error error = ai_shu_p1_1127_create_and_init(&network,activation_map, NULL);
+    ai_error error = ai_shu_p1_1127_create_and_init(&network, activation_map, NULL);
     // 创建成功后，函数把网络句柄写进 network// 网络计算使用的 RAM 地址 // 使用生成文件里的内置权重
     if (error.type != AI_ERROR_NONE)
     {
@@ -85,7 +87,6 @@ static void ChassisUpdate(void)
 static void ChassisActuate(void)
 {
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
-    const float wheel_limit_rad_s = chassis_config->wheel_target_limit_rad_s;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
@@ -105,8 +106,9 @@ static void ChassisActuate(void)
 
         if (cmd->actuators_enabled)
         {
-            const float target_rad_s = float_constrain(cmd->wheel_target_rad_s[side], -wheel_limit_rad_s, wheel_limit_rad_s);
-            DJIMotorSetPIDRef(leg->wheel_motor, target_rad_s * chassis_config->wheel_motor_deg_s_per_rad_s);
+            const float motor_target_deg_s =
+                cmd->wheel_target_rad_s[side] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE;
+            DJIMotorSetPIDRef(leg->wheel_motor, motor_target_deg_s);
             DJIMotorEnable(leg->wheel_motor);
         }
         else
@@ -128,9 +130,7 @@ static void PolicyObsUpdate(const float base[26])
         /* 第一拍没有过去的数据，用第一帧填满五个位置。 */
         for (unsigned int i = 0; i < 5; ++i)
         {
-            memcpy(&obs_history[i * 26],
-                   base,
-                   26 * sizeof(float));
+            memcpy(&obs_history[i * 26], base, 26 * sizeof(float));
         }
 
         history_ready = true;
@@ -141,14 +141,10 @@ static void PolicyObsUpdate(const float base[26])
      * 丢掉最旧的一帧，后四帧往前移动。
      * 源地址和目标地址有重叠，因此使用 memmove。
      */
-    memmove(&obs_history[0],
-            &obs_history[26],
-            104 * sizeof(float));
+    memmove(&obs_history[0], &obs_history[26], 104 * sizeof(float));
 
     /* 最后一个位置写入当前帧。 */
-    memcpy(&obs_history[104],
-           base,
-           26 * sizeof(float));
+    memcpy(&obs_history[104], base, 26 * sizeof(float));
 }
 /* 输入为已经组帧、缩放完成的数据，输出为六维原始动作。 */
 static bool PolicyRun(const float obs[27], const float history[130], PolicyState *state)
@@ -199,23 +195,19 @@ static void PolicyObsBuild(const PolicyState *state)
 
     for (unsigned int i = 0; i < 3; ++i)
     {
-        base[4 + i] =
-            ObsClip(state->gyro_rad_s[i], -100.0f, 100.0f) * 0.5f;
+        base[4 + i] = ObsClip(state->gyro_rad_s[i], -100.0f, 100.0f) * 0.5f;
 
-        base[7 + i] =
-            ObsClip(state->gravity_b[i], -100.0f, 100.0f);
+        base[7 + i] = ObsClip(state->gravity_b[i], -100.0f, 100.0f);
     }
 
     for (unsigned int i = 0; i < 4; ++i)
     {
-        base[10 + i] =
-            ObsClip(state->hip_delta_rad[i], -100.0f, 100.0f);
+        base[10 + i] = ObsClip(state->hip_delta_rad[i], -100.0f, 100.0f);
     }
 
     for (unsigned int i = 0; i < 6; ++i)
     {
-        base[14 + i] =
-            ObsClip(state->velocity_rad_s[i], -200.0f, 200.0f) * 0.1f;
+        base[14 + i] = ObsClip(state->velocity_rad_s[i], -200.0f, 200.0f) * 0.1f;
 
         /* 此时 action 保存的是上一策略拍的原始输出。 */
         base[20 + i] = ObsClip(state->action[i], -100.0f, 100.0f);
@@ -225,24 +217,16 @@ void ChassisTask(void)
 {
     ChassisUpdate();
     ChassisActuate();
-    float gyro_rad_s[3];
-    float q[4];
     const float gravity_n[3] = {0.0f, 0.0f, -1.0f};
-
-    /* INS 由更高优先级任务更新，短临界区内取得同一次更新的数据。 */
-    taskENTER_CRITICAL();
-    memcpy(gyro_rad_s, ins->Gyro, sizeof(gyro_rad_s));
-    memcpy(q, ins->q, sizeof(q));
-    taskEXIT_CRITICAL();
 
     /*
      * TODO：通过实际转动核对 xyz 轴和正方向。
      * 安装修正在 INS 配置中统一完成，此处不再重复旋转。
      */
-    memcpy(state.gyro_rad_s, gyro_rad_s, sizeof(gyro_rad_s));
+    memcpy(state.gyro_rad_s, chassis->imu->Gyro, sizeof(state.gyro_rad_s));
 
     /* 单位重力来自姿态，不使用归一化加速度计代替。 */
-    EarthFrameToBodyFrame(gravity_n, state.gravity_b, q);
+    EarthFrameToBodyFrame(gravity_n, state.gravity_b, chassis->imu->q);
 
     /* TODO：接入最终运动指令和站高，填写 state.command。 */
     /* TODO：接入四髋反馈，完成方向/零点转换并减训练默认角。 */
