@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "dji_motor.h"
 #include "dmmotor.h"
+#include "rl_policy.h"
 
 
 #include "ins_task.h"
@@ -20,19 +21,14 @@ typedef enum
     JOINT_COUNT,
 } Chassis_Hip_Index_e;
 
-typedef struct
+typedef enum
 {
-    float command[4];       // vx、vy、wz、站高，单位 m/s、m/s、rad/s、m
-    float gyro_rad_s[3];    // 车体系 x、y、z 角速度
-    float gravity_b[3];     // 车体系单位重力，直立时 [0, 0, -1]
-    float hip_delta_rad[4];// 四髋实际角减默认角，左前、左后、右前、右后
-    float velocity_rad_s[6];// 左前、左后、左轮、右前、右后、右轮
-    float action[6];        // 最近一次成功推理的原始动作，供下一策略拍组帧
-} PolicyState;
-
-typedef struct
-{
-
+    CHASSIS_POWER_OFF = 0,
+    CHASSIS_FLAT,
+    CHASSIS_SPIN,
+    CHASSIS_JUMP,
+    CHASSIS_JUMP_RECOVER,
+    CHASSIS_AUTO_RECOVER,
 } Chassis_Mode_e;
 
 typedef struct
@@ -90,6 +86,7 @@ typedef struct
 typedef struct
 {
     Chassis_Ctrl_Cmd_s chassis_ctrl_cmd;
+    PolicyInstance policy;
     LegInstance leg[LEG_COUNT];
     INS_t *imu;
     // SuperCapInstance *super_cap;

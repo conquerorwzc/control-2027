@@ -95,7 +95,8 @@ __attribute__((noreturn)) void StartROBOTTASK(void const *argument) {
     robot_start = DWT_GetTimeline_ms();
     RobotTask();
     robot_dt = DWT_GetTimeline_ms() - robot_start;
+    // TODO：上板记录含推理拍的 robot_dt 峰值，确认每拍均在 2 ms 内完成后改用 vTaskDelayUntil。
     if (robot_dt > 1) LOGERROR("[freeRTOS] ROBOT core Task is being DELAY! dt = [%f]", &robot_dt);
-    osDelay(1);
+    osDelay(2);
   }
 }

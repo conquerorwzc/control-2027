@@ -1,0 +1,172 @@
+#include "rl_policy.h"
+
+#include "shu_p1_1127.h"
+#include <math.h>
+#include <string.h>
+
+// p1_flat_1127/model_1000, training commit 308b19b.
+static const PolicyScales p1_scales = {
+    .command = {3.0f, 1.0f, 0.5f, 5.0f},
+    .gyro = 0.5f, .gravity = 1.0f, .hip_position = 1.0f,
+    .joint_velocity = 0.1f, .previous_action = 1.0f,
+    .action = {0.5f, 0.5f, 10.0f, 0.5f, 0.5f, 10.0f},
+};
+
+static float ObsClip(float value, float lower, float upper)
+{
+    return fminf(fmaxf(value, lower), upper);
+}
+
+bool PolicyInit(PolicyInstance *policy)
+{
+    policy->ready = false;
+    policy->model = POLICY_P1_LOCOMOTION;
+    policy->scales = &p1_scales;
+    policy->history_ready = false;
+    memset(policy->state.action, 0, sizeof(policy->state.action));
+
+    const ai_handle activation_map[] = {AI_HANDLE_PTR(policy->activations)};
+    ai_error error = ai_shu_p1_1127_create_and_init(&policy->network, activation_map, NULL);
+    if (error.type != AI_ERROR_NONE)
+        return false;
+
+    policy->inputs = ai_shu_p1_1127_inputs_get(policy->network, NULL);
+    policy->outputs = ai_shu_p1_1127_outputs_get(policy->network, NULL);
+    policy->ready = true;
+    return true;
+}
+
+static void PolicyObsBuild(PolicyInstance *policy)
+{
+    const PolicyState *state = &policy->state;
+    const PolicyScales *scale = policy->scales;
+    float *base = policy->obs;
+    for (unsigned int i = 0; i < 3; ++i)
+        base[i] = ObsClip(state->command[i], -100.0f, 100.0f) * scale->command[i];
+    base[3] = ObsClip(state->command[3], 0.0f, 1.0f) * scale->command[3];
+
+    for (unsigned int i = 0; i < 3; ++i)
+    {
+        base[4 + i] = ObsClip(state->gyro_rad_s[i], -100.0f, 100.0f) * scale->gyro;
+
+        base[7 + i] = ObsClip(state->gravity_b[i], -100.0f, 100.0f) * scale->gravity;
+    }
+
+    for (unsigned int i = 0; i < 4; ++i)
+    {
+        base[10 + i] = ObsClip(state->hip_delta_rad[i], -100.0f, 100.0f) * scale->hip_position;
+    }
+
+    for (unsigned int i = 0; i < 6; ++i)
+    {
+        base[14 + i] = ObsClip(state->velocity_rad_s[i], -200.0f, 200.0f) * scale->joint_velocity;
+
+        /* 此时 action 保存的是上一策略拍的原始输出。 */
+        base[20 + i] = ObsClip(state->action[i], -100.0f, 100.0f) * scale->previous_action;
+    }
+}
+
+/*
+ * base 是已经完成限幅和缩放的当前基础帧。
+ * 每个策略周期调用一次，也就是每 10 ms 一次。
+ */
+static void PolicyObsUpdate(PolicyInstance *policy)
+{
+    const float *base = policy->obs;
+    policy->obs[26] = 0.0f; // 当前使用 P1，跳高请求固定为零
+
+    if (!policy->history_ready)
+    {
+        /* 第一拍没有过去的数据，用第一帧填满五个位置。 */
+        for (unsigned int i = 0; i < 5; ++i)
+        {
+            memcpy(&policy->obs_history[i * 26], base, 26 * sizeof(float));
+        }
+
+        policy->history_ready = true;
+        return;
+    }
+
+    /*
+     * 丢掉最旧的一帧，后四帧往前移动。
+     * 源地址和目标地址有重叠，因此使用 memmove。
+     */
+    memmove(&policy->obs_history[0], &policy->obs_history[26], 104 * sizeof(float));
+
+    /* 最后一个位置写入当前帧。 */
+    memcpy(&policy->obs_history[104], base, 26 * sizeof(float));
+}
+
+static bool RunP1Locomotion(PolicyInstance *policy)
+{
+    if (!policy->ready)
+        return false;
+
+    PolicyObsBuild(policy);
+    PolicyObsUpdate(policy);
+
+    /* 获取网络缓冲区的实际地址。 */
+    ai_float *obs_buffer = AI_BUFFER_DATA(&policy->inputs[0], ai_float);
+
+    ai_float *history_buffer = AI_BUFFER_DATA(&policy->inputs[1], ai_float);
+
+    ai_float *action_buffer = AI_BUFFER_DATA(&policy->outputs[0], ai_float);
+
+    /* 把这一拍的数据交给网络。 */
+    memcpy(obs_buffer, policy->obs, AI_SHU_P1_1127_IN_1_SIZE_BYTES);
+    memcpy(history_buffer, policy->obs_history, AI_SHU_P1_1127_IN_2_SIZE_BYTES);
+
+    /* 真正执行神经网络，成功时返回处理的 batch 数 1。 */
+    ai_i32 batches = ai_shu_p1_1127_run(policy->network, policy->inputs, policy->outputs);
+
+    if (batches != 1)
+    {
+        policy->ready = false;
+        return false;
+    }
+
+    /* 检查六个结果，全部有效后再交给调用方。 */
+    for (unsigned int i = 0; i < 6; ++i)
+    {
+        if (!isfinite(action_buffer[i]))
+        {
+            policy->ready = false;
+            return false;
+        }
+    }
+
+    memcpy(policy->state.action, action_buffer, sizeof(policy->state.action));
+    return true;
+}
+
+static bool RunP2Spin(PolicyState *state)
+{
+    (void)state;
+    return false;
+}
+
+static bool RunP3Jump(PolicyState *state)
+{
+    (void)state;
+    return false;
+}
+
+void PolicySelect(PolicyInstance *policy, PolicyModel model)
+{
+    if (policy->model == model)
+        return;
+    policy->model = model;
+    policy->history_ready = false;
+    memset(policy->state.action, 0, sizeof(policy->state.action));
+}
+
+bool PolicyRun(PolicyInstance *policy)
+{
+    switch (policy->model)
+    {
+        case POLICY_P1_LOCOMOTION: return RunP1Locomotion(policy);
+        case POLICY_P2_SPIN: return RunP2Spin(&policy->state);
+        case POLICY_P3_JUMP: return RunP3Jump(&policy->state);
+        default: return false;
+    }
+}
