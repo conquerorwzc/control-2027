@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include "shu_p1_1127_data.h"
 
-#define P1_DEFAULT_HIP_RAD (-0.12268558214f)
+#define DEFAULT_RAD (-0.12268558214f)
 
 typedef enum
 {
@@ -51,4 +51,5 @@ typedef struct
 float PolicyHipDeltaRad(float offset_rad, float encoder_rad);
 bool PolicyInit(PolicyInstance *policy);
 bool PolicySelect(PolicyInstance *policy, PolicyType type);
-bool PolicyRun(PolicyInstance *policy);
+struct Chassis_Ctrl_Cmd_s;
+bool PolicyRun(PolicyInstance *policy, struct Chassis_Ctrl_Cmd_s *cmd);

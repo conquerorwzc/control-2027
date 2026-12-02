@@ -1,7 +1,9 @@
 #include "rl_policy.h"
 
+#include "chassis.h"
 #include "general_def.h"
 #include "shu_p1_1127.h"
+#include "user_lib.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -17,7 +19,7 @@ static const PolicyScales p1_scales = {
 float PolicyHipDeltaRad(float offset_rad, float encoder_rad)
 {
     // 在 CAD 坐标下取主值，再减去 P1 的默认髋角。
-    return remainderf(offset_rad - encoder_rad + P1_DEFAULT_HIP_RAD, PI2) - P1_DEFAULT_HIP_RAD;
+    return remainderf(offset_rad - encoder_rad + DEFAULT_RAD, PI2) - DEFAULT_RAD;
 }
 
 static float ObsClip(float value, float lower, float upper)
@@ -166,13 +168,35 @@ bool PolicySelect(PolicyInstance *policy, PolicyType type)
     return true;
 }
 
-bool PolicyRun(PolicyInstance *policy)
+bool PolicyRun(PolicyInstance *policy, Chassis_Ctrl_Cmd_s *cmd)
 {
+    bool success;
     switch (policy->type)
     {
-        case POLICY_P1_LOCOMOTION: return RunP1Locomotion(policy);
-        case POLICY_P2_SPIN: return RunP2Spin(&policy->state);
-        case POLICY_P3_JUMP: return RunP3Jump(&policy->state);
+        case POLICY_P1_LOCOMOTION: success = RunP1Locomotion(policy); break;
+        case POLICY_P2_SPIN: success = RunP2Spin(&policy->state); break;
+        case POLICY_P3_JUMP: success = RunP3Jump(&policy->state); break;
         default: return false;
     }
+    if (!success)
+        return false;
+
+    // 训练中的 CAD 绝对目标范围已包含 0.05 rad 边距，cmd 保存相对默认姿态的偏角。
+    static const float lower_rad[JOINT_COUNT] = {[FRONT] = -2.76f, [REAR] = -2.03f};
+    static const float upper_rad[JOINT_COUNT] = {[FRONT] = 1.78f, [REAR] = 2.51f};
+    for (unsigned side = 0; side < LEG_COUNT; ++side)
+    {
+        const unsigned first_axis = side * (JOINT_COUNT + 1);
+        for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
+        {
+            const unsigned axis = first_axis + joint;
+            const float cad_target = DEFAULT_RAD + policy->state.action[axis] * policy->scales->action[axis];
+            cmd->joint_target_rad[side][joint] =
+                float_constrain(cad_target, lower_rad[joint], upper_rad[joint]) - DEFAULT_RAD;
+        }
+        const unsigned wheel_axis = first_axis + JOINT_COUNT;
+        cmd->wheel_target_rad_s[side] =
+            float_constrain(policy->state.action[wheel_axis] * policy->scales->action[wheel_axis], -68.0f, 68.0f);
+    }
+    return true;
 }

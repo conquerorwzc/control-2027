@@ -31,7 +31,7 @@ typedef enum
     CHASSIS_AUTO_RECOVER,
 } Chassis_Mode_e;
 
-typedef struct
+typedef struct Chassis_Ctrl_Cmd_s
 {
     float vx_m_s;
     float vy_m_s;
