@@ -39,26 +39,23 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 }
 
 
-static void ChassisActuate(void)
+static void ChassisActuate(const float motor_ref[6])
 {
-    const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
-        const float *leg_ref = &cmd->motor_ref[side * (JOINT_COUNT + 1)];
+        const float *leg_ref = &motor_ref[side * (JOINT_COUNT + 1)];
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
             DMMotorInstance *motor = leg->joint_motor[joint];
-            const float angle_rad = motor->measure.total_angle;
             const float encoder_target = leg->offset_rad[joint] - leg_ref[joint];
-            const float error_rad = remainderf(encoder_target - angle_rad, PI2);
-            DMMotorSetPIDRef(motor, angle_rad + error_rad);
+            DMMotorSetPIDRef(motor, motor->measure.total_angle +
+                                    remainderf(encoder_target - motor->measure.total_angle, PI2));
             DMMotorEnable(motor);
         }
 
-        const float motor_target_deg_s =
-            leg_ref[JOINT_COUNT] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE;
-        DJIMotorSetPIDRef(leg->wheel_motor, motor_target_deg_s);
+        DJIMotorSetPIDRef(leg->wheel_motor,
+                          leg_ref[JOINT_COUNT] * leg->leg_param->wheel_reduction_ratio * RAD_2_DEGREE);
         DJIMotorEnable(leg->wheel_motor);
     }
 }
@@ -132,6 +129,6 @@ void ChassisTask(void)
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
     if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref))
-        ChassisActuate();
+        ChassisActuate(cmd->motor_ref);
     policy_phase = (policy_phase + 1) % 5;
 }
