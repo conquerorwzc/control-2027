@@ -31,15 +31,14 @@ typedef enum
     CHASSIS_AUTO_RECOVER,
 } Chassis_Mode_e;
 
-typedef struct Chassis_Ctrl_Cmd_s
+typedef struct
 {
     float vx_m_s;
     float vy_m_s;
     float wz_rad_s;
     float height_m;
     Chassis_Mode_e chassis_mode;
-    float joint_target_rad[LEG_COUNT][JOINT_COUNT]; // 策略默认姿态的相对目标角，rad
-    float wheel_target_rad_s[LEG_COUNT];
+    float motor_ref[6]; // 左前、左后、左轮、右前、右后、右轮；髋为相对默认姿态的 rad，轮为 rad/s
     // float offset_angle; // 底盘朝向相对云台朝向的偏角，单位：度
     // int chassis_speed_buff;//键鼠灵敏度？
     // uint16_t max_power;  // 经过超电策略处理后的底盘功率预算

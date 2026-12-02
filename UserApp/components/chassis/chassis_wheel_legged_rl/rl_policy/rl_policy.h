@@ -51,5 +51,4 @@ typedef struct
 float PolicyHipDeltaRad(float offset_rad, float encoder_rad);
 bool PolicyInit(PolicyInstance *policy);
 bool PolicySelect(PolicyInstance *policy, PolicyType type);
-struct Chassis_Ctrl_Cmd_s;
-bool PolicyRun(PolicyInstance *policy, struct Chassis_Ctrl_Cmd_s *cmd);
+bool PolicyRun(PolicyInstance *policy, float motor_ref[6]);

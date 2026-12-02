@@ -1,6 +1,5 @@
 #include "rl_policy.h"
 
-#include "chassis.h"
 #include "general_def.h"
 #include "shu_p1_1127.h"
 #include "user_lib.h"
@@ -168,7 +167,7 @@ bool PolicySelect(PolicyInstance *policy, PolicyType type)
     return true;
 }
 
-bool PolicyRun(PolicyInstance *policy, Chassis_Ctrl_Cmd_s *cmd)
+bool PolicyRun(PolicyInstance *policy, float motor_ref[6])
 {
     bool success;
     switch (policy->type)
@@ -181,21 +180,19 @@ bool PolicyRun(PolicyInstance *policy, Chassis_Ctrl_Cmd_s *cmd)
     if (!success)
         return false;
 
-    // 训练中的 CAD 绝对目标范围已包含 0.05 rad 边距，cmd 保存相对默认姿态的偏角。
-    static const float lower_rad[JOINT_COUNT] = {[FRONT] = -2.76f, [REAR] = -2.03f};
-    static const float upper_rad[JOINT_COUNT] = {[FRONT] = 1.78f, [REAR] = 2.51f};
-    for (unsigned side = 0; side < LEG_COUNT; ++side)
+    // 每侧依次为前髋、后髋、轮。髋的 CAD 绝对目标范围已包含训练的 0.05 rad 边距。
+    static const float lower_rad[2] = {-2.76f, -2.03f};
+    static const float upper_rad[2] = {1.78f, 2.51f};
+    for (unsigned first_axis = 0; first_axis < 6; first_axis += 3)
     {
-        const unsigned first_axis = side * (JOINT_COUNT + 1);
-        for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
+        for (unsigned joint = 0; joint < 2; ++joint)
         {
             const unsigned axis = first_axis + joint;
             const float cad_target = DEFAULT_RAD + policy->state.action[axis] * policy->scales->action[axis];
-            cmd->joint_target_rad[side][joint] =
-                float_constrain(cad_target, lower_rad[joint], upper_rad[joint]) - DEFAULT_RAD;
+            motor_ref[axis] = float_constrain(cad_target, lower_rad[joint], upper_rad[joint]) - DEFAULT_RAD;
         }
-        const unsigned wheel_axis = first_axis + JOINT_COUNT;
-        cmd->wheel_target_rad_s[side] =
+        const unsigned wheel_axis = first_axis + 2;
+        motor_ref[wheel_axis] =
             float_constrain(policy->state.action[wheel_axis] * policy->scales->action[wheel_axis], -68.0f, 68.0f);
     }
     return true;
