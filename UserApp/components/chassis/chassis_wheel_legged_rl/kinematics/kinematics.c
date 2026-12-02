@@ -6,13 +6,14 @@
 
 #include <math.h>
 
-void UpdateLegKinematic(LegInstance *leg)
+void UpdateLegKinematic(LegInstance *leg, float front_q, float rear_q)
 {
     static const float two_pi = 6.28318530718f;
 
     const Leg_Param_s *param = leg->leg_param;
-    const float front_rad = leg->joint_angle_rad[FRONT];
-    const float rear_rad = leg->joint_angle_rad[REAR];
+    // 策略 q=0 时的真实前、后杆几何相位；杆角与 q 的正向相反。
+    const float front_rad = 0.12268558214f - front_q;
+    const float rear_rad = 3.018907071f - rear_q;
 
     const float scale = param->virtual_second_m / param->second_m;
     const float active_m = scale * param->first_m;

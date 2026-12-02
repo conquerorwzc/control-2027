@@ -14,6 +14,11 @@ static Chassis_Init_Config_s chassis_init_config = {
         .CenterOffset = {0.0f, 0.0f, 0.0f},  // TODO：测量杆臂，单位 m。
     },
     .leg_param = {
+        // 现有编码器标定：杆角零偏 + 策略默认姿态的杆角，单位 rad。
+        .offset_rad = {
+            [LEFT]  = {[FRONT] = 1.941244376f, [REAR] = 2.159473959f},
+            [RIGHT] = {[FRONT] = 1.079872382f, [REAR] = 5.221578185f},
+        },
         .first_m = 0.210f,
         .second_m = 0.248f,
         .virtual_second_m = 0.135f,
@@ -38,7 +43,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .controller_setting_init_config = {
                         .outer_loop_type = ANGLE_LOOP,
                         .close_loop_type = ANGLE_AND_SPEED_LOOP,
-                        .angle_feedback_source = OTHER_FEED,
+                        .angle_feedback_source = MOTOR_FEED,
                         .speed_feedback_source = MOTOR_FEED,
                         .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
                         .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
@@ -54,7 +59,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .controller_setting_init_config = {
                         .outer_loop_type = ANGLE_LOOP,
                         .close_loop_type = ANGLE_AND_SPEED_LOOP,
-                        .angle_feedback_source = OTHER_FEED,
+                        .angle_feedback_source = MOTOR_FEED,
                         .speed_feedback_source = MOTOR_FEED,
                         .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
                         .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
@@ -78,7 +83,6 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .MaxOut = 16384.0f,
                 },
             },
-            .joint_zero_rad = {[FRONT] = 1.818558794f, [REAR] = -0.859433112f},
         },
         [RIGHT] = {
             .joint_motor_config = {
@@ -92,7 +96,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .controller_setting_init_config = {
                         .outer_loop_type = ANGLE_LOOP,
                         .close_loop_type = ANGLE_AND_SPEED_LOOP,
-                        .angle_feedback_source = OTHER_FEED,
+                        .angle_feedback_source = MOTOR_FEED,
                         .speed_feedback_source = MOTOR_FEED,
                     },
                 },
@@ -106,7 +110,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .controller_setting_init_config = {
                         .outer_loop_type = ANGLE_LOOP,
                         .close_loop_type = ANGLE_AND_SPEED_LOOP,
-                        .angle_feedback_source = OTHER_FEED,
+                        .angle_feedback_source = MOTOR_FEED,
                         .speed_feedback_source = MOTOR_FEED,
                     },
                 },
@@ -128,7 +132,6 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .MaxOut = 16384.0f,
                 },
             },
-            .joint_zero_rad = {[FRONT] = 0.957186800f, [REAR] = 2.202671114f},
         },
     },
 };

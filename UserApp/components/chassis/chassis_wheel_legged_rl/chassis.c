@@ -9,7 +9,6 @@
 #include <string.h>
 
 static ChassisInstance *chassis;
-static const Chassis_Init_Config_s *chassis_config;
 static unsigned policy_phase;
 static bool startup_pose_ready;
 
@@ -19,7 +18,6 @@ static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param
     for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
     {
         Motor_Init_Config_s *motor_config = &config->joint_motor_config[joint];
-        motor_config->controller_param_init_config.other_angle_feedback_ptr = &leg->joint_angle_rad[joint];
         leg->joint_motor[joint] = DMMotorInit(motor_config);
         DMMotorStop(leg->joint_motor[joint]);
     }
@@ -30,7 +28,6 @@ static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param
 ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
     chassis = zmalloc(sizeof(*chassis));
-    chassis_config = config;
     for (unsigned side = 0; side < LEG_COUNT; ++side)
         LegInit(&chassis->leg[side], &config->leg_init_config[side], &config->leg_param);
 
@@ -55,18 +52,24 @@ static bool ChassisUpdate(void)
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
+        float q[JOINT_COUNT];
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
-            leg->joint_angle_rad[joint] = leg->joint_motor[joint]->measure.total_angle -
-                                          chassis_config->leg_init_config[side].joint_zero_rad[joint];
-        UpdateLegKinematic(leg);
+        {
+            q[joint] = leg->leg_param->offset_rad[side][joint] - leg->joint_motor[joint]->measure.total_angle;
+            // 保留训练观测的取圈位置：先把 CAD 角取主值，再减默认角。
+            const float default_rad = -0.12268558214f;
+            chassis->policy.state.hip_delta_rad[side * JOINT_COUNT + joint] =
+                remainderf(q[joint] + default_rad, PI2) - default_rad;
+        }
+        UpdateLegKinematic(leg, q[FRONT], q[REAR]);
     }
 
     if (!startup_pose_ready)
     {
-        // 四髋有反馈后，用实车上电时的杆角初始化位置目标。
+        // 四髋有反馈后，用实车上电时的策略相对角初始化位置目标。
         for (unsigned side = 0; side < LEG_COUNT; ++side)
-            memcpy(chassis->chassis_ctrl_cmd.joint_target_rad[side], chassis->leg[side].joint_angle_rad,
-                   sizeof(chassis->leg[side].joint_angle_rad));
+            memcpy(chassis->chassis_ctrl_cmd.joint_target_rad[side], &chassis->policy.state.hip_delta_rad[side * JOINT_COUNT],
+                   sizeof(chassis->chassis_ctrl_cmd.joint_target_rad[side]));
         startup_pose_ready = true;
     }
     return true;
@@ -83,8 +86,9 @@ static void ChassisActuate(bool enabled)
             DMMotorInstance *motor = leg->joint_motor[joint];
             if (enabled)
             {
-                const float angle_rad = leg->joint_angle_rad[joint];
-                const float error_rad = remainderf(cmd->joint_target_rad[side][joint] - angle_rad, 2.0f * PI);
+                const float angle_rad = motor->measure.total_angle;
+                const float encoder_target = leg->leg_param->offset_rad[side][joint] - cmd->joint_target_rad[side][joint];
+                const float error_rad = remainderf(encoder_target - angle_rad, PI2);
                 DMMotorSetPIDRef(motor, angle_rad + error_rad);
                 DMMotorEnable(motor);
             }
@@ -109,10 +113,6 @@ static void ChassisUpdatePolicyState(void)
     PolicyState *state = &chassis->policy.state;
     const Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     const float gravity_n[3] = {0.0f, 0.0f, -1.0f};
-    // CAD 零位对应的实车杆角，左右共用。策略观测零点为训练默认髋角。
-    static const float firmware_at_cad_zero[JOINT_COUNT] = {[FRONT] = 0.0f, [REAR] = 2.89622149f};
-    static const float default_hip_rad = -0.12268558214f;
-
     state->command[0] = cmd->vx_m_s;
     state->command[1] = cmd->vy_m_s;
     state->command[2] = cmd->wz_rad_s;
@@ -126,9 +126,6 @@ static void ChassisUpdatePolicyState(void)
         const unsigned first_axis = side * (JOINT_COUNT + 1);
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
-            // CAD 与杆角正向相反，先按 CAD 坐标取圈，再减训练默认角。
-            const float cad_rad = remainderf(firmware_at_cad_zero[joint] - leg->joint_angle_rad[joint], 2.0f * PI);
-            state->hip_delta_rad[side * JOINT_COUNT + joint] = cad_rad - default_hip_rad;
             state->velocity_rad_s[first_axis + joint] = -leg->joint_motor[joint]->measure.velocity;
         }
         state->velocity_rad_s[first_axis + JOINT_COUNT] =

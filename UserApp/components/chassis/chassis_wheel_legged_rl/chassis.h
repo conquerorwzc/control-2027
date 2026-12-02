@@ -39,7 +39,7 @@ typedef struct
     float height_m;
     Chassis_Mode_e chassis_mode;
     bool actuators_enabled;
-    float joint_target_rad[LEG_COUNT][JOINT_COUNT];
+    float joint_target_rad[LEG_COUNT][JOINT_COUNT]; // 策略默认姿态的相对目标角，rad
     float wheel_target_rad_s[LEG_COUNT];
     // float offset_angle; // 底盘朝向相对云台朝向的偏角，单位：度
     // int chassis_speed_buff;//键鼠灵敏度？
@@ -49,6 +49,7 @@ typedef struct
 
 typedef struct
 {
+    float offset_rad[LEG_COUNT][JOINT_COUNT]; // 策略 q=0 时的 DM total_angle，已按驱动方向归一
     float first_m;
     float second_m;
     float virtual_second_m;
@@ -62,7 +63,6 @@ typedef struct
 {
     Motor_Init_Config_s joint_motor_config[JOINT_COUNT];
     Motor_Init_Config_s wheel_motor_config;
-    float joint_zero_rad[JOINT_COUNT];  // 杆角为零时的驱动反馈角，已按驱动方向标定。
 } Leg_Init_Config_s;
 
 typedef struct
@@ -77,7 +77,6 @@ typedef struct
     DMMotorInstance *joint_motor[JOINT_COUNT];
     DJIMotorInstance *wheel_motor;
     const Leg_Param_s *leg_param;
-    float joint_angle_rad[JOINT_COUNT];
     float leg_length_m;
     float leg_angle_rad;
     bool geometry_valid;
