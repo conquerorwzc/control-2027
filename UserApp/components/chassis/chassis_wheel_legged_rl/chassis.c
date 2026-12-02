@@ -41,18 +41,7 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 static void ChassisUpdate(void)
 {
     for (unsigned side = 0; side < LEG_COUNT; ++side)
-    {
-        LegInstance *leg = &chassis->leg[side];
-        for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
-        {
-            const float q = leg->offset_rad[joint] - leg->joint_motor[joint]->measure.total_angle;
-            // 保留训练观测的取圈位置：先把 CAD 角取主值，再减默认角。
-            const float default_rad = -0.12268558214f;
-            chassis->policy.state.hip_delta_rad[side * JOINT_COUNT + joint] =
-                remainderf(q + default_rad, PI2) - default_rad;
-        }
-        UpdateLegKinematic(leg);
-    }
+        UpdateLegKinematic(&chassis->leg[side]);
 }
 
 static void ChassisActuate(void)
@@ -105,6 +94,8 @@ static void ChassisUpdatePolicyState(void)
         const unsigned first_axis = side * (JOINT_COUNT + 1);
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
+            state->hip_delta_rad[side * JOINT_COUNT + joint] =
+                PolicyHipDeltaRad(leg->offset_rad[joint], leg->joint_motor[joint]->measure.total_angle);
             state->velocity_rad_s[first_axis + joint] = -leg->joint_motor[joint]->measure.velocity;
         }
         state->velocity_rad_s[first_axis + JOINT_COUNT] =

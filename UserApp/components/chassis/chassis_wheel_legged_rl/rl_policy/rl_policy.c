@@ -1,5 +1,6 @@
 #include "rl_policy.h"
 
+#include "general_def.h"
 #include "shu_p1_1127.h"
 #include <math.h>
 #include <string.h>
@@ -11,6 +12,13 @@ static const PolicyScales p1_scales = {
     .joint_velocity = 0.1f, .previous_action = 1.0f,
     .action = {0.5f, 0.5f, 10.0f, 0.5f, 0.5f, 10.0f},
 };
+
+float PolicyHipDeltaRad(float offset_rad, float encoder_rad)
+{
+    // 在 CAD 坐标下取主值，再减去 P1 的默认髋角。
+    const float default_rad = -0.12268558214f;
+    return remainderf(offset_rad - encoder_rad + default_rad, PI2) - default_rad;
+}
 
 static float ObsClip(float value, float lower, float upper)
 {

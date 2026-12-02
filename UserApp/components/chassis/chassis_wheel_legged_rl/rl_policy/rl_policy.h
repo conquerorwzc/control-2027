@@ -46,6 +46,7 @@ typedef struct
     _Alignas(4) ai_u8 activations[AI_SHU_P1_1127_DATA_ACTIVATIONS_SIZE];
 } PolicyInstance;
 
+float PolicyHipDeltaRad(float offset_rad, float encoder_rad);
 bool PolicyInit(PolicyInstance *policy);
 void PolicySelect(PolicyInstance *policy, PolicyModel model);
 bool PolicyRun(PolicyInstance *policy);
