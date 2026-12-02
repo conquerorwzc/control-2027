@@ -15,6 +15,7 @@ static bool startup_pose_ready;
 static void LegInit(LegInstance *leg, Leg_Init_Config_s *config, const Leg_Param_s *param)
 {
     leg->leg_param = param;
+    memcpy(leg->offset_rad, config->offset_rad, sizeof leg->offset_rad);
     for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
     {
         Motor_Init_Config_s *motor_config = &config->joint_motor_config[joint];
@@ -52,16 +53,15 @@ static bool ChassisUpdate(void)
     for (unsigned side = 0; side < LEG_COUNT; ++side)
     {
         LegInstance *leg = &chassis->leg[side];
-        float q[JOINT_COUNT];
         for (unsigned joint = 0; joint < JOINT_COUNT; ++joint)
         {
-            q[joint] = leg->leg_param->offset_rad[side][joint] - leg->joint_motor[joint]->measure.total_angle;
+            const float q = leg->offset_rad[joint] - leg->joint_motor[joint]->measure.total_angle;
             // 保留训练观测的取圈位置：先把 CAD 角取主值，再减默认角。
             const float default_rad = -0.12268558214f;
             chassis->policy.state.hip_delta_rad[side * JOINT_COUNT + joint] =
-                remainderf(q[joint] + default_rad, PI2) - default_rad;
+                remainderf(q + default_rad, PI2) - default_rad;
         }
-        UpdateLegKinematic(leg, q[FRONT], q[REAR]);
+        UpdateLegKinematic(leg);
     }
 
     if (!startup_pose_ready)
@@ -87,7 +87,7 @@ static void ChassisActuate(bool enabled)
             if (enabled)
             {
                 const float angle_rad = motor->measure.total_angle;
-                const float encoder_target = leg->leg_param->offset_rad[side][joint] - cmd->joint_target_rad[side][joint];
+                const float encoder_target = leg->offset_rad[joint] - cmd->joint_target_rad[side][joint];
                 const float error_rad = remainderf(encoder_target - angle_rad, PI2);
                 DMMotorSetPIDRef(motor, angle_rad + error_rad);
                 DMMotorEnable(motor);

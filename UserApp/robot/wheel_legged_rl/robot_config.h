@@ -14,11 +14,6 @@ static Chassis_Init_Config_s chassis_init_config = {
         .CenterOffset = {0.0f, 0.0f, 0.0f},  // TODO：测量杆臂，单位 m。
     },
     .leg_param = {
-        // 现有编码器标定：杆角零偏 + 策略默认姿态的杆角，单位 rad。
-        .offset_rad = {
-            [LEFT]  = {[FRONT] = 1.941244376f, [REAR] = 2.159473959f},
-            [RIGHT] = {[FRONT] = 1.079872382f, [REAR] = 5.221578185f},
-        },
         .first_m = 0.210f,
         .second_m = 0.248f,
         .virtual_second_m = 0.135f,
@@ -32,6 +27,7 @@ static Chassis_Init_Config_s chassis_init_config = {
     // 零点采用驱动反馈坐标，左髋反馈反向，右髋反馈同向。
     .leg_init_config = {
         [LEFT] = {
+            .offset_rad = {[FRONT] = 1.941244376f, [REAR] = 2.159473959f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
@@ -85,6 +81,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
         },
         [RIGHT] = {
+            .offset_rad = {[FRONT] = 1.079872382f, [REAR] = 5.221578185f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,

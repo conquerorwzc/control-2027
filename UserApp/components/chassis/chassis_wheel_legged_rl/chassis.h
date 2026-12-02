@@ -49,7 +49,6 @@ typedef struct
 
 typedef struct
 {
-    float offset_rad[LEG_COUNT][JOINT_COUNT]; // 策略 q=0 时的 DM total_angle，已按驱动方向归一
     float first_m;
     float second_m;
     float virtual_second_m;
@@ -63,6 +62,7 @@ typedef struct
 {
     Motor_Init_Config_s joint_motor_config[JOINT_COUNT];
     Motor_Init_Config_s wheel_motor_config;
+    float offset_rad[JOINT_COUNT]; // 本侧前、后髋在策略 q=0 时的 DM total_angle
 } Leg_Init_Config_s;
 
 typedef struct
@@ -77,6 +77,7 @@ typedef struct
     DMMotorInstance *joint_motor[JOINT_COUNT];
     DJIMotorInstance *wheel_motor;
     const Leg_Param_s *leg_param;
+    float offset_rad[JOINT_COUNT];
     float leg_length_m;
     float leg_angle_rad;
     bool geometry_valid;

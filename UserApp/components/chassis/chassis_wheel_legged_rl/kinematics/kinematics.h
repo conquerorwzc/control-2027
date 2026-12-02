@@ -4,4 +4,4 @@
 
 #include "chassis.h"
 
-void UpdateLegKinematic(LegInstance *leg, float front_q, float rear_q);
+void UpdateLegKinematic(LegInstance *leg);
