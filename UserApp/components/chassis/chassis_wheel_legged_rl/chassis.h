@@ -62,7 +62,7 @@ typedef struct
 {
     Motor_Init_Config_s joint_motor_config[JOINT_COUNT];
     Motor_Init_Config_s wheel_motor_config;
-    float joint_zero_rad[JOINT_COUNT];
+    float joint_zero_rad[JOINT_COUNT];  // 杆角为零时的驱动反馈角，已按驱动方向标定。
 } Leg_Init_Config_s;
 
 typedef struct
