@@ -141,7 +141,7 @@
 
 static Chassis_Init_Config_s chassis_init_config = {
     // 裁判系统未提供有效上限时的兜底功率
-    .power_limit = 80U,
+    .power_limit = 50U,
     .chassis_param =
         {
             // 底盘机械参数，长度单位为 mm
@@ -378,7 +378,7 @@ static CANComm_Init_Config_s comm_config = {
   .send_data_len = 24,        // 发送数据长度，根据实际需求调整
   .daemon_count = 100,     // 看门狗重载计数，根据实际需求调整
   .can_config = {
-    .can_handle = &hcan1,  // 假设使用CAN1，根据实际使用的CAN句柄调整
+    .can_handle = &hcan2,  // 双板通信改到CAN2
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
     .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
     .id = NULL                   // 将在CANCommInit中设置
