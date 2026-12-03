@@ -12,10 +12,15 @@
 *          左拨杆三档: 下=停火 / 中=单发 / 上=连发
 *          发弹触发: 左摇杆向下拨动(rocker_l1, 单发档一次一发, 连发档按住连续发)
 *
+*          拨盘电机: 达妙 DM-J4310(2EC), 1:1 直连拨盘, CAN1 master 0x00 / slave 0x01,
+*          MIT 力矩模式. 角度/转速/力矩全部是达妙量纲(rad, rad/s, N·m):
+*            3 只摩擦轮仍然走 shoot_standard(3508 + C620), 拨盘由本文件直接驱动.
+*            shoot 里那只 loader_motor 只是占位, load_mode 每帧都被拉回 LOAD_STOP.
+*
 *          安全/调试补丁(见文末说明):
 *            1) 上电先全停, 首次收到遥控数据且在线后才放开
 *            2) 拨盘"到位门限": 上一发没走完不放行下一发, 卡弹时目标不再叠加
-*            3) 拨盘堵转标志被置位时自动倒转一发并清标志
+*            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
 *            5) yaw 增加 ±150° 软限位
 *            6) bench_dbg 调试快照, 供 Ozone / watch 观察
@@ -30,14 +35,23 @@
 #include "general_def.h"
 #include "user_lib.h"
 #include "remote_control.h"
-#include "controller.h"      // ErrorType_e / PID_MOTOR_BLOCKED_ERROR
+#include "controller.h"  // ErrorType_e / PID_MOTOR_BLOCKED_ERROR
+#include "dmmotor.h"     // 拨盘: 达妙 DM-J4310
 
 #include <math.h>
 
-/* 拨盘到位门限: 一发对应电机角 60*100*(-1) = -6000°,
- * 走过 5000° 视为这一发已经完成; 没走完之前不放行下一发 */
-#define LOADER_STEP_ANGLE_DEG   6000.0f
-#define LOADER_STEP_DONE_DEG    5000.0f
+/* 拨盘(4310)状态 —— 全部用达妙量纲: 角度 rad, 转速 rad/s, 力矩 N·m */
+static DMMotorInstance *loader;      // 拨盘电机实例
+static float loader_target_rad;      // 角度环目标(电机累计角, rad)
+static uint8_t loader_busy;          // 1 = 上一发还没走到位
+static uint32_t loader_step_ms;      // 上一次增加目标的时间戳(连发节拍 / 调试用)
+static uint8_t loader_mode;          // Bench_Loader_Mode_e, 只给 bench_dbg 看
+
+/* 拨盘手动微调(停火档左摇杆左右)状态 */
+static uint8_t loader_trim_active;    // 1 = 正在接管拨盘角度目标
+static float loader_trim_origin_rad;  // 本次推杆起点的角度(rad)
+static float loader_trim_target_rad;  // 微调目标(rad)
+static uint32_t loader_trim_last_ms;  // 上一次更新时间戳(算目标变化率)
 
 static RobotInstance *robot;
 
@@ -53,17 +67,6 @@ static uint8_t stick_armed = 1;
 /* 上电保护: 0=还没收到过在线遥控, 保持全停 */
 static uint8_t bench_rc_ready = 0;
 
-/* 拨盘到位门限状态 */
-static uint8_t loader_busy = 0;          // 1 = 上一发还没走完
-static float loader_start_angle = 0.0f;  // 上一发触发瞬间的电机总角度
-
-/* 拨盘手动微调(左摇杆左右)状态 */
-static uint8_t loader_trim_active = 0;    // 1 = 正在接管拨盘角度环
-static float loader_trim_target = 0.0f;   // 接管期间下发的角度目标(电机角, 度)
-static float loader_trim_origin = 0.0f;   // 本次推杆起点的角度, 位置偏移的基准
-static uint32_t loader_trim_last_ms = 0;  // 上一次更新的时间戳(算目标变化率)
-static uint8_t loader_trim_was_up = 0;    // 上一帧左拨杆是否在停火档, 用于切档清零
-
 static uint8_t gimbal_state = GIMBAL_STATE_OFF;
 static uint8_t gimbal_zero_hold = 0;   // 右拨杆下档: 本档已经标过零, 避免按住时反复重标
 static uint32_t gimbal_boot_ms = 0;    // 上电时刻, 用来给"等反馈"设上限
@@ -77,14 +80,6 @@ static float bench_yaw_friction_ff = 0.0f;   // yaw 摩擦前馈值(原始电流
 
 /* ===调试数据都在里面==== */
 volatile BenchDebug_s bench_dbg;
-
-/**
- * @brief 标记"已经放行一发", 记录起始角度, 用于到位门限
- */
-static void BenchMarkShot(void) {
-  loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
-  loader_busy = 1;
-}
 
 //=======摇杆归一化=======
 static float BenchStickNorm(int16_t raw, float deadband) {
@@ -253,24 +248,21 @@ static void GimbalStickTask(void) {
 }
 
 /**
- * @brief 发射侧遥控映射
+ * @brief 发射侧遥控映射: 三只摩擦轮
  *        左拨杆: 上=停火, 中=单发, 下=连发
- *        发弹:   左摇杆向下拨动(rocker_l1 <= -300)
- *        退弹:   左摇杆向上拨动(rocker_l1 >= +300), 拨盘反向转一发
+ *
+ *        拨盘不在这里下发: 拨盘是达妙 4310, 由 BenchLoaderTask() 直接驱动,
+ *        每帧把 shoot 的 load_mode 拉回 LOAD_STOP, 让 shoot_standard 只当摩擦轮控制器用
+ *        (它内部那只 3508 loader_motor 是占位, 不能给它发角度目标)。
  */
 static void RemoteControlSet(void) {
   /* 上电后还没拿到过在线遥控: 一切保持停机, 不累加云台角、不动电机 */
   if (!bench_rc_ready) return;
 
-  int16_t stick = rc_data[TEMP].rc.rocker_l1;  // 左摇杆竖直轴(向下为负)
-  uint8_t stick_down = (stick <= STICK_DOWN_THRESHOLD) ? 1 : 0;
-  uint8_t stick_up = (stick >= STICK_UP_THRESHOLD) ? 1 : 0;
-
   /* ---------------- 摩擦轮 ----------------
-   * 上档 = 停火: 三只摩擦轮连同拨盘一起停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
+   * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
    * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
-   * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段,
-   * 所以这里不再下发转速, 拨轮微调也一并去掉) */
+   * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段) */
   if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
@@ -279,68 +271,158 @@ static void RemoteControlSet(void) {
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
   }
 
-  /* ---------------- 拨盘到位门限 ----------------
-   * 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成; 没走完之前不放行新触发,
-   * 这样卡弹时目标角不会一发一发越叠越远, 脱卡瞬间就不会猛冲 */
-  if (loader_busy) {
-    float delta = fabsf(shoot_inst->loader_motor->measure.total_angle - loader_start_angle);
-    if (delta >= LOADER_STEP_DONE_DEG) loader_busy = 0;
-  }
-
-  /* ---------------- 拨盘 ----------------
-   * 每帧先置 LOAD_STOP, 再按档位放行:
-   * 否则上一帧的单发指令会一直留在命令结构体里, 变成每 1s 自动一发 */
+  /* 拨盘交给下面的达妙 4310 控制, shoot 这一路永远停 */
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
-
-  if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
-    /* 上档 = 停火: 保持 LOAD_STOP 不发弹; 同时清掉到位阻塞, 作为卡弹时的人工复位 */
-    loader_busy = 0;
-  } else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
-    /* 单发档: 左摇杆拨下的一瞬间 -> 一发(6000° 电机角), 回中前不重复触发 */
-    if (stick_down && stick_armed && !loader_busy) {
-      shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
-      BenchMarkShot();
-      stick_armed = 0;
-    }
-  } else {
-    /* 下档 = 连发: 左摇杆按住向下 -> 持续给连发, 500ms 节拍由 shoot.c 的 dead_time 控制 */
-    if (stick_down && !loader_busy) {
-      shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-      BenchMarkShot();
-    }
-  }
-
-  /* ---------------- 左摇杆向上 = 退一发 ----------------
-   * 非停火档下, 上推超过 +300 触发一次 LOAD_REVERSE(拨盘反向 60° = 电机 -6000°),
-   * 和单发共用回中锁: 必须回中(|x| < 150)才能再触发下一次 */
-  if (!switch_is_up(rc_data[TEMP].rc.switch_left) && stick_up && stick_armed && !loader_busy) {
-    shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
-    BenchMarkShot();
-    stick_armed = 0;
-  }
-
-  if (stick > STICK_RELEASE_THRESHOLD && stick < STICK_UP_RELEASE_THRESHOLD) {
-    stick_armed = 1;  // 摇杆回到中位(上下都没推), 解锁下一次触发
-  }
 }
 
 /**
- * @brief 拨盘堵转处理
- *        shoot.c 只对拨盘速度环启用了 PID_ErrorHandle, 但整个工程里没人读这个标志,
- *        这里读一次: 被置位就倒转一发(LOAD_REVERSE)并清标志, 让它自己退出来
+ * @brief 拨盘微调(停火档, 左摇杆左右)
+ *        推杆: 目标 = 推杆起点 + 归一化偏转 × 满杆行程, 按 LOADER_TRIM_SLEW_DPS 爬
+ *        松手: 目标冻结, 走到位就交回"停在原地"
+ *        偏移是相对量, 每次推杆都从当前实际角重新取起点, 所以反复推不会越积越远
  */
-static void LoaderBlockedHandler(void) {
-  PIDInstance *speed_pid = &shoot_inst->loader_motor->motor_controller.speed_PID;
+static void BenchLoaderTrim(uint32_t now, float angle) {
+  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
+  /* 微调行程/爬升率都以"拨盘角度"给, 乘传动比换成电机角(rad) */
+  float limit = LOADER_TRIM_MAX_OFFSET_DEG * DM_LOADER_REDUCTION * DEGREE_2_RAD;
+  float slew = LOADER_TRIM_SLEW_DPS * DM_LOADER_REDUCTION * DEGREE_2_RAD;
 
-  if (speed_pid->ERRORHandler.ERRORType == PID_MOTOR_BLOCKED_ERROR) {
-    shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
-    speed_pid->ERRORHandler.ERRORType = PID_ERROR_NONE;
-    speed_pid->ERRORHandler.ERRORCount = 0;
+  float dt = (float)(now - loader_trim_last_ms) / 1000.0f;
+  loader_trim_last_ms = now;
+  if (dt > 0.1f) dt = 0.1f;  // 掉帧/断点后限幅
 
-    /* 倒转后重新计一发, 避免接着被判"没走完" */
-    BenchMarkShot();
-    LOGERROR("[bench] loader blocked, reverse one step");
+  if (norm == 0.0f) {
+    if (!loader_trim_active) {  // 没推杆: 就停在当前角度(角度环误差 0, 相当于松开)
+      loader_target_rad = angle;
+      return;
+    }
+    /* 松手: 目标冻结, 这段偏移走完就结束 */
+    if (fabsf(loader_target_rad - angle) <= DM_LOADER_ARRIVE_RAD) {
+      loader_trim_active = 0;
+      loader_target_rad = angle;
+    }
+    return;
   }
+
+  if (!loader_trim_active) {  // 刚推杆: 以当前实际角为起点
+    loader_trim_active = 1;
+    loader_trim_origin_rad = angle;
+    loader_trim_target_rad = angle;
+  }
+
+  float desired = loader_trim_origin_rad + norm * limit;
+  LIMIT_MIN_MAX(desired, loader_trim_origin_rad - limit, loader_trim_origin_rad + limit);
+
+  float step = slew * dt;
+  float delta = desired - loader_trim_target_rad;
+  LIMIT_MIN_MAX(delta, -step, step);
+  loader_trim_target_rad += delta;
+  loader_target_rad = loader_trim_target_rad;
+}
+
+/**
+ * @brief 拨盘控制(达妙 DM-J4310): 目标角度 -> 位置环 -> 速度环 -> 力矩
+ *
+ *        左拨杆 上=停火: 拨盘停在原地, 左摇杆左右微调
+ *                中=单发: 左摇杆下拨一次走一发(60°), 回中前不重复
+ *                下=连发: 按住左摇杆向下, 每 DM_LOADER_BURST_MS 走一发
+ *        左摇杆上推 = 退一发(走回一发), 卡弹时的人工脱困入口
+ *
+ *        到位门限: 上一发没走到 DM_LOADER_ARRIVE_RAD 以内, 单发/连发都不放行下一发,
+ *                  这样卡弹时目标不会一发一发越叠越远, 脱卡瞬间就不会猛冲。
+ *
+ *        目标永远按"目标角 + 一发"累加, 不用实际角, 和 shoot_dm_single 的做法一致:
+ *        实际角在容差内来回摆, 按实际角累加会让齿相位逐发漂移。
+ *
+ *        必须放在 ShootTask() 之后调用: shoot_standard 每帧都会操作它自己那只占位 3508,
+ *        拨盘真正的输出由这里覆盖(占位电机和 4310 是两个完全不同的实例)。
+ */
+static void BenchLoaderTask(void) {
+  uint32_t now = DWT_GetTimeline_ms();
+  float angle = loader->measure.total_angle;
+  uint8_t sw = rc_data[TEMP].rc.switch_left;
+  int16_t stick = rc_data[TEMP].rc.rocker_l1;
+
+  /* 上电保护 / 遥控掉线: 直接卸力, 目标跟随实际角, 恢复后不会朝远处冲 */
+  if (!bench_rc_ready) {
+    DMMotorStop(loader);
+    loader_target_rad = angle;
+    loader_busy = 0;
+    loader_trim_active = 0;
+    loader_trim_last_ms = now;
+    loader_mode = BENCH_LOADER_IDLE;
+    return;
+  }
+
+  /* 到没到位: 只看角度误差 */
+  if (loader_busy && fabsf(loader_target_rad - angle) <= DM_LOADER_ARRIVE_RAD) {
+    loader_busy = 0;
+  }
+  if (!loader_busy) {
+    loader_mode = BENCH_LOADER_IDLE;
+  }
+
+  if (switch_is_up(sw)) {
+    /* ---------------- 停火档 ----------------
+     * 拨盘停在原地(角度环误差 0), 左右推杆才微调。
+     * 停火档同时当作卡弹的人工复位: 清掉到位阻塞, 切回单发/连发可以直接打。 */
+    loader_busy = 0;
+    BenchLoaderTrim(now, angle);
+    loader_mode = (loader_trim_active || BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND) != 0.0f)
+                      ? BENCH_LOADER_TRIM
+                      : BENCH_LOADER_IDLE;
+  } else {
+    loader_trim_active = 0;
+    loader_trim_last_ms = now;
+
+    if (switch_is_mid(sw)) {
+      /* 单发档: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
+      if (stick <= STICK_DOWN_THRESHOLD && stick_armed && !loader_busy) {
+        loader_target_rad += DM_LOADER_STEP_RAD;
+        loader_busy = 1;
+        loader_step_ms = now;
+        stick_armed = 0;
+        loader_mode = BENCH_LOADER_SINGLE;
+      }
+    } else {
+      /* 连发档: 按住向下, 每 DM_LOADER_BURST_MS 走一发(还要等上一发到位) */
+      if (stick <= STICK_DOWN_THRESHOLD && !loader_busy &&
+          (uint32_t)(now - loader_step_ms) >= DM_LOADER_BURST_MS) {
+        loader_target_rad += DM_LOADER_STEP_RAD;
+        loader_busy = 1;
+        loader_step_ms = now;
+        loader_mode = BENCH_LOADER_BURST;
+      }
+    }
+
+    /* 左摇杆上推 = 退一发: 不受到位门限限制, 就是给卡弹留的人为出口 */
+    if (stick >= STICK_UP_THRESHOLD && stick_armed) {
+      loader_target_rad -= DM_LOADER_STEP_RAD;
+      loader_busy = 1;
+      loader_step_ms = now;
+      stick_armed = 0;
+      loader_mode = BENCH_LOADER_REVERSE;
+    }
+  }
+
+  /* 摇杆回中(上下都没推)解锁下一次触发 */
+  if (stick > STICK_RELEASE_THRESHOLD && stick < STICK_UP_RELEASE_THRESHOLD) {
+    stick_armed = 1;
+  }
+
+  /* 达妙报错(>=8: 过压/欠压/过流/过温/通讯丢失等): 卸力等人工检查, 不给力矩 */
+  if (loader->measure.state >= 8u) {
+    DMMotorStop(loader);
+    loader_target_rad = angle;
+    loader_busy = 0;
+    return;
+  }
+
+  /* 位置环 + 速度环, 结果就是 N·m 力矩; 达妙驱动层负责发出去 */
+  DMMotorOuterLoop(loader, ANGLE_LOOP);
+  DMMotorEnable(loader);
+  DMMotorSetPIDRef(loader, loader_target_rad);
+  DMMotorSetRef(loader, loader->motor_controller.final_output);
 }
 
 /**
@@ -373,113 +455,6 @@ static void EmergencyHandler(void) {
   }
 }
 
-/** 到位判定: 目标与实际相差小于这个电机角(度), 视为这段微调已经走完 */
-#define LOADER_TRIM_DONE_ERR 200.0f
-
-/**
- * @brief 拨盘角度微调: 左摇杆左右 -> 拨盘角度, 位置式
- *
- * 发射那边一发 60° 是"当前实际角 + 一发"的相对量, 发完就归零; 微调沿用同一套
- * 相对基准, 所以切档时也要归零:
- *   按住:   目标角 = 推杆起点 + 偏转量 × 满杆偏移(本轴独立行程, 与发弹的 60° 无关)
- *   松手:   目标冻结在松手这一刻的值, 拨盘把这段走完就停住(不回弹)
- *   左拨杆 上档(停火) -> 中档(单发): 微调偏移清零, 当前实际角成为新的起点
- * 偏移由 norm ∈ [-1,1] 界定, 加上切档清零, 反复推杆不会越积越远。
- *
- * 必须放在 ShootTask() 之后调用: shoot.c 在 LOAD_STOP 下会把拨盘切到速度环、
- * 目标清 0, 这里再覆盖成"角度环 + 自己的绝对角度目标", 才不会两边抢。
- * 只在「停火档(左拨杆上档) + 摇杆左右推出死区」时接管:
- * 这时摩擦轮是停的, 手动拨拨盘对位最安全; 中档/下档交给 shoot.c 的发弹逻辑。
- * 注意停火档 ShootTask 会 DJIMotorStop 拨盘, 所以接管时要重新 DJIMotorEnable,
- * 否则给了目标也不出力。
- */
-static void LoaderAngleTrimTask(void) {
-  DJIMotorInstance *loader = shoot_inst->loader_motor;
-  uint32_t now = DWT_GetTimeline_ms();
-
-  uint8_t sw = rc_data[TEMP].rc.switch_left;
-  uint8_t sw_up = switch_is_up(sw) ;
-
-  /* 上电保护 / 离线: 放手 */
-  if (!bench_rc_ready) {
-    loader_trim_active = 0;
-    loader_trim_last_ms = now;
-    loader_trim_was_up = sw_up;
-    return;
-  }
-
-  /* 停火档 -> 单发/连发档: 微调偏移清零, 当前实际角作为 shoot.c 的新基准 */
-  if (loader_trim_was_up && !sw_up) {
-    loader_trim_origin = loader->measure.total_angle;
-    loader_trim_target = loader_trim_origin;
-    loader_trim_active = 0;
-    loader_trim_last_ms = now;
-  }
-  loader_trim_was_up = sw_up;
-
-  /* 不在停火档: 交给 shoot.c */
-  if (!sw_up) {
-    loader_trim_active = 0;
-    loader_trim_last_ms = now;
-    return;
-  }
-
-  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-
-  /* 空闲(没推杆, 且上次的偏移已经走完): 不碰拨盘 */
-  if (norm == 0.0f && !loader_trim_active) {
-    loader_trim_last_ms = now;
-    return;
-  }
-
-  /* 刚推杆: 以当前实际角度为起点, 之后的目标都由它加偏移得到 */
-  if (norm != 0.0f && !loader_trim_active) {
-    loader_trim_origin = loader->measure.total_angle;
-    loader_trim_target = loader_trim_origin;
-    loader_trim_active = 1;
-    loader_trim_last_ms = now;
-  }
-
-  float dt = (float)(now - loader_trim_last_ms) / 1000.0f;
-  loader_trim_last_ms = now;
-  if (dt > 0.1f) dt = 0.1f;  // 掉帧/断点后限幅
-
-  float limit = LOADER_TRIM_MAX_OFFSET_DEG * LOADER_TRIM_REDUCTION;
-
-  /* 位置式: 偏转量直接映射成角度偏移; 松手则目标冻结, 走完就停 */
-  float desired = (norm != 0.0f) ? (loader_trim_origin + norm * limit) : loader_trim_target;
-
-  /* 目标变化率限幅: 让拨盘慢慢挪, 不满杆猛冲 */
-  float step = LOADER_TRIM_SLEW_DPS * LOADER_TRIM_REDUCTION * dt;
-  float delta = desired - loader_trim_target;
-  if (delta > step) {
-    delta = step;
-  } else if (delta < -step) {
-    delta = -step;
-  }
-  loader_trim_target += delta;
-
-  /* 兜底限幅: 偏移永远不出满杆行程 */
-  if (loader_trim_target > loader_trim_origin + limit) {
-    loader_trim_target = loader_trim_origin + limit;
-  } else if (loader_trim_target < loader_trim_origin - limit) {
-    loader_trim_target = loader_trim_origin - limit;
-  }
-
-  /* 松手且这段偏移已经走完: 本次微调结束, 交回 shoot.c(速度环 0 稳住) */
-  if (norm == 0.0f && fabsf(loader->measure.total_angle - loader_trim_target) < LOADER_TRIM_DONE_ERR) {
-    loader_trim_active = 0;
-    loader_trim_last_ms = now;
-    return;
-  }
-
-  /* 接管: 停火档 ShootTask 刚把拨盘 DJIMotorStop 了, 这里重新使能,
-   * 再覆盖成"角度环 + 绝对角度目标" */
-  DJIMotorEnable(loader);
-  DJIMotorOuterLoop(loader, ANGLE_LOOP);
-  DJIMotorSetPIDRef(loader, loader_trim_target);
-}
-
 void RobotInit() {
   robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
 
@@ -505,6 +480,13 @@ void RobotInit() {
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
 
+  /* ---------------- 拨盘: 达妙 DM-J4310 ----------------
+   * 注册在这里, os_task.c 里紧接着 RobotInit() 调用的 DMMotorTaskInit() 才会给它建发送任务。
+   * 初始化后目标 = 当前角度, 上电不会动; 遥控在线之前由 BenchLoaderTask() 卸力。 */
+  loader = DMMotorInit(&dm_loader_motor_config);
+  loader_target_rad = loader->measure.total_angle;
+  loader_trim_target_rad = loader_target_rad;
+
   gimbal_ctrl_cmd = &robot->gimbal->gimbal_ctrl_cmd;
   shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;
   shoot_inst = robot->shoot;
@@ -525,10 +507,9 @@ void RobotInit() {
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
 
-  loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
-
   /* 校准/微调的计时基准, 避免上电瞬间就触发一次周期重设 */
   loader_trim_last_ms = DWT_GetTimeline_ms();
+  loader_step_ms = loader_trim_last_ms;
   gimbal_last_ms = DWT_GetTimeline_ms();
   gimbal_boot_ms = gimbal_last_ms;
   gimbal_state = GIMBAL_STATE_OFF;  // 首帧进入 ON 时会自动按当前电机角度校准一次
@@ -540,7 +521,6 @@ void RobotInit() {
 static void BenchUpdateDebug(void) {
   DJIMotorInstance *yaw = robot->gimbal->yaw_motor;
   DJIMotorInstance *pitch = robot->gimbal->pitch_motor;
-  DJIMotorInstance *loader = shoot_inst->loader_motor;
 
   bench_dbg.rc_online = RemoteControlIsOnline();
   bench_dbg.sw_left = rc_data[TEMP].rc.switch_left;
@@ -551,7 +531,7 @@ static void BenchUpdateDebug(void) {
   bench_dbg.rocker_r1 = rc_data[TEMP].rc.rocker_r1;
   bench_dbg.dial = rc_data[TEMP].rc.dial;
   bench_dbg.stick_armed = stick_armed;
-  bench_dbg.load_mode_now = (uint8_t)shoot_ctrl_cmd->load_mode;
+  bench_dbg.loader_mode = loader_mode;
   bench_dbg.loader_busy = loader_busy;
 
   bench_dbg.yaw_angle = yaw->measure.total_angle;
@@ -566,27 +546,24 @@ static void BenchUpdateDebug(void) {
   /* pitch 最终输出(已含前馈)与当前帧前馈值, 用来判断饱和和方向 */
   bench_dbg.pitch_out = pitch->motor_controller.final_output;
   bench_dbg.pitch_ff = bench_pitch_gravity_ff;
-  /* 换成 DM-J4310 后, 把上面两行整体换成(反馈帧里的 torque 已经是 N·m, 不用乘常数):
-   *   bench_dbg.yaw_torque   = dm_yaw->measure.torque;
-   *   bench_dbg.pitch_torque = dm_pitch->measure.torque; */
   bench_dbg.yaw_zero = gimbal_yaw_zero;
   bench_dbg.pitch_zero = gimbal_pitch_zero;
   bench_dbg.yaw_rel = gimbal_yaw_rel;
   bench_dbg.pitch_rel = gimbal_pitch_rel;
 
+  /* 拨盘: 达妙 DM-J4310, 量纲都是达妙自己的(rad / rad/s / N·m), 不用再乘任何系数 */
   bench_dbg.loader_angle = loader->measure.total_angle;
-  bench_dbg.loader_delta = loader->measure.total_angle - loader_start_angle;
-  bench_dbg.loader_speed = loader->measure.speed_aps;
+  bench_dbg.loader_target = loader_target_rad;
+  bench_dbg.loader_err = loader_target_rad - loader->measure.total_angle;
+  bench_dbg.loader_speed = loader->measure.velocity;
+  bench_dbg.loader_torque = loader->measure.torque;  // 反馈力矩
+  bench_dbg.loader_out = loader->motor_controller.final_output;  // 本帧下发力矩
+  bench_dbg.loader_state = loader->measure.state;    // 达妙状态字: 1=使能, >=8 才是报错
+  bench_dbg.loader_t_mos = (uint8_t)loader->measure.T_Mos;
+  bench_dbg.loader_t_rotor = (uint8_t)loader->measure.T_Rotor;
   bench_dbg.loader_trim_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-  bench_dbg.loader_trim_target = loader_trim_target;
+  bench_dbg.loader_trim_target = loader_trim_target_rad;
   bench_dbg.loader_trim_active = loader_trim_active;
-  bench_dbg.loader_current = loader->measure.real_current;
-  bench_dbg.loader_temp = loader->measure.temperature;
-  /* 拨盘输出力矩: 电流原始值 -> 安培 -> 3508 输出轴力矩 -> 再乘外级减速比 */
-  bench_dbg.loader_torque = (float)loader->measure.real_current * BENCH_CURRENT_2_AMP *
-                            M3508_TORQUE_CONST * (BENCH_LOADER_RATIO / M3508_GEAR_RATIO);
-  bench_dbg.loader_err_type = (uint32_t)loader->motor_controller.speed_PID.ERRORHandler.ERRORType;
-  bench_dbg.loader_err_cnt = (uint32_t)loader->motor_controller.speed_PID.ERRORHandler.ERRORCount;
 
   /* 裁判系统 0x0207: 原始弹速 + 在线标志
    * 用 CmdID 判断而不是 robot_id: 台架上主控可能没配机器人 ID(读出来是 0),
@@ -617,10 +594,9 @@ static void BenchUpdateDebug(void) {
   }
 }
 
-/* 台架控制指令: 只处理遥控映射、堵转处理与急停, 不涉及底盘 */
+/* 台架控制指令: 只处理遥控映射、急停, 不涉及底盘 */
 static void RobotCMDTask(void) {
   RemoteControlSet();
-  LoaderBlockedHandler();
   EmergencyHandler();
 
   /* 把裁判测到的弹速喂给发射模块. 现在 bullet_speed_mode = DISABLE_BULLET_SPEED,
@@ -635,8 +611,8 @@ void RobotTask() {
   BenchPitchGravityFeedforward();  // 必须在 GimbalTask 之前: 前馈值在 SetPIDRef 时被取用
   BenchYawFrictionFeedforward();   // 同上, yaw 的摩擦前馈
   GimbalTask();
-  ShootTask();
-  LoaderAngleTrimTask();  // 必须在 ShootTask 之后: 覆盖拨盘的 LOAD_STOP 目标
+  ShootTask();            // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
+  BenchLoaderTask();      // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
   BenchUpdateDebug();
 }
 

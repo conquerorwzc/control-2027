@@ -18,6 +18,15 @@ typedef enum {
   ROBOT_POWER_ON,
 } Robot_Mode_e;
 
+/* 拨盘动作(只用于调试观察, 实际控制状态机在 robot.c 里) */
+typedef enum {
+  BENCH_LOADER_IDLE = 0,   // 没在动作: 停在原地
+  BENCH_LOADER_SINGLE,     // 单发档走一发
+  BENCH_LOADER_BURST,      // 连发档按节拍走
+  BENCH_LOADER_REVERSE,    // 左摇杆上推: 退一发
+  BENCH_LOADER_TRIM,       // 停火档左摇杆左右微调
+} Bench_Loader_Mode_e;
+
 /* 调试快照: 每帧刷新, 在 Ozone / watch 里加 bench_dbg 就能看到台架全部关键量 */
 typedef struct {
   /* 遥控 */
@@ -31,7 +40,7 @@ typedef struct {
   int16_t dial;           // 拨轮, 摩擦轮微调用
   /* 逻辑状态 */
   uint8_t stick_armed;    // 单发回中锁
-  uint8_t load_mode_now;  // 当帧下发的拨盘模式(LOAD_STOP/1_BULLET/BURSTFIRE/REVERSE)
+  uint8_t loader_mode;    // 当帧拨盘动作(Bench_Loader_Mode_e)
   uint8_t loader_busy;    // 上一发是否还没走完(到位门限)
   /* 云台 */
   float yaw_angle;
@@ -46,18 +55,19 @@ typedef struct {
   float pitch_zero;       // 校准得到的 pitch 零位
   float yaw_rel;          // 相对零位的 yaw 目标, 摇杆累加值
   float pitch_rel;        // 相对零位的 pitch 目标
-  /* 拨盘 */
-  float loader_angle;     // 电机总角度
-  float loader_delta;     // 相对上一发起始角走过的角度, 接近 ±6000 即完成一发
-  float loader_speed;     // 度/秒
+  /* 拨盘: 达妙 DM-J4310, 角度 rad / 转速 rad/s / 力矩 N·m */
+  float loader_angle;     // 电机累计角度(rad)
+  float loader_target;    // 角度环目标(rad)
+  float loader_err;       // 目标 - 实际(rad), 到位判定就是看它
+  float loader_speed;     // 电机转速(rad/s)
+  float loader_torque;    // 反馈力矩(N·m)
+  float loader_out;       // 本帧下发的力矩(N·m)
+  uint8_t loader_state;   // 达妙状态字: 1=使能, >=8 才是报错(过压/过温/通讯丢失...)
+  uint8_t loader_t_mos;   // MOS 温度(°C)
+  uint8_t loader_t_rotor; // 转子温度(°C)
   float loader_trim_norm;    // 左摇杆水平归一化值(-1~1), 非 0 才在微调
-  float loader_trim_target;  // 微调接管时的角度目标(电机角, 度)
-  uint8_t loader_trim_active;  // 1 = 本帧由 robot.c 接管拨盘角度环
-  int16_t loader_current; // C620 实际电流
-  uint8_t loader_temp;    // 温度
-  float loader_torque;    // 拨盘输出力矩(N·m), 由电流换算, 符号跟随电流方向
-  uint32_t loader_err_type;  // PID 堵转标志(2 = PID_MOTOR_BLOCKED_ERROR, 见 controller.h)
-  uint32_t loader_err_cnt;   // 堵转计数, 超过 500 置位
+  float loader_trim_target;  // 微调目标(电机角, rad)
+  uint8_t loader_trim_active;  // 1 = 本帧由微调接管拨盘角度目标
   /* 裁判系统 0x0207 测速 */
   uint8_t referee_online;   // 1 = 已收到裁判数据(用 robot_id 非 0 判断)
   float bullet_speed;       // 最近一帧弹速(m/s), 没发弹时是 0(裁判只在发弹后刷新)

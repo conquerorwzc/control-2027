@@ -5,6 +5,8 @@
 # ============================================================
 
 # 组件选型: 云台用标准云台, 发射用标准发射(三摩擦轮)
+# 拨盘电机是达妙 DM-J4310, 不走 shoot 组件的 3508 通道, 由 UserApp/robot/robot.c 直接驱动;
+# shoot_standard 在这里只负责三只摩擦轮(它内部那只 loader_motor 是占位配置, 见 robot_config.h)
 set(GIMBAL_TYPE gimbal_standard)
 set(SHOOT_TYPE  shoot_standard)
 

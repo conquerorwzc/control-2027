@@ -3,6 +3,7 @@
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
 *          只配置云台(yaw + pitch)与发射机构(3 摩擦轮 + 1 拨盘)
+*          拨盘电机: 达妙 DM-J4310(2EC), 1:1 直连拨盘, CAN1 master 0x00 / slave 0x01
 *          底盘、超级电容、裁判系统一律不配置
 *          参数取自 hero_rabbit 的 robot_config.h，改动时请注意同步
 ******************************************************************************
@@ -66,22 +67,42 @@
 #define FRICTION_GEAR_RATIO     1.0f
 #define BENCH_DEG2RAD           0.0174533f
 
-/* 拨盘力矩换算(C620 反馈的 real_current 是原始值: ±16384 对应 ±20A).
- * M3508 datasheet 转矩常数 0.3 N·m/A 在减速箱输出轴上, 已含内部 3591/187 ≈ 19.2;
- * 拨盘全链路减速比是下面 shoot_init_config 里的 reduction_ratio_loader = 100, 含外级,
- * 所以要再乘外级 100/19.2. 改了 reduction_ratio_loader 这里必须同步.
- * 要更准就标定: 空转读 I0, 用弹簧秤已知力 F 拉拨齿(力臂 L)读 I1,
- * 力矩系数 = F*L/(I1-I0), 用它替换 M3508_TORQUE_CONST * (BENCH_LOADER_RATIO / M3508_GEAR_RATIO) */
-#define BENCH_LOADER_RATIO      100.0f
-#define M3508_GEAR_RATIO        19.2032f  // 3591/187
-#define M3508_TORQUE_CONST      0.3f      // N·m/A, 3508 输出轴
-#define BENCH_CURRENT_2_AMP     (20.0f / 16384.0f)
+/* ==================== 拨盘: 达妙 DM-J4310 ====================
+ * 拨盘电机已从 M3508 + C620 换成达妙 DM-J4310(2EC), MIT 力矩模式, 接 CAN1.
+ * 驱动层直接给力矩(N·m), 角度/转速/力矩全部用达妙自己的量纲:
+ *   measure.total_angle: rad(多圈累计)   measure.velocity: rad/s   measure.torque: N·m
+ * 所以原来那套"电流原始值 -> 安培 -> 3508 输出轴力矩 -> 再乘外级减速比"的换算整段作废.
+ *
+ * ID 与 sentry_gimbal 的 J4310 保持一致: master 0x00(反馈帧), slave 0x01(控制帧).
+ * 总线上如果再挂第二台 4310, 需要改成 0x01/0x02 这类组合, 并同步下面两个宏 */
+#define DM_LOADER_CAN          (&hcan1)
+#define DM_LOADER_MASTER_ID    0x00u
+#define DM_LOADER_SLAVE_ID     0x01u
 
-/* 云台力矩换算(GM6020 反馈的 real_current 也是原始值: ±16384 对应 ±3A).
+/* 电机角 / 拨盘角 传动比: 4310 输出轴与拨盘 1:1 直连 -> 1.0f
+ * 一发拨盘转 360/6 = 60°(六齿盘), 电机角 = 60° × 本比值.
+ * 以后如果 4310 装到原减速箱输入端, 或者拨盘齿数变了, 只改这一个比值即可,
+ * 下面 STEP/TRIM 的角度都跟着变. 实机标定方法: 手转拨盘一整圈, 看
+ * bench_dbg.loader_angle 变了多少 rad, 比值 = 2π / 该角度 */
+#define DM_LOADER_REDUCTION    1.0f
+#define DM_LOADER_STEP_DEG     (60.0f * DM_LOADER_REDUCTION)  // 一发对应的电机角(度)
+#define DM_LOADER_STEP_RAD     (DM_LOADER_STEP_DEG * BENCH_DEG2RAD)  // 同上, rad(驱动层量纲)
+#define DM_LOADER_ARRIVE_RAD   0.04f  // 到位判定(rad, 约 2.3°): 上一发走到这个误差内才放行下一发
+
+/* 拨盘串级环: 位置环输出 rad/s, 速度环输出 N·m.
+ * 4310 额定 3 N·m / 峰值 7 N·m, 拨盘先限 4 N·m, 卡弹时不至于把弹丸直接压碎;
+ * 6 rad/s 对应拨盘 344°/s, 一发 60° 约 0.17s 走完, 比原来 3508 的 6000° 走 500ms 快不少.
+ * 调到"走一发不冲、松手不抖"就先动这两个限幅, 再动 PID. */
+#define DM_LOADER_MAX_SPEED_RPS  6.0f
+#define DM_LOADER_MAX_TORQUE_NM  4.0f
+
+/* 连发节拍(ms): 每 DM_LOADER_BURST_MS 走一发, 还要等上一发真正到位.
+ * 单发和退一发靠左摇杆回中锁, 不吃这个节拍 */
+#define DM_LOADER_BURST_MS       500u
+
+/* 云台力矩换算(GM6020 反馈的 real_current 是原始值: ±16384 对应 ±3A).
  * 官方转矩常数 741 mN·m/A = 0.741 N·m/A, GM6020 无减速箱, 直驱输出轴, 不用再乘比值.
- * 满量程(3A) = 2.22 N·m; 额定 1.2 N·m 对应 1.62A.
- * 换成 DM-J4310 后: 反馈帧里的 torque 已经换算成 N·m(±10 N·m 满量程, 见 dmmotor.c),
- * 直接读 measure.torque 即可, 下面这两个宏就不再用了 */
+ * 满量程(3A) = 2.22 N·m; 额定 1.2 N·m 对应 1.62A */
 #define GM6020_CURRENT_2_AMP    (3.0f / 16384.0f)
 #define GM6020_TORQUE_CONST     0.741f
 
@@ -108,10 +129,9 @@
 
 /*==================== 左摇杆左右: 拨盘角度微调 ====================
  * 位置式: 摇杆偏转量映射成角度偏移, 按住时拨盘按比例挪, 松手停在当前偏移。
- * 左拨杆 上档(停火) -> 中档(单发) 时偏移清零, 当前实际角成为 shoot.c 的新基准。
- * 单位统一用"拨盘输出轴角度", 代码里再乘减速比换成电机角。
+ * 每推一次都以当前实际角重新取起点, 所以反复推不会越积越远。
+ * 单位统一用"拨盘输出轴角度", robot.c 里再乘 DM_LOADER_REDUCTION 和 DEGREE_2_RAD 换成电机角。
  * 行程与发弹的 60° 无关, 只是微调这一轴自己的行程上限。 */
-#define LOADER_TRIM_REDUCTION      100.0f  // 与 shoot_param.reduction_ratio_loader 一致
 #define LOADER_TRIM_DEADBAND       60.0f   // 左摇杆水平原始死区(±660 量纲)
 #define LOADER_TRIM_MAX_OFFSET_DEG 60.0f   // 满杆行程(拨盘 度), 嫌范围大就调小, 如 12° = 1/5 发
 #define LOADER_TRIM_SLEW_DPS       60.0f   // 目标角爬升率(拨盘 度/秒), 越小越慢越柔
@@ -287,11 +307,55 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           },                                                           \
   })
 
+// ===============拨盘: 达妙 DM-J4310 ===============
+// 由 robot.c 的 BenchLoaderTask() 直接驱动(角度环 + 速度环 -> 力矩), 不再经过 shoot 组件.
+// 单位: 角度 rad, 转速 rad/s, 力矩 N·m.
+static Motor_Init_Config_s dm_loader_motor_config = {
+    .controller_param_init_config =
+        {
+            .angle_PID =
+                {
+                    .Kp = 18.0f,  // 位置误差(rad) -> 转速目标(rad/s)
+                    .Ki = 0.0f,
+                    .Kd = 0.0f,
+                    .DeadBand = 0.0f,
+                    .MaxOut = DM_LOADER_MAX_SPEED_RPS,
+                },
+            .speed_PID =
+                {
+                    .Kp = 0.6f,  // 转速误差(rad/s) -> 力矩(N·m)
+                    .Ki = 0.1f,
+                    .Kd = 0.0f,
+                    .DeadBand = 0.0f,
+                    .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
+                    .IntegralLimit = 1.5f,  // N·m
+                    .MaxOut = DM_LOADER_MAX_TORQUE_NM,
+                },
+        },
+    .controller_setting_init_config =
+        {
+            .angle_feedback_source = MOTOR_FEED,
+            .speed_feedback_source = MOTOR_FEED,
+            .outer_loop_type = ANGLE_LOOP,
+            .close_loop_type = SPEED_LOOP | ANGLE_LOOP,
+            // 实机发现拨盘转向反了就把下面两行都改成 REVERSE
+            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+            .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
+        },
+    .motor_type = J4310,
+    .can_init_config =
+        {
+            .can_handle = DM_LOADER_CAN,
+            .tx_id = DM_LOADER_SLAVE_ID,
+            .rx_id = DM_LOADER_MASTER_ID,
+        },
+};
+
 static Shoot_Init_Config_s shoot_init_config = {
     .shoot_param =
         {
             .one_bullet_delta_angle = 60.0f,               // 一发弹丸拨盘转动的角度(度)
-            .reduction_ratio_loader = 100.0f,              // 3508 拨盘减速比
+            .reduction_ratio_loader = 100.0f,              // 已不参与实际控制(拨盘换 4310 后由 robot.c 直接驱动), 占位电机沿用原值
             .num_per_circle = 6,                           // 拨盘一圈装载量
             .loader_direction = 1,                        // 拨盘旋转方向
             .friction_num = 3,                             // 摩擦轮数量
@@ -312,5 +376,11 @@ static Shoot_Init_Config_s shoot_init_config = {
     .friction_motor_config[0] = FRICTION_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_NORMAL),
     .friction_motor_config[1] = FRICTION_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL),
     .friction_motor_config[2] = FRICTION_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL),
+    /* 拨盘已经换成 DM-J4310(见上面 dm_loader_motor_config), 这台 3508 只是占位:
+     * shoot_standard 的 ShootInit()/ShootTask() 一定会初始化并每帧操作它的 loader_motor,
+     * 结构体里不给配置就编不过, 所以留一份"合法但物理上不存在"的 M3508 配置.
+     * 占位项挂 CAN1 id 4(0x200 组帧第 4 字节), 台架上没有这只电机, 收不到反馈 -> 守护进程
+     * 判离线, 输出恒为 0, 对总线和另外三只摩擦轮没有影响.
+     * robot.c 每帧都把 load_mode 拉回 LOAD_STOP, 保证不会给占位电机下发角度目标. */
     .loader_motor_config = LOADER_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_NORMAL),
 };
