@@ -40,30 +40,48 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
 
   // pitch重力补偿前馈
   pitch_feedforward_scale = gimbal_init_config->pitch_feedforward_scale;
-  // YAW控制器参数配置
-  gimbal_init_config->yaw_motor_config.controller_param_init_config.other_angle_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->YawTotalAngle;
-  gimbal_init_config->yaw_motor_config.controller_param_init_config.other_speed_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->Gyro[2];
 
-  // YAW控制器设置配置
-  gimbal_init_config->yaw_motor_config.controller_setting_init_config.angle_feedback_source = OTHER_FEED;
-  gimbal_init_config->yaw_motor_config.controller_setting_init_config.speed_feedback_source = OTHER_FEED;
-  gimbal_init_config->yaw_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
-  gimbal_init_config->yaw_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+  gimbal_instance->use_motor_feedback = gimbal_init_config->use_motor_feedback;
 
-  // PITCH控制器参数配置
-  gimbal_init_config->pitch_motor_config.controller_param_init_config.other_angle_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->Pitch;
-  // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
-  gimbal_init_config->pitch_motor_config.controller_param_init_config.other_speed_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->Gyro[0];
+  if (gimbal_init_config->use_motor_feedback) {
+    /* 台架模式: 反馈直接用电机自己的编码器角度/转速, IMU 只初始化不使用.
+     * 好处是没有 IMU 零偏/安装误差, 上电位置就是绝对 0 点;
+     * 代价是没有绝对航向, 只适合台架和纯相对角度的场合 */
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.angle_feedback_source = MOTOR_FEED;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.speed_feedback_source = MOTOR_FEED;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.angle_feedback_source = MOTOR_FEED;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.speed_feedback_source = MOTOR_FEED;
 
-  // PITCH控制器设置配置
-  gimbal_init_config->pitch_motor_config.controller_setting_init_config.angle_feedback_source = OTHER_FEED;
-  gimbal_init_config->pitch_motor_config.controller_setting_init_config.speed_feedback_source = OTHER_FEED;
-  gimbal_init_config->pitch_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
-  gimbal_init_config->pitch_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+  } else {
+    // YAW控制器参数配置
+    gimbal_init_config->yaw_motor_config.controller_param_init_config.other_angle_feedback_ptr =
+        &gimbal_instance->gimbal_IMU_data->YawTotalAngle;
+    gimbal_init_config->yaw_motor_config.controller_param_init_config.other_speed_feedback_ptr =
+        &gimbal_instance->gimbal_IMU_data->Gyro[2];
+
+    // YAW控制器设置配置
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.angle_feedback_source = OTHER_FEED;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.speed_feedback_source = OTHER_FEED;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
+    gimbal_init_config->yaw_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+
+    // PITCH控制器参数配置
+    gimbal_init_config->pitch_motor_config.controller_param_init_config.other_angle_feedback_ptr =
+        &gimbal_instance->gimbal_IMU_data->Pitch;
+    // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
+    gimbal_init_config->pitch_motor_config.controller_param_init_config.other_speed_feedback_ptr =
+        &gimbal_instance->gimbal_IMU_data->Gyro[0];
+
+    // PITCH控制器设置配置
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.angle_feedback_source = OTHER_FEED;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.speed_feedback_source = OTHER_FEED;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.outer_loop_type = ANGLE_LOOP;
+    gimbal_init_config->pitch_motor_config.controller_setting_init_config.close_loop_type = SPEED_LOOP | ANGLE_LOOP;
+  }
 
   gimbal = gimbal_instance;
   gimbal_ctrl_cmd = &gimbal->gimbal_ctrl_cmd;  // 在运行时初始化指针
@@ -80,14 +98,19 @@ void GimbalTask() {
     // 停止
     DJIMotorStop(gimbal->yaw_motor);
     DJIMotorStop(gimbal->pitch_motor);
-    gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
+    // 反馈源不同, "当前姿态"要从对应来源取, 否则重新使能时会朝旧目标冲
+    gimbal_ctrl_cmd->yaw = gimbal->use_motor_feedback ? gimbal->yaw_motor->measure.total_angle
+                                                     : gimbal->gimbal_IMU_data->YawTotalAngle;
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
   } else {
     DJIMotorEnable(gimbal->yaw_motor);
     DJIMotorEnable(gimbal->pitch_motor);
     //pid调参测试用
     //gimbal_ctrl_cmd->yaw=40*sin(DWT_GetTimeline_s()*2.5f);
-    gimbal_ctrl_cmd->yaw = last_yaw_cmd + wrap180(gimbal_ctrl_cmd->yaw - last_yaw_cmd);
+    // 电机角度是多圈连续量, 不需要 wrap180; IMU 绝对角才需要
+    if (!gimbal->use_motor_feedback) {
+      gimbal_ctrl_cmd->yaw = last_yaw_cmd + wrap180(gimbal_ctrl_cmd->yaw - last_yaw_cmd);
+    }
     DJIMotorSetPIDRef(gimbal->yaw_motor, gimbal_ctrl_cmd->yaw);  // yaw和pitch会在robot_cmd中处理好多圈和单圈
     DJIMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
     // gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();  // pitch重力补偿前馈
