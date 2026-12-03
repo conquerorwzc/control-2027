@@ -7,7 +7,7 @@
 #include "referee.h"
 #include "robot_config.h"
 #include "user_lib.h"
-#define USECANREMOTE 0  // 是否使用云台板的遥控数据
+#define USECANREMOTE 1  // 是否使用云台板的遥控数据
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
