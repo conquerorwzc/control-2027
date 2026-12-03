@@ -141,7 +141,7 @@
 
 static Chassis_Init_Config_s chassis_init_config = {
     // 裁判系统未提供有效上限时的兜底功率
-    .power_limit = 80U,
+    .power_limit = 50U,
     .chassis_param =
         {
             // 底盘机械参数，长度单位为 mm
@@ -171,7 +171,7 @@ static Chassis_Init_Config_s chassis_init_config = {
         },
     .super_cap_config = {
         .can_config = {
-            .can_handle = &hcan2,  // 待确认实车接线
+            .can_handle = &hcan1,  // 待确认实车接线
 #ifdef CHASSIS_STEERING_HKUST
             .tx_id = 0x61,
             .rx_id = 0x51,

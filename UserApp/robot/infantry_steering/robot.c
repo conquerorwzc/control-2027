@@ -201,7 +201,7 @@ void RobotInit() {
   robot->rc_data = RemoteControlInit(&huart5);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
 #endif
 
-  // robot->referee_data = RefereeInit(&huart6);  // 裁判系统初始化
+  robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化
 
   // robot->super_cap = SuperCapInit(&super_cap_config);
 

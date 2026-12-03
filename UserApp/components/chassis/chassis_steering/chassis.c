@@ -91,6 +91,11 @@ float FK_Vx;
 float FK_Vy;
 float FK_Wz;
 
+/* 功率观测：本周期四轮估算功率与实际施加的公共电流缩放系数。 */
+float wheel_power_est[WHEEL_COUNT];
+static  float total_wheel_power_est;
+float power_current_scale = 1.0f;
+
 /* ============================== 基础工具 ============================== */
 
 /** @brief 将角度归一化到 [-180, 180]，单位：度。 */
@@ -289,6 +294,7 @@ static float SolveCurrentScale(const float speed_aps[WHEEL_COUNT],
 static void ApplyPowerLimit(void) {
     float wheel_power[WHEEL_COUNT], wheel_current[WHEEL_COUNT], wheel_speed[WHEEL_COUNT];
     float total_wheel_power = 0.0f;
+    float applied_scale = 1.0f;
 
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
         DJIMotorInstance *wheel = chassis->wheel_motor[i];
@@ -304,13 +310,17 @@ static void ApplyPowerLimit(void) {
     if (total_wheel_power > available_power && total_wheel_power > 0.0f) {
         const float current_scale =
             SolveCurrentScale(wheel_speed, wheel_current, available_power);
+        applied_scale = current_scale;
         for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
             wheel_current[i] *= current_scale;
         }
     }
     for (uint8_t i = 0; i < WHEEL_COUNT; ++i) {
         chassis->wheel_motor[i]->motor_controller.final_output = (int16_t)wheel_current[i];
+        wheel_power_est[i] = wheel_power[i];
     }
+    total_wheel_power_est = total_wheel_power;
+    power_current_scale = applied_scale;
 }
 
 /* ============================== 运动学 ============================== */
@@ -578,6 +588,7 @@ static void SendSuperCapCommand(void) {
     }
 
     const uint16_t referee_limit = referee_data->GameRobotState.chassis_power_limit;
+    (void)referee_limit;  // 临时测试期间两处均硬编码,测完恢复后删除
 
 #ifdef CHASSIS_STEERING_HKUST
     static uint32_t last_send_ms;
@@ -599,12 +610,11 @@ static void SendSuperCapCommand(void) {
     last_enable = enable;
     last_send_ms = now_ms;
 
-    uint16_t reported_limit = (referee_limit > 0U) ? referee_limit : chassis_set_power_limit;
+    uint16_t reported_limit = 35U;  // 临时测试:固定 35W,测完改回 (referee_limit > 0U) ? referee_limit : chassis_set_power_limit
     if (reported_limit > INT16_MAX) {
         reported_limit = INT16_MAX;
     }
-    const uint16_t buffer = (referee_limit > 0U) ? referee_data->PowerHeatData.buffer_energy
-                                                 : CHASSIS_DEFAULT_NO_REFEREE_BUFFER;
+    const uint16_t buffer = 0U;  // 临时测试:固定 0,测完改回三元表达式
 
     SuperCapSendMessage(enable, (int16_t)reported_limit, buffer);
 #else
