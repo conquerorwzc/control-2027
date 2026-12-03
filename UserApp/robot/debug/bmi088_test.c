@@ -29,11 +29,18 @@ typedef struct {
 typedef struct {
   uint64_t started_at;
   float reference[4];
-  float ypr[3];
+  float yaw;
+  float pitch;
+  float roll;
   uint8_t quiet;
 } BenchReference;
 
-static IMU_Init_Config_s imu_config = {.flag = 1, .offset_flag = 0, .scale = {1.0f, 1.0f, 1.0f}};
+static IMU_Init_Config_s imu_config = {
+    .flag = 1,
+    .offset_flag = 0,
+    .scale = {1.0f, 1.0f, 1.0f},
+    .GyroOffset = {-0.00139080931f, -0.00280814269f, 0.000984410988f},  // X/Y/Z, rad/s
+};
 static uint32_t bench_started;
 
 static float QuaternionDeltaDegrees(const float a[4], const float b[4]) {
@@ -67,8 +74,17 @@ static void UpdateStillness(const INS_BenchSnapshot_s *snapshot, uint64_t elapse
   const float *accel = snapshot->accel;
   float gyro_square = gyro[0] * gyro[0] + gyro[1] * gyro[1] + gyro[2] * gyro[2];
   float accel_norm = sqrtf(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
-  if (!snapshot->stream_fresh || gyro_square > kQuietGyroLimit * kQuietGyroLimit ||
-      fabsf(accel_norm - kGravity) > kQuietAccelLimit) {
+  stillness->blocked_by = 0;
+  if (!snapshot->stream_fresh) {
+    stillness->blocked_by |= INS_BENCH_STILLNESS_STREAM;
+  }
+  if (gyro_square > kQuietGyroLimit * kQuietGyroLimit) {
+    stillness->blocked_by |= INS_BENCH_STILLNESS_GYRO;
+  }
+  if (fabsf(accel_norm - kGravity) > kQuietAccelLimit) {
+    stillness->blocked_by |= INS_BENCH_STILLNESS_ACCEL;
+  }
+  if (stillness->blocked_by) {
     reference->quiet = 0;
     stillness->valid = 0;
     ResetStillnessWindow(window);
@@ -84,13 +100,17 @@ static void UpdateStillness(const INS_BenchSnapshot_s *snapshot, uint64_t elapse
   if (!stillness->valid) {
     *stillness = (IMU_BenchStillness_s){.valid = 1};
     memcpy(reference->reference, snapshot->q, sizeof(reference->reference));
-    memcpy(reference->ypr, snapshot->ypr, sizeof(reference->ypr));
+    reference->yaw = snapshot->Yaw;
+    reference->pitch = snapshot->Pitch;
+    reference->roll = snapshot->Roll;
     reference->started_at = elapsed;
   }
   for (uint8_t i = 0; i < 3; ++i) {
     window->gyro_sum[i] += gyro[i];
-    stillness->ypr_delta_deg[i] = AngleDelta(snapshot->ypr[i], reference->ypr[i]);
   }
+  stillness->yaw_delta_deg = AngleDelta(snapshot->Yaw, reference->yaw);
+  stillness->pitch_delta_deg = AngleDelta(snapshot->Pitch, reference->pitch);
+  stillness->roll_delta_deg = AngleDelta(snapshot->Roll, reference->roll);
   window->gyro_square_sum += gyro_square;
   window->quiet_samples++;
   stillness->elapsed_s = (float)(elapsed - reference->started_at) / (float)SystemCoreClock;
@@ -145,9 +165,9 @@ static void BenchMonitor(void const *argument) {
       float norm = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
       runtime.quaternion_norm_error_max = fmaxf(runtime.quaternion_norm_error_max, fabsf(norm - 1.0f));
       runtime.attitude_delta_from_startup_deg = QuaternionDeltaDegrees(snapshot.startup.initial_q, q);
-      for (uint8_t i = 0; i < 3; ++i) {
-        runtime.ypr_delta_from_startup_deg[i] = AngleDelta(snapshot.ypr[i], snapshot.startup.initial_ypr_deg[i]);
-      }
+      runtime.yaw_delta_from_startup_deg = AngleDelta(snapshot.Yaw, snapshot.startup.initial_yaw_deg);
+      runtime.pitch_delta_from_startup_deg = AngleDelta(snapshot.Pitch, snapshot.startup.initial_pitch_deg);
+      runtime.roll_delta_from_startup_deg = AngleDelta(snapshot.Roll, snapshot.startup.initial_roll_deg);
     }
     runtime.max_service_us = (float)snapshot.max_service_cycles * 1e6f / (float)SystemCoreClock;
     UpdateStillness(&snapshot, elapsed, &window, &reference, &stillness);
@@ -163,6 +183,7 @@ static void BenchMonitor(void const *argument) {
 void RobotInit(void) {
   bench_started = DWT->CYCCNT;
   robot.clock_hz = SystemCoreClock;
+  INS_BenchAttachGyroTrim(&robot.gyro_trim_request);
   INS_BenchAttachCapture(&robot.capture, &robot.capture_request);
   osThreadDef(imu_bench, BenchMonitor, osPriorityNormal, 0, 512);
   robot.monitor_started = osThreadCreate(osThread(imu_bench), NULL) != NULL;

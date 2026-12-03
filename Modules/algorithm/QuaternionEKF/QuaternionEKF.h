@@ -29,13 +29,8 @@ typedef struct
     KalmanFilter_t IMU_QuaternionEKF;
     uint8_t ConvergeFlag;
     uint8_t StableFlag;
-    uint8_t EulerFeedbackValid;
     uint64_t ErrorCount;
     uint64_t UpdateCount;
-    uint32_t AccelMeasurementCount;
-#ifdef INS_BMI088_BENCH
-    uint32_t AccelCorrectionCount;
-#endif
 
     float q[4];        // 四元数估计值
     float GyroBias[3]; // 陀螺仪零偏估计值
@@ -66,7 +61,7 @@ typedef struct
     float ChiSquareTestThreshold; // 卡方检验阈值
     float lambda;                 // 渐消因子
 
-    int32_t YawRoundCount;
+    int16_t YawRoundCount;
 
     float YawAngleLast;
 } QEKF_INS_t;
@@ -79,6 +74,10 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
 // dt、accel_dt、accel_age 均为秒。accel 为 NULL 时只推进预测。
 void IMU_QuaternionEKF_UpdateTimed(const float gyro[3], float dt, const float accel[3],
                                    float accel_dt, float accel_age);
+uint8_t IMU_QuaternionEKF_EulerFeedbackValid(void);
+#ifdef INS_BMI088_BENCH
+void IMU_QuaternionEKF_GetAccelCounts(uint32_t *observations, uint32_t *corrections);
+#endif
 // 返回与运动历史无关的 ZYX 主值，顺序为 Yaw(Z), Pitch(X), Roll(Y)。
 void IMU_QuaternionToEuler(const float q[4], float angles[3]);
 

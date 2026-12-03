@@ -30,5 +30,6 @@ uint8_t BMI088_read_write_byte(uint8_t txdata)
 
 uint8_t BMI088_Transfer(uint8_t *tx, uint8_t *rx, uint16_t length)
 {
-  return HAL_SPI_TransmitReceive(BMI088_SPI, tx, rx, length, 1) == HAL_OK;
+  // HAL 以毫秒 tick 判超时。允许跨过一次 tick，避免正常的微秒级 burst 被误判超时。
+  return HAL_SPI_TransmitReceive(BMI088_SPI, tx, rx, length, 2U) == HAL_OK;
 }

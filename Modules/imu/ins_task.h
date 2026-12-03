@@ -23,6 +23,8 @@
 #define Y 1
 #define Z 2
 
+#define INS_TASK_PERIOD 1  // 兼容旧代码的周期宏，BMI088 运行时由数据就绪事件驱动。
+
 typedef struct {
   float Gyro[3];   // 三个轴的角速度数据 [0]-Pitch方向 [1]-Roll方向 [2]-Yaw方向 单位: rad/s
   float Accel[3];  // 三个轴的加速度数据 [0]-X方向 [1]-Y方向 [2]-Z方向 单位: m/s^2
@@ -61,16 +63,6 @@ typedef struct {
   float Yaw;            // 解算得到的偏航角 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度 单位: °
 
-  // 标量角度闭环使用此反馈。失效时保持上一组有效反馈，等待显式解除。
-  float ControlPitch;
-  float ControlYaw;
-  uint32_t GyroSamples;
-  uint32_t AccelSamples;
-  uint32_t GyroDropped;
-  uint32_t AccelDropped;
-  uint32_t MaxServiceCycles;
-  uint32_t ControlFaults;
-
   uint8_t init;  // 初始化标志位 0-未初始化 1-已初始化
 } INS_t;
 
@@ -102,6 +94,9 @@ typedef struct {
  */
 INS_t *INS_Init(IMU_Init_Config_s *imu_init_config);
 
+// 由单一 INS 任务调用，处理已到达的传感器样本。
+void INS_Task(void);
+
 /**
  * @brief INS任务主函数
  *
@@ -109,6 +104,14 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config);
 void StartINSTASK(void const *argument);
 
 uint8_t INS_GetAttitude(attitude_t *attitude);
+
+// 可选的标量闭环反馈，失效时保持最后一组有效角度。电机控制器只读这些值。
+typedef struct {
+  float Pitch;
+  float YawTotalAngle;
+} INS_EulerFeedback_s;
+
+INS_EulerFeedback_s *INS_GetEulerFeedback(void);
 // gimbal 已处于 POWER_OFF 时可确认并解除失效锁存。
 uint8_t INS_EulerControlReady(uint8_t acknowledge);
 

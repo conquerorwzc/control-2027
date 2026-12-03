@@ -37,9 +37,13 @@ static float accel_trust;
 static uint8_t accel_initialized;
 static uint8_t accel_seen;
 static uint8_t accel_measurement_ready;
-static uint8_t yaw_seen;
+static uint8_t euler_feedback_valid;
 static float accel_period;
 static float accel_error_time;
+#ifdef INS_BMI088_BENCH
+static uint32_t accel_observations;
+static uint32_t accel_corrections;
+#endif
 
 const float IMU_QuaternionEKF_F[36] = {1, 0, 0, 0, 0, 0,
                                        0, 1, 0, 0, 0, 0,
@@ -84,18 +88,17 @@ void IMU_QuaternionEKF_Init(float* init_quaternion,float process_noise1, float p
     QEKF_INS.ConvergeFlag = 0;
     QEKF_INS.ErrorCount = 0;
     QEKF_INS.UpdateCount = 0;
-    QEKF_INS.AccelMeasurementCount = 0;
 #ifdef INS_BMI088_BENCH
-    QEKF_INS.AccelCorrectionCount = 0;
+    accel_observations = 0;
+    accel_corrections = 0;
 #endif
     QEKF_INS.YawRoundCount = 0;
     QEKF_INS.YawAngleLast = 0.0f;
     QEKF_INS.YawTotalAngle = 0.0f;
-    QEKF_INS.EulerFeedbackValid = 0;
+    euler_feedback_valid = 0;
     memset(QEKF_INS.GyroBias, 0, sizeof(QEKF_INS.GyroBias));
     accel_initialized = 0;
     accel_seen = 0;
-    yaw_seen = 0;
     accel_error_time = 0.0f;
     accel_disturbance = 0.0f;
     accel_trust = 0.0f;
@@ -204,7 +207,9 @@ void IMU_QuaternionEKF_UpdateTimed(const float gyro[3], float dt, const float ac
     {
         accel_period = accel_dt;
         UpdateAccelerometer(accel, accel_dt, accel_age);
-        QEKF_INS.AccelMeasurementCount++;
+#ifdef INS_BMI088_BENCH
+        accel_observations++;
+#endif
     }
 
     // set Q R,过程噪声和观测噪声矩阵
@@ -247,31 +252,43 @@ static void PublishEulerAngles(void)
     QEKF_INS.Pitch = angles[1];
     QEKF_INS.Roll = angles[2];
 
-    // 在欧拉奇点和 Pitch 的 ±180° 换周前留出余量，使用迟滞防止反馈频繁使能。
-    float max_roll = QEKF_INS.EulerFeedbackValid ? 80.0f : 75.0f;
-    float max_pitch = QEKF_INS.EulerFeedbackValid ? 170.0f : 165.0f;
-    QEKF_INS.EulerFeedbackValid = fabsf(QEKF_INS.Roll) < max_roll && fabsf(QEKF_INS.Pitch) < max_pitch;
-    if (!QEKF_INS.EulerFeedbackValid)
-    {
-        // 跨出欧拉角可跟踪区间后，无法继续可靠累计 Yaw 圈数。
-        yaw_seen = 0;
-        QEKF_INS.YawRoundCount = 0;
-        return;
-    }
-
+    // 旧版接口按每帧 Yaw 的 ±180° 换周更新圈数。
     float yaw_delta = QEKF_INS.Yaw - QEKF_INS.YawAngleLast;
-    if (yaw_seen && yaw_delta > 180.0f)
+    if (yaw_delta > 180.0f)
     {
         QEKF_INS.YawRoundCount--;
     }
-    else if (yaw_seen && yaw_delta < -180.0f)
+    else if (yaw_delta < -180.0f)
     {
         QEKF_INS.YawRoundCount++;
     }
     QEKF_INS.YawTotalAngle = 360.0f * QEKF_INS.YawRoundCount + QEKF_INS.Yaw;
     QEKF_INS.YawAngleLast = QEKF_INS.Yaw;
-    yaw_seen = 1;
+
+    // 在欧拉奇点和 Pitch 的 ±180° 换周前留出余量，使用迟滞防止反馈频繁使能。
+    float max_roll = euler_feedback_valid ? 80.0f : 75.0f;
+    float max_pitch = euler_feedback_valid ? 170.0f : 165.0f;
+    euler_feedback_valid = fabsf(QEKF_INS.Roll) < max_roll && fabsf(QEKF_INS.Pitch) < max_pitch;
 }
+
+uint8_t IMU_QuaternionEKF_EulerFeedbackValid(void)
+{
+    return euler_feedback_valid;
+}
+
+#ifdef INS_BMI088_BENCH
+void IMU_QuaternionEKF_GetAccelCounts(uint32_t *observations, uint32_t *corrections)
+{
+    if (observations != NULL)
+    {
+        *observations = accel_observations;
+    }
+    if (corrections != NULL)
+    {
+        *corrections = accel_corrections;
+    }
+}
+#endif
 
 /**
  * @brief 用于更新线性化后的状态转移矩阵F右上角的一个4x2分块矩阵,稍后用于协方差矩阵P的更新;
@@ -586,7 +603,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     }
     UpdateCovariance(kf, &innovation_covariance);
 #ifdef INS_BMI088_BENCH
-    QEKF_INS.AccelCorrectionCount += QEKF_INS.AdaptiveGainScale > 0.0f;
+    accel_corrections += QEKF_INS.AdaptiveGainScale > 0.0f;
 #endif
 }
 

@@ -11,16 +11,27 @@ typedef struct {
   float max_service_us;
   float quaternion_norm_error_max;
   float attitude_delta_from_startup_deg;
-  float ypr_delta_from_startup_deg[3];
+  float yaw_delta_from_startup_deg;
+  float pitch_delta_from_startup_deg;
+  float roll_delta_from_startup_deg;
   uint32_t gyro_dropped_in_window;
   uint32_t accel_dropped_in_window;
 } IMU_BenchRuntime_s;
 
+typedef enum {
+  INS_BENCH_STILLNESS_STREAM = 1U << 0,
+  INS_BENCH_STILLNESS_GYRO = 1U << 1,
+  INS_BENCH_STILLNESS_ACCEL = 1U << 2,
+} IMU_BenchStillnessBlock_e;
+
 typedef struct {
   uint8_t valid;
+  uint8_t blocked_by;
   uint32_t samples_in_window;
   float elapsed_s;
-  float ypr_delta_deg[3];
+  float yaw_delta_deg;
+  float pitch_delta_deg;
+  float roll_delta_deg;
   float attitude_delta_deg;
   float peak_attitude_delta_deg;
   float gyro_mean_deg_s[3];
@@ -35,6 +46,7 @@ typedef struct {
   INS_BenchSnapshot_s ins;
   IMU_BenchRuntime_s runtime;
   IMU_BenchStillness_s stillness;
+  uint32_t gyro_trim_request;
   uint32_t capture_request;
   INS_BenchCapture_s capture;
 } RobotInstance;
