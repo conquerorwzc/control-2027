@@ -13,7 +13,9 @@ static RobotInstance *robot;
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
 
-static RC_ctrl_t *rc_data;
+#if RUDDER_CALIB_MODE
+static RC_ctrl_t *rc_data;  // 仅舵轮标定模式使用本地遥控器
+#endif
 
 /* Intermediate variables calculated by private functions */
 static float angle = 0;
@@ -46,9 +48,10 @@ static void CalcOffsetAngle() {
 }
 
 /**
- * @brief 控制输入为遥控器(调试时)的模式和控制量设置
+ * @brief 控制输入为遥控器(仅台架标定时)的模式和控制量设置
  *
  */
+#if RUDDER_CALIB_MODE
 static void RemoteControlSet() {
   // 台架阶段无云台:右拨杆中/上 -> FREE(直通底盘系), 下 -> 失能
   // 不用 ROTATE:其 offset_angle 补偿依赖云台数据,无云台时会让平移方向歪
@@ -62,6 +65,7 @@ static void RemoteControlSet() {
   chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;
   chassis_ctrl_cmd->wz = 42.0f * (float)rc_data[TEMP].rc.rocker_r_;
 }
+#endif  // RUDDER_CALIB_MODE
 // 解析底盘板收到的遥控数据
 static void DualBoardCtrlSet() {
   if (!CANCommIsOnline(can_comm_instance)) {
@@ -196,10 +200,13 @@ void RobotInit() {
   rx = (const GimbalToChassis_s *)CANCommGet(can_comm_instance);
   robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
 
+#if RUDDER_CALIB_MODE
+  // 仅舵轮标定模式需要本地遥控器；正常运行时底盘只接受云台板经 CAN3 下发的指令
 #ifdef STM32F407xx
   robot->rc_data = RemoteControlInit(&huart3);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
 #elifdef STM32H7
   robot->rc_data = RemoteControlInit(&huart5);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
+#endif
 #endif
 
   robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化
@@ -223,23 +230,27 @@ void RobotInit() {
 
   // 初始化控制命令指针
   chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
+#if RUDDER_CALIB_MODE
   rc_data = robot->rc_data;
+#endif
 }
 
 /* 机器人核心控制任务,200Hz频率运行(必须高于视觉发送频率) */
 void RobotCMDTask() {
+#if RUDDER_CALIB_MODE
+  // 标定模式使用本地遥控器
   RemoteControlSet();
-  if (RUDDER_CALIB_MODE) {
-    const uint8_t enable = chassis_ctrl_cmd->chassis_mode == CHASSIS_FREE && RemoteControlIsOnline();
-    chassis_ctrl_cmd->chassis_mode = enable ? CHASSIS_RUDDER_CALIB : CHASSIS_POWER_OFF;
-    return;
-  }
-
+  const uint8_t enable = chassis_ctrl_cmd->chassis_mode == CHASSIS_FREE && RemoteControlIsOnline();
+  chassis_ctrl_cmd->chassis_mode = enable ? CHASSIS_RUDDER_CALIB : CHASSIS_POWER_OFF;
+  return;
+#else
+  // 底盘板不接遥控器,控制量全部来自云台板经 CAN3 下发的数据
   // 根据gimbal的反馈值计算云台和底盘正方向的夹角             ,不需要传参,通过static私有变量完成
   CalcOffsetAngle();
   DualBoardCtrlSet();
   // MouseKeySet();
   EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+#endif
 }
 
 static void Chassis_CANCommSend() {

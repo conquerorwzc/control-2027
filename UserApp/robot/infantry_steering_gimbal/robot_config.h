@@ -12,7 +12,7 @@
 #error "Select exactly one board type."
 #endif
 
-// 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN2。
+// 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
 #define BOARD_TX_ID 0x10
 #define BOARD_RX_ID 0x11
 // 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
@@ -51,7 +51,7 @@
         },                                                           \
         .motor_type = M2006,                                         \
         .can_init_config = {                                        \
-            .can_handle = &hcan1,                                    \
+            .can_handle = &hcan2,                                    \
             .tx_id = (id),                                          \
         },                                                           \
     }
@@ -131,15 +131,15 @@ static Shoot_Init_Config_s shoot_init_config = {
         },
         .motor_type = J4310,
         .can_init_config = {
-            .can_handle = &hcan2,
+            .can_handle = &hcan1,
             .tx_id = 0x01,
             .rx_id = 0x00,
         },
     },
 };
 
-// ID 5/6/7：控制帧 0x1FF 的字节 0..5，反馈分别为 0x205/0x206/0x207。
-// 请勿与同一 CAN1 上使用这些反馈 ID 的设备重复注册。
+// C610 ID 5/8/7：控制帧 0x1FF，反馈分别为 0x205/0x208/0x207（均在 CAN2）。
+// 请勿与同一 CAN2 上使用这些反馈 ID 的设备重复注册。
 
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
@@ -165,7 +165,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0x02,
                     .rx_id = 0x12,
                 },
@@ -202,15 +202,17 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .can_init_config =
                 {
                     .can_handle = &hcan1,
-                    .tx_id = 0x01,
-                    .rx_id = 0x02,
+                    // 拨弹盘也移到了 CAN1 且占用 CAN ID 0x01，大 Pitch 的命令 ID 又是 0x02，
+                    // 与小 Pitch 原反馈 ID 0x02 冲突；小 Pitch 改为 0x03 / Master 0x13。
+                    .tx_id = 0x03,
+                    .rx_id = 0x13,
                 },
             .controller_param_init_config =
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 1.8f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -220,7 +222,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.8f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
+                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -273,7 +275,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0X0D,
                     .rx_id = 0X0C
                 },
@@ -340,13 +342,13 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 };
 #endif
 
-// 双板通信配置：24 字节遥控/云台数据，CAN2 发送。
+// 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
 static CANComm_Init_Config_s comm_config = {
     .recv_data_len = 24,
     .send_data_len = 24,
     .daemon_count = 1000, // 1000 * 10ms = 10s 无数据判定离线
     .can_config = {
-        .can_handle = &hcan2,
+        .can_handle = &hcan1,
         .tx_id = BOARD_TX_ID,
         .rx_id = BOARD_RX_ID,
         .id = NULL,  // 将在 CANCommInit 中设置为实例指针
@@ -355,7 +357,7 @@ static CANComm_Init_Config_s comm_config = {
 
 // 仅作为 24 字节发送缓冲使用，不做 CAN 注册。
 static CANInstance board_can_comm_data = {
-    .can_handle = &hcan2,
+    .can_handle = &hcan1,
     .tx_id = BOARD_TX_ID,
     .rx_id = BOARD_RX_ID,
     .txconf = {
