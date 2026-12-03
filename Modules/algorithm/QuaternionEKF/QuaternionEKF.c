@@ -29,6 +29,7 @@ static const float kAccelRecoveryTime = 0.04f;      // s
 static const float kInnovationRecoveryTime = 0.05f;
 static const float kReferencePeriod = 0.001f;
 static const float kRadiansToDegrees = 57.295779513f;
+static const float kMinHeadingProjectionSquared = 0.03015369f;  // cos²(80°)
 
 static float last_accel[3];
 static float accel_disturbance;
@@ -56,6 +57,7 @@ float IMU_QuaternionEKF_K[18];
 float IMU_QuaternionEKF_H[18];
 
 static uint8_t NormalizeQuaternion(float q[4]);
+static void GravityDirection(const float q[4], float gravity[3]);
 static void UpdateAccelerometer(const float accel[3], float dt, float age);
 static void PublishEulerAngles(void);
 static float WrapDegrees(float angle);
@@ -164,9 +166,13 @@ void IMU_QuaternionEKF_UpdateTimed(const float gyro[3], float dt, const float ac
     */
     QEKF_INS.dt = dt;
 
-    QEKF_INS.Gyro[0] = gyro[0] - QEKF_INS.GyroBias[0];
-    QEKF_INS.Gyro[1] = gyro[1] - QEKF_INS.GyroBias[1];
-    QEKF_INS.Gyro[2] = gyro[2] - QEKF_INS.GyroBias[2];
+    float gravity[3];
+    GravityDirection(QEKF_INS.q, gravity);
+    // EKF 的在线零偏只修正重力可观测的分量，避免倾斜时 XY 零偏估计改变竖直轴角速度。
+    float vertical_bias = QEKF_INS.GyroBias[0] * gravity[0] + QEKF_INS.GyroBias[1] * gravity[1];
+    QEKF_INS.Gyro[0] = gyro[0] - QEKF_INS.GyroBias[0] + vertical_bias * gravity[0];
+    QEKF_INS.Gyro[1] = gyro[1] - QEKF_INS.GyroBias[1] + vertical_bias * gravity[1];
+    QEKF_INS.Gyro[2] = gyro[2] + vertical_bias * gravity[2];
 
     // set F
     float halfgxdt = 0.5f * QEKF_INS.Gyro[0] * dt;
@@ -292,17 +298,18 @@ static void IMU_QuaternionEKF_F_Linearization_P_Fading(KalmanFilter_t *kf)
     30    31    32    33    34     35
     */
     // set F
-    kf->F_data[4] = q1 * QEKF_INS.dt / 2;
-    kf->F_data[5] = q2 * QEKF_INS.dt / 2;
-
-    kf->F_data[10] = -q0 * QEKF_INS.dt / 2;
-    kf->F_data[11] = q3 * QEKF_INS.dt / 2;
-
-    kf->F_data[16] = -q3 * QEKF_INS.dt / 2;
-    kf->F_data[17] = -q0 * QEKF_INS.dt / 2;
-
-    kf->F_data[22] = q2 * QEKF_INS.dt / 2;
-    kf->F_data[23] = -q1 * QEKF_INS.dt / 2;
+    float gravity[3];
+    GravityDirection(kf->xhatminus_data, gravity);
+    const float bias_derivative_x[4] = {q1, -q0, -q3, q2};
+    const float bias_derivative_y[4] = {q2, q3, -q0, -q1};
+    const float yaw_tangent[4] = {-q3, -q2, q1, q0};
+    float half_dt = 0.5f * QEKF_INS.dt;
+    for (uint8_t i = 0; i < 4; ++i)
+    {
+        // 与陀螺零偏的重力平面投影使用同一线性化。
+        kf->F_data[i * 6 + 4] = half_dt * (bias_derivative_x[i] + gravity[0] * yaw_tangent[i]);
+        kf->F_data[i * 6 + 5] = half_dt * (bias_derivative_y[i] + gravity[1] * yaw_tangent[i]);
+    }
 
     // fading filter,防止零飘参数过度收敛
     // lambda 的配置以 1 ms 为基准。按实际预测间隔换算一阶渐消量。
@@ -453,9 +460,7 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
     kf->temp_vector.numRows = kf->H.numRows;
     kf->temp_vector.numCols = 1;
     // 计算预测得到的重力加速度方向(通过姿态获取的)
-    kf->temp_vector_data[0] = 2 * (q1 * q3 - q0 * q2);
-    kf->temp_vector_data[1] = 2 * (q0 * q1 + q2 * q3);
-    kf->temp_vector_data[2] = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3; // temp_vector = h(xhat'(k))
+    GravityDirection(kf->xhatminus_data, kf->temp_vector_data); // temp_vector = h(xhat'(k))
 
     // 计算预测值和各个轴的方向余弦
     for (uint8_t i = 0; i < 3; ++i)
@@ -523,14 +528,28 @@ static void IMU_QuaternionEKF_xhatUpdate(KalmanFilter_t *kf)
         }
     }
 
-    // 重力无法观测绕导航系 Z 轴的旋转。从 K 的四元数部分剔除该旋转的切向分量。
+    // 重力修正只更新倾角。将增益投影到保持预测 ZYX 航向的切平面。
     const float yaw_tangent[4] = {-q3, -q2, q1, q0};
+    float forward_x = q0 * q0 + q1 * q1 - q2 * q2 - q3 * q3;
+    float forward_y = 2.0f * (q0 * q3 + q1 * q2);
+    float heading_projection_squared = forward_x * forward_x + forward_y * forward_y;
+    float yaw_gradient[4] = {-q3, -q2, q1, q0};
+    if (heading_projection_squared >= kMinHeadingProjectionSquared)
+    {
+        // atan2(forward_y, forward_x) 的梯度除以 2。
+        // yaw_tangent 方向的单位变化对应 2 rad，去掉该方向上的航向增量。
+        float inv_projection_squared = 1.0f / heading_projection_squared;
+        yaw_gradient[0] = (forward_x * q3 - forward_y * q0) * inv_projection_squared;
+        yaw_gradient[1] = (forward_x * q2 - forward_y * q1) * inv_projection_squared;
+        yaw_gradient[2] = (forward_x * q1 + forward_y * q2) * inv_projection_squared;
+        yaw_gradient[3] = (forward_x * q0 + forward_y * q3) * inv_projection_squared;
+    }
     for (uint8_t j = 0; j < 3; ++j)
     {
         float yaw_gain = 0.0f;
         for (uint8_t i = 0; i < 4; ++i)
         {
-            yaw_gain += yaw_tangent[i] * kf->K_data[i * 3 + j];
+            yaw_gain += yaw_gradient[i] * kf->K_data[i * 3 + j];
         }
         for (uint8_t i = 0; i < 4; ++i)
         {
@@ -596,6 +615,13 @@ static uint8_t NormalizeQuaternion(float q[4])
         q[i] *= inv_norm;
     }
     return 1;
+}
+
+static void GravityDirection(const float q[4], float gravity[3])
+{
+    gravity[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+    gravity[1] = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+    gravity[2] = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
 }
 
 static float Norm3(const float v[3])
