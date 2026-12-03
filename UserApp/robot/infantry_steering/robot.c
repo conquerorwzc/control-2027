@@ -71,7 +71,8 @@ static void DualBoardCtrlSet() {
   chassis_ctrl_cmd->vx = 60.0f * (float)rx->vx_stick;
   chassis_ctrl_cmd->vy = 60.0f * (float)rx->vy_stick;
   chassis_ctrl_cmd->wz = 42.0f * (float)rx->wz_stick;
-  if (switch_is_mid(rx->switch_right)) {
+  // 云台板右拨杆中/上位均使能底盘，拨轮决定小陀螺/跟随
+  if (switch_is_mid(rx->switch_right) || switch_is_up(rx->switch_right)) {
     if (rx->dial > 20) {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
     } else {
