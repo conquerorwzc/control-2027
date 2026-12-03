@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "bsp_dwt.h"
 #include "general_def.h"
 #include "robot_config.h"
 #include "vofa.h"
@@ -102,6 +103,14 @@ static void RemoteControlSet(void)
  */
 static void BoardCommSend(void)
 {
+    // RobotTask 约 1kHz，这里按 BOARD_COMM_PERIOD_MS 门控到约 100Hz；
+    // 24B 载荷每帧拆 4 个 CAN 帧，降频后 CAN 负载从约 44% 降到约 4.4%。
+    static float last_ms = -BOARD_COMM_PERIOD_MS;
+    float now_ms = DWT_GetTimeline_ms();
+    if (now_ms - last_ms < BOARD_COMM_PERIOD_MS)
+        return;
+    last_ms = now_ms;
+
     if (can_comm_instance == NULL || robot->rc_data == NULL || robot->gimbal == NULL)
         return;
 

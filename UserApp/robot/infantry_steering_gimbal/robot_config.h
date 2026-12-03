@@ -12,9 +12,11 @@
 #error "Select exactly one board type."
 #endif
 
-// 双板通信：云台板发送 0x10，底盘板发送 0x11。
+// 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN2。
 #define BOARD_TX_ID 0x10
 #define BOARD_RX_ID 0x11
+// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
+#define BOARD_COMM_PERIOD_MS 10.0f
 
 // DJI 驱动把反馈 rpm 转为 °/s，速度目标也必须乘以 6。
 #define FRICTION_SPEED_MIN_RPM 0.0f
@@ -338,13 +340,13 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 };
 #endif
 
-// 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
+// 双板通信配置：24 字节遥控/云台数据，CAN2 发送。
 static CANComm_Init_Config_s comm_config = {
     .recv_data_len = 24,
     .send_data_len = 24,
     .daemon_count = 1000, // 1000 * 10ms = 10s 无数据判定离线
     .can_config = {
-        .can_handle = &hcan1,
+        .can_handle = &hcan2,
         .tx_id = BOARD_TX_ID,
         .rx_id = BOARD_RX_ID,
         .id = NULL,  // 将在 CANCommInit 中设置为实例指针
@@ -353,7 +355,7 @@ static CANComm_Init_Config_s comm_config = {
 
 // 仅作为 24 字节发送缓冲使用，不做 CAN 注册。
 static CANInstance board_can_comm_data = {
-    .can_handle = &hcan1,
+    .can_handle = &hcan2,
     .tx_id = BOARD_TX_ID,
     .rx_id = BOARD_RX_ID,
     .txconf = {

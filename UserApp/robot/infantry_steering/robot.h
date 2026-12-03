@@ -41,7 +41,7 @@ typedef struct {
 //云台can设备
 #define GIMBAL_CAN hcan1
 //双板can通信设备
-#define BOARD_CAN hcan1
+#define BOARD_CAN hcan2
 //发弹can通信设备
 #define SHOOT_CAN hcan2
 //裁判系统can通信
