@@ -301,13 +301,15 @@ static void MotorSenderGrouping(DJIMotorInstance* motor, CAN_Init_Config_s* conf
  * @param _instance 收到数据的instance,通过遍历与所有电机进行对比以选择正确的实例
  */
 static void DecodeDJIMotor(CANInstance* _instance) {
+  if (_instance->rx_len != 8U) {
+    return;
+  }
   // 修改：参数类型
   // 这里对fdcan instance的id进行了强制转换,从而获得电机的instance实例地址
   uint8_t* rxbuff = _instance->rx_buff;
   DJIMotorInstance* motor = (DJIMotorInstance*)_instance->id;
   DJI_Motor_Measure_s* measure = &motor->measure;  // measure要多次使用,保存指针减小访存开销
 
-  DaemonReload(motor->daemon);
   motor->dt = DWT_GetDeltaT(&motor->feed_cnt);
 
   // 解析数据并对电流和速度进行滤波,电机的反馈报文具体格式见电机说明手册
@@ -337,6 +339,8 @@ static void DecodeDJIMotor(CANInstance* _instance) {
   if (motor->motor_settings.feedback_reverse_flag == FEEDBACK_DIRECTION_REVERSE) {
     measure->total_angle = -measure->total_angle;
   }
+  motor->has_feedback = 1U;
+  DaemonReload(motor->daemon);
 }
 
 /**

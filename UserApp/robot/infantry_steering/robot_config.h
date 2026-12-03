@@ -16,7 +16,7 @@
 #endif
 
 /* 开发板类型定义,烧录时注意不要弄错对应功能;修改定义后需要重新编译,只能存在一个定义! */
-#define ONE_BOARD  // 单板控制整车
+#define CHASSIS_BOARD  // 底盘板
 
 // 检查是否出现主控板定义冲突,只允许一个开发板定义存在,否则编译会自动报错
 #if (defined(ONE_BOARD) && defined(CHASSIS_BOARD)) || (defined(ONE_BOARD) && defined(GIMBAL_BOARD)) || \
@@ -40,10 +40,11 @@
 #define GYRO2GIMBAL_DIR_PITCH 1  // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_ROLL 1   // 陀螺仪数据相较于云台的roll的方向,1为相同,-1为相反
 
+
 // 轮电机参数模板，追求响应一致，所以参数一样的，只有id有所区别
 #define WHEEL_MAX_SLEW_RATE 100.0f
 //  轮电机参数模板，追求响应一致，所以参数一样的，只有id有所区别
-#define WHEEL_MOTOR_CONFIG(handle, id,reverse_flag)                                                                         \
+#define WHEEL_MOTOR_CONFIG(handle, id, reverse_flag, speed_kp, speed_ki)                                        \
   ((Motor_Init_Config_s){                                                                                      \
       .can_init_config =                                                                                       \
           {                                                                                                    \
@@ -54,8 +55,8 @@
           {                                                                                                    \
               .speed_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 1,                                                                               \
-                      .Ki = 0,                                                                                 \
+                      .Kp = speed_kp,                                                                        \
+                      .Ki = speed_ki,                                                                        \
                       .Kd = 0,                                                                                 \
                       .IntegralLimit = 6000,                                                                   \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
@@ -82,7 +83,7 @@
           },                                                                                                   \
       .motor_type = M3508,                                                                                     \
   })
-#define RUDDER_MOTOR_CONFIG(handle, id)                                                                        \
+#define RUDDER_MOTOR_CONFIG(handle, id, reverse_flag, angle_kp, angle_kd, speed_kp, speed_ki)                    \
   ((Motor_Init_Config_s){                                                                                      \
       .can_init_config =                                                                                       \
           {                                                                                                    \
@@ -93,17 +94,17 @@
           {                                                                                                    \
               .angle_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 30,                                                                                \
+                      .Kp = angle_kp,                                                                         \
                       .Ki = 0,                                                                                 \
-                      .Kd = 0.1,                                                                               \
+                      .Kd = angle_kd,                                                                         \
                       .IntegralLimit = 960,                                                                  \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
                       .MaxOut = 1920,                                                                          \
                   },                                                                                           \
               .speed_PID =                                                                                     \
                   {                                                                                            \
-                      .Kp = 8,                                                                                 \
-                      .Ki = 20,                                                                                \
+                      .Kp = speed_kp,                                                                         \
+                      .Ki = speed_ki,                                                                         \
                       .Kd = 0,                                                                                 \
                       .IntegralLimit = 12500,                                                                   \
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement, \
@@ -125,23 +126,33 @@
               .speed_feedback_source = MOTOR_FEED,                                                             \
               .outer_loop_type = SPEED_LOOP,                                                                   \
               .close_loop_type = SPEED_LOOP,                                                                   \
-              .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,                                                   \
-              .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,                                                           \
+              .motor_reverse_flag = reverse_flag,                                                              \
+              .feedback_reverse_flag = (Feedback_Reverse_Flag_e)(reverse_flag),                               \
           },                                                                                                   \
       .motor_type = GM6020,                                                                                    \
   })
 
+// 舵轮零偏标定：置 1 后舵电机保持失能并回传编码器。
+// 本地遥控器右拨杆中/上位时，前推左摇杆给四轮正向速度，用于确认舵轮朝向。
+// 把机械正前方对应的 RTT ecd 填入 rudder_motor_offset，再置回 0。
+#ifndef RUDDER_CALIB_MODE
+#define RUDDER_CALIB_MODE 0
+#endif
+
 static Chassis_Init_Config_s chassis_init_config = {
+    // 裁判系统未提供有效上限时的兜底功率
+    .power_limit = 80U,
     .chassis_param =
         {
-            // 机器人底盘修改的参数,单位为mm(毫米)
-            .wheel_base = 350.0f,            // 纵向轴距(前进后退方向)
-            .track_width = 300.0f,           // 横向轮距(左右平移方向)
-            .center_gimbal_offset_x = 0.0f,  // 云台旋转中心距底盘几何中心的距离,前后方向,云台位于正中心时默认设为0
-            .center_gimbal_offset_y = 0.0f,  // 云台旋转中心距底盘几何中心的距离,左右方向,云台位于正中心时默认设为0
+            // 底盘机械参数，长度单位为 mm
+            .wheel_base = 350.0f,            // 纵向轴距
+            .track_width = 300.0f,           // 横向轮距
+            .center_gimbal_offset_x = 0.0f,  // 云台中心相对底盘中心的 x 轴偏移
+            .center_gimbal_offset_y = 0.0f,  // 云台中心相对底盘中心的 y 轴偏移
             .wheel_radius = 60.0f,           // 轮子半径
-            .wheel_reduction_ratio = 19.0f,  // 电机减速比,因为编码器量测的是转子的速度而不是输出轴的速度故需进行转换
-                                             // 3508功率模型参数
+            .wheel_reduction_ratio = 19.0f,  // 3508 减速比
+
+            // 3508 功率模型参数
             .power_param.k0 = 0.7441993412640775f,
             .power_param.k1 = 0.006444284468539646f,
             .power_param.k2 = 0.0001423857226262331f,
@@ -149,30 +160,54 @@ static Chassis_Init_Config_s chassis_init_config = {
             .power_param.k4 = 0.1580143850678086f,
             .power_param.k5 = 2.896721772539512e-05f,
 
-            // 6020舵机电机零位偏移值，用于校准安装后的零偏
-            .rudder_motor_offset = {6844, 3443,13, 3388}  // 根据实际安装情况设置每个舵机的零偏值LFLBRBRF
+            // 舵轮朝机械正前方时的原始编码器读数，按原 6020 ID 对应到实车轮位
+            .rudder_motor_offset =
+                {
+                    [LF] = 7966,
+                    [LB] = 5762,
+                    [RB] = 5136,
+                    [RF] = 7171,
+                },
         },
-     .wheel_motor_config[0] = WHEEL_MOTOR_CONFIG(&hcan1, 1,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan1, 4,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan1, 2,MOTOR_DIRECTION_REVERSE),
-     .wheel_motor_config[1] = WHEEL_MOTOR_CONFIG(&hcan1, 3,MOTOR_DIRECTION_REVERSE),
-    .rudder_motor_config[0] = RUDDER_MOTOR_CONFIG(&hcan2, 1),
-    .rudder_motor_config[1] = RUDDER_MOTOR_CONFIG(&hcan2, 3),
-    .rudder_motor_config[2] = RUDDER_MOTOR_CONFIG(&hcan2, 4),
-    .rudder_motor_config[3] = RUDDER_MOTOR_CONFIG(&hcan2, 2),
-  .yaw_motor_config=RUDDER_MOTOR_CONFIG(&hcan1, 1),
-    //跟随PID
-    .follow_pid={
-        .Kp = 300.0f,
-        .Ki = 0.0f,
-        .Kd = 0.0f,
-        .IntegralLimit = 1000.0f,
-        .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-        .MaxOut = 40000.0f,
-      .DeadBand = 0.0f,
-
+    .super_cap_config = {
+        .can_config = {
+            .can_handle = &hcan1,  // 待确认实车接线
+#ifdef CHASSIS_STEERING_HKUST
+            .tx_id = 0x61,
+            .rx_id = 0x51,
+#else
+            // 旧协议收发 ID 待实车确认
+            .tx_id = 0x302,
+            .rx_id = 0x301,
+#endif
+        },
     },
 
+    // 四轮速度环按台架正反向阶跃分别匹配响应。
+    .wheel_motor_config[LF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL, 0.78f, 8.0f),
+    .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
+    .wheel_motor_config[RB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE, 0.80f, 7.0f),
+    .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
+
+    // 按原始编码器顺时针增大的约定配置舵电机，输出与反馈同号。
+    // 四个舵电机采用接地阶跃测试的增益和正常运行的输出限幅。
+    // 参数顺序为角度环 Kp、Kd，速度环 Kp、Ki。
+    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 52.0f, 0.16f, 18.0f, 185.0f),
+    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 51.0f, 0.23f, 17.5f, 205.0f),
+    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 49.0f, 0.20f, 15.7f, 175.0f),
+    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 52.0f, 0.21f, 17.0f, 195.0f),
+    .yaw_motor_config = RUDDER_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 30.0f, 0.10f, 8.0f, 20.0f),
+
+    .follow_pid =
+        {
+            .Kp = 300.0f,
+            .Ki = 0.0f,
+            .Kd = 0.0f,
+            .IntegralLimit = 1000.0f,
+            .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
+            .MaxOut = 40000.0f,
+            .DeadBand = 0.0f,
+        },
 };
 
 // static Gimbal_Init_Config_s gimbal_init_config = {
@@ -341,7 +376,7 @@ static Chassis_Init_Config_s chassis_init_config = {
 static CANComm_Init_Config_s comm_config = {
   .recv_data_len = 24,        // 接收数据长度，根据实际需求调整
   .send_data_len = 24,        // 发送数据长度，根据实际需求调整
-  .daemon_count = 10,      // 看门狗重载计数，根据实际需求调整
+  .daemon_count = 100,     // 看门狗重载计数，根据实际需求调整
   .can_config = {
     .can_handle = &hcan1,  // 假设使用CAN1，根据实际使用的CAN句柄调整
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
@@ -350,16 +385,4 @@ static CANComm_Init_Config_s comm_config = {
   }
 };
 
-// CAN实例配置（用于数据存储）
-static CANInstance board_can_comm_data = {
-  .can_handle = &BOARD_CAN,
-  .tx_id = BOARD_TX_ID,          // 与comm_config中的ID保持一致
-  .rx_id = BOARD_RX_ID,
-  .txconf = {
-    .StdId = BOARD_TX_ID,      // 发送ID
-    .IDE = CAN_ID_STD,   // 标准帧
-    .RTR = CAN_RTR_DATA, // 数据帧
-    .DLC = 0x08,         // 数据长度8字节
-  }
-};
 #endif  // CONTROL_2026_ROBOT_CONFIG_H
