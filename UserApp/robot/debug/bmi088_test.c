@@ -146,6 +146,81 @@ static void UpdateWindow(const INS_BenchSnapshot_s *snapshot, uint32_t now, Benc
   };
 }
 
+static void UpdateDriftTest(const INS_BenchSnapshot_s *snapshot, uint64_t cycles) {
+  static uint64_t started;
+  static float yaw_start, pitch_start, roll_start, yaw_min, yaw_max;
+  static float offset[3];
+  static uint32_t gyro_dropped_start, accel_dropped_start, next_minute;
+  volatile IMU_BenchDrift_s *drift = &robot.drift;
+  const uint32_t request = robot.drift_request;
+  if (request != 0U) {
+    robot.drift_request = 0U;
+  }
+  if (request == 2U && drift->state == IMU_BENCH_DRIFT_RUNNING) {
+    drift->state = IMU_BENCH_DRIFT_CANCELLED;
+    return;
+  }
+  if (request == 1U && drift->state != IMU_BENCH_DRIFT_RUNNING) {
+    if (snapshot->startup.stage != INS_BENCH_RUNNING || !snapshot->stream_fresh ||
+        snapshot->gyro_trim.state == INS_BENCH_TRIM_COLLECTING) {
+      drift->state = IMU_BENCH_DRIFT_NOT_READY;
+      return;
+    }
+    started = cycles;
+    yaw_start = snapshot->YawTotalAngle;
+    pitch_start = snapshot->Pitch;
+    roll_start = snapshot->Roll;
+    yaw_min = 0.0f;
+    yaw_max = 0.0f;
+    gyro_dropped_start = snapshot->gyro_dropped;
+    accel_dropped_start = snapshot->accel_dropped;
+    next_minute = 0U;
+    memcpy(offset, snapshot->zero_offset, sizeof(offset));
+    *drift = (IMU_BenchDrift_s){.state = IMU_BENCH_DRIFT_RUNNING,
+                               .temperature_min_c = snapshot->temperature,
+                               .temperature_max_c = snapshot->temperature};
+  }
+  if (drift->state != IMU_BENCH_DRIFT_RUNNING) {
+    return;
+  }
+
+  const uint32_t elapsed_ms = (uint32_t)((cycles - started) / (SystemCoreClock / 1000U));
+  const float yaw = snapshot->YawTotalAngle - yaw_start;
+  yaw_min = fminf(yaw_min, yaw);
+  yaw_max = fmaxf(yaw_max, yaw);
+  drift->elapsed_ms = elapsed_ms;
+  drift->yaw_delta_deg = yaw;
+  drift->yaw_peak_to_peak_deg = yaw_max - yaw_min;
+  drift->pitch_delta_deg = AngleDelta(snapshot->Pitch, pitch_start);
+  drift->roll_delta_deg = AngleDelta(snapshot->Roll, roll_start);
+  drift->temperature_min_c = fminf(drift->temperature_min_c, snapshot->temperature);
+  drift->temperature_max_c = fmaxf(drift->temperature_max_c, snapshot->temperature);
+  drift->gyro_dropped = snapshot->gyro_dropped - gyro_dropped_start;
+  drift->accel_dropped = snapshot->accel_dropped - accel_dropped_start;
+  if (!snapshot->stream_fresh || drift->gyro_dropped != 0U) {
+    drift->flags |= IMU_BENCH_DRIFT_STREAM;
+  }
+  if (!snapshot->temperature_valid || snapshot->temperature < 39.5f || snapshot->temperature > 40.5f) {
+    drift->flags |= IMU_BENCH_DRIFT_TEMPERATURE;
+  }
+  const float *gyro = snapshot->gyro;
+  const float *accel = snapshot->accel;
+  const float gyro_squared = gyro[0] * gyro[0] + gyro[1] * gyro[1] + gyro[2] * gyro[2];
+  const float accel_norm = sqrtf(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
+  if (gyro_squared > 9.0f * kQuietGyroLimit * kQuietGyroLimit || fabsf(accel_norm - kGravity) > 0.8f) {
+    drift->flags |= IMU_BENCH_DRIFT_MOTION;
+  }
+  if (memcmp(offset, snapshot->zero_offset, sizeof(offset)) != 0) {
+    drift->flags |= IMU_BENCH_DRIFT_BIAS_CHANGED;
+  }
+  if (next_minute < IMU_BENCH_DRIFT_MINUTES && elapsed_ms >= (next_minute + 1U) * 60000U) {
+    drift->yaw_at_minute_deg[next_minute++] = yaw;
+  }
+  if (elapsed_ms >= IMU_BENCH_DRIFT_MINUTES * 60000U) {
+    drift->state = IMU_BENCH_DRIFT_DONE;
+  }
+}
+
 static void BenchMonitor(void const *argument) {
   (void)argument;
   uint32_t previous = bench_started;
@@ -172,6 +247,7 @@ static void BenchMonitor(void const *argument) {
     runtime.max_service_us = (float)snapshot.max_service_cycles * 1e6f / (float)SystemCoreClock;
     UpdateStillness(&snapshot, elapsed, &window, &reference, &stillness);
     UpdateWindow(&snapshot, now, &window, &runtime, &stillness);
+    UpdateDriftTest(&snapshot, elapsed);
     robot.uptime_s = (float)elapsed / (float)SystemCoreClock;
     robot.ins = snapshot;
     robot.runtime = runtime;

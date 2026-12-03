@@ -1,10 +1,18 @@
 set(MCU_TYPE "stm32-f4")
-set(DEBUG_ROBOT_TEST "bmi088" CACHE STRING "Debug robot test (bmi088 or hi05)")
-set_property(CACHE DEBUG_ROBOT_TEST PROPERTY STRINGS bmi088 hi05)
+# 选择调试项目，只启用一条 DEBUG_ROBOT_TEST 配置。
+set(DEBUG_ROBOT_TEST "bmi088")
+# set(DEBUG_ROBOT_TEST "hi05")
 include_directories(${CMAKE_CURRENT_LIST_DIR})
 
 if(DEBUG_ROBOT_TEST STREQUAL "bmi088")
     add_compile_definitions(INS_BMI088_BENCH)
+    # 20 秒用原上电流程，200/320 秒用长标定温稳门限。
+    set(BMI088_BENCH_ZERO_SECONDS 320)
+    if(BMI088_BENCH_ZERO_SECONDS MATCHES "^(200|320)$")
+        add_compile_definitions(INS_BMI088_BENCH_LONG_ZERO=${BMI088_BENCH_ZERO_SECONDS})
+    elseif(NOT BMI088_BENCH_ZERO_SECONDS STREQUAL "20")
+        message(FATAL_ERROR "BMI088_BENCH_ZERO_SECONDS must be 20, 200, or 320")
+    endif()
     list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/bmi088_test.c")
 elseif(DEBUG_ROBOT_TEST STREQUAL "hi05")
     list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/robot.c")

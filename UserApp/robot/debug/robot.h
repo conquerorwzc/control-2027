@@ -38,6 +38,38 @@ typedef struct {
   float gyro_norm_rms_deg_s;
 } IMU_BenchStillness_s;
 
+typedef enum {
+  IMU_BENCH_DRIFT_IDLE,
+  IMU_BENCH_DRIFT_RUNNING,
+  IMU_BENCH_DRIFT_DONE,
+  IMU_BENCH_DRIFT_CANCELLED,
+  IMU_BENCH_DRIFT_NOT_READY,
+} IMU_BenchDriftState_e;
+
+typedef enum {
+  IMU_BENCH_DRIFT_STREAM = 1U << 0,
+  IMU_BENCH_DRIFT_TEMPERATURE = 1U << 1,
+  IMU_BENCH_DRIFT_MOTION = 1U << 2,
+  IMU_BENCH_DRIFT_BIAS_CHANGED = 1U << 3,
+} IMU_BenchDriftFlag_e;
+
+#define IMU_BENCH_DRIFT_MINUTES 35U
+
+typedef struct {
+  IMU_BenchDriftState_e state;
+  uint32_t flags;
+  uint32_t elapsed_ms;
+  uint32_t gyro_dropped;
+  uint32_t accel_dropped;
+  float temperature_min_c;
+  float temperature_max_c;
+  float yaw_delta_deg;
+  float yaw_peak_to_peak_deg;
+  float pitch_delta_deg;
+  float roll_delta_deg;
+  float yaw_at_minute_deg[IMU_BENCH_DRIFT_MINUTES];  // 索引 0 为第 1 分钟
+} IMU_BenchDrift_s;
+
 typedef struct {
   uint32_t clock_hz;
   uint8_t monitor_started;
@@ -49,6 +81,8 @@ typedef struct {
   uint32_t gyro_trim_request;
   uint32_t capture_request;
   INS_BenchCapture_s capture;
+  uint32_t drift_request;  // 1 开始，2 取消
+  IMU_BenchDrift_s drift;
 } RobotInstance;
 
 extern volatile RobotInstance robot;
