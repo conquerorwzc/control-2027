@@ -34,16 +34,16 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "sentry_friction")
 # set(ROBOT_TYPE "sentry_gimbal")
 # 云台板（F4）：infantry_steering_gimbal；底盘板（H7）：infantry_steering，二选一。
-set(ROBOT_TYPE "infantry_steering")
-# set(ROBOT_TYPE "infantry_steering_gimbal")
+# set(ROBOT_TYPE "infantry_steering")
+set(ROBOT_TYPE "infantry_steering_gimbal")
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")
 endif ()
 
 # 云台板为 stm32-f4，底盘板 infantry_steering 为 stm32-h7，与 ROBOT_TYPE 同步切换。
-set(MCU_TYPE "stm32-h7")
-# set(MCU_TYPE "stm32-f4")
+# set(MCU_TYPE "stm32-h7")
+set(MCU_TYPE "stm32-f4")
 
 # 递归包含头文件的函数
 function(include_sub_directories_recursively root_dir)

@@ -6,8 +6,40 @@
 #ifndef PI
 #define PI 3.14159265358979f
 #endif
-#define UP_ANGLE (1.5f)
-#define DOWN_ANGLE 0.22f
+// #define UP_ANGLE (-0.40f)
+#define UP_ANGLE (0.10f)
+#define DOWN_ANGLE (0.60f)
+
+/* 小 Pitch 反馈源选择（诊断开关）
+ * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
+ * 1 = 用大小 Pitch 编码器线性叠加折算出一份"语义等于 IMU Pitch(deg) / Gyro[0](rad/s)"的反馈，
+ *     命令、限位、VOFA、增益全部保持原样。用于隔离 IMU 漂移对机构的影响。
+ * 极性不写死：小轴取 small_pitch_limit.direction，大轴由其与 gravity_config 共同决定。
+ */
+#define SMALL_PITCH_FEEDBACK_ENCODER 1
+// 编码器角 → 关节角 的比例。DM-J4310 回传的就是输出侧角度，直连取 1.0；
+// 若实测比例不是 1，用日志回归（tuning/analyze_burst_pitch.py 的 k）替换。
+#define SMALL_PITCH_ENCODER_RATIO 1.0f
+#define BIG_PITCH_ENCODER_RATIO 1.0f
+
+
+// 硬限位状态。锁存标志只使用 AXIS_LIMIT_OK / AXIS_LIMIT_FAULT 两态；
+// AXIS_LIMIT_RECOVERED 仅作为 ApplyAxisLimit() 的当周期返回值。
+typedef enum {
+    AXIS_LIMIT_OK = 0,     // 未达到硬限位；目标已按需夹紧
+    AXIS_LIMIT_FAULT,      // 已达到硬限位，锁存零力矩
+    AXIS_LIMIT_RECOVERED,  // 刚从硬限位恢复到软限位内
+} AxisLimit_State_e;
+
+// 单轴限位参数；不涉及电机/BSP 层定义。
+typedef struct {
+    float direction;   // 编码器 total_angle 增大时，指令域角度的变化方向，+1 同向、-1 反向
+    float min_rad;     // 编码器软限位下限，单位 rad
+    float max_rad;     // 编码器软限位上限，单位 rad
+    float margin_rad;  // 超出软限位多少后判硬故障，单位 rad
+} AxisLimit_Config_s;
+
+
 typedef enum {
     GIMBAL_POWER_OFF = 0,  // 电机零输出，不代表承重机构保持当前位置
     GIMBAL_ON,
@@ -85,6 +117,20 @@ typedef struct {
     float small_pitch_burst_feedforward;  // PID坐标，N*m
     float big_pitch_total_feedforward;    // 重力+连发，供驱动读取
     float small_pitch_total_feedforward;
+    // 小 Pitch 反馈量：由 GimbalTask 每周期刷新，供 OTHER_FEED 指针读取。
+    // 平时逐周期镜像 IMU；连发档期间由大小 Pitch 编码器线性叠加并经 offset 变换得到，语义仍等于 IMU Pitch/Gyro[0]。
+    float small_pitch_fb_deg;             // 语义 = PitchTotalAngle(deg)
+    float small_pitch_fb_rps;             // 语义 = Gyro[0](rad/s)
+    float small_pitch_enc_offset_deg;     // 编码器→IMU 映射偏置，切入连发时由 (IMU, 大小Pitch编码器) 反解
+    float small_pitch_latch_imu_deg;      // 切入连发瞬间锁存的 IMU 角，供观测/复盘
+    uint8_t small_pitch_encoder_mode;     // 1 = 连发档，反馈来自编码器；0 = IMU 闭环
+    // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。
+    AxisLimit_Config_s small_yaw_limit;
+    AxisLimit_Config_s small_pitch_limit;
+    AxisLimit_Config_s big_pitch_limit;
+    AxisLimit_State_e small_yaw_hard_fault;
+    AxisLimit_State_e small_pitch_hard_fault;
+    AxisLimit_State_e big_pitch_hard_fault;
 } GimbalInstance;
 /**
  * @brief 初始化云台,会被RobotInit()调用
