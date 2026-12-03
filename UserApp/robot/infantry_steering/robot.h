@@ -39,8 +39,8 @@ typedef struct {
 #define CAN_COMM_TASK_TIME 50 //1
 //云台can设备
 #define GIMBAL_CAN hcan1
-//双板can通信设备
-#define BOARD_CAN hcan2
+//双板can通信设备（底盘板走CAN3，专用不挂其他外设；云台板仍为CAN2）
+#define BOARD_CAN hcan3
 //发弹can通信设备
 #define SHOOT_CAN hcan2
 //裁判系统can通信
