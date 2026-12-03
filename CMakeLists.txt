@@ -33,15 +33,18 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "loader_test")
 # set(ROBOT_TYPE "sentry_friction")
 # set(ROBOT_TYPE "sentry_gimbal")
+# 云台板（F4）：infantry_steering_gimbal；底盘板（H7）：infantry_steering，二选一。
 set(ROBOT_TYPE "infantry_steering_gimbal")
+# set(ROBOT_TYPE "infantry_steering")
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")
 endif ()
 
 # 除明确在 robot.cmake 中覆盖的多板型机器人外，现有机器人均使用 STM32F4。
+# 云台板为 stm32-f4，底盘板 infantry_steering 为 stm32-h7，与 ROBOT_TYPE 同步切换。
 set(MCU_TYPE "stm32-f4")
-# set(MCU_TYPE "stm32-h7")  # H7 主控预留；轮腿项目通常由 robot.cmake 根据 BOARD_TYPE 自动选择
+# set(MCU_TYPE "stm32-h7")
 
 # 递归包含头文件的函数
 function(include_sub_directories_recursively root_dir)
@@ -100,7 +103,8 @@ endif ()
 
 # 两套超电驱动导出同名 API，不能同时参与链接。
 list(FILTER BASE_SOURCES EXCLUDE REGEX "[/\\\\](super_cap[/\\\\]super_cap|super_cap_HKUST[/\\\\]super_cap_HKUST)\\.c$")
-if (ROBOT_TYPE STREQUAL "infantry_mecanum" OR ROBOT_TYPE STREQUAL "sentry_omni_chassis")
+if (ROBOT_TYPE STREQUAL "infantry_mecanum" OR ROBOT_TYPE STREQUAL "sentry_omni_chassis" OR
+        (CHASSIS_TYPE STREQUAL "chassis_steering" AND CHASSIS_STEERING_HKUST))
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/super_cap_HKUST/super_cap_HKUST.c")
 else ()
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/super_cap/super_cap.c")

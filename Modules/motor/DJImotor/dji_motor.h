@@ -60,6 +60,7 @@ typedef struct {
   Motor_Working_Type_e stop_flag;  // 启停标志
 
   DaemonInstance* daemon;
+  volatile uint8_t has_feedback;  // CAN 回调收到首帧后置位
   uint32_t feed_cnt;
   float dt;
 } DJIMotorInstance;
