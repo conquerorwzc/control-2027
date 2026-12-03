@@ -76,7 +76,7 @@ static Shoot_Init_Config_s shoot_init_config = {
     // 261201 标定只更新了连发相位曲线（见 LoaderFeedforward）：负载峰值位于 φ=+6.3°，
     // 仍以本接触角为相位零点，故两值保持；到位容差属单发位置环，需另采完整 30° 台阶重标。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.78f, // 连发折叠相位基准；若改锚点会同时旋转单发 13~24° 落座区曲线。
+    .loader_contact_angle = 7.7139f, // 连发折叠相位基准；若改锚点会同时旋转单发 13~24° 落座区曲线。
     .loader_burst_pid = {
         .Kp = 0.16f,
         .Ki = 0.3f,

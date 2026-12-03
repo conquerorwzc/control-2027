@@ -335,8 +335,8 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;
     small_pitch_limit_config->direction = (-1.0f);
-    small_pitch_limit_config->min_rad = (0.0f);
-    small_pitch_limit_config->max_rad = (2.6f);
+    small_pitch_limit_config->min_rad = (0.5f);
+    small_pitch_limit_config->max_rad = (2.8f);
     small_pitch_limit_config->margin_rad = (0.10f);
 
     AxisLimit_Config_s *big_pitch_limit_config = &gimbal->big_pitch_limit;
@@ -407,24 +407,44 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 }
 
 /* ---------------- 小 Pitch 反馈源：平时 IMU，连发档切编码器 ----------------
- * 变换：等效 IMU 角 = offset + sign * k * 编码器角
- *   sign = small_pitch_limit.direction（编码器增大时指令域角度的变化方向，本车 -1）
- *   k    = SMALL_PITCH_ENCODER_RATIO（编码器角 → 关节角）
- * offset 在切入连发的瞬间由 (锁存 IMU 角, 当拍编码器角) 反解，保证切换点处
+ * 变换：等效 IMU 角 = offset + sign_small * k_small * 小轴编码器角 + sign_big * k_big * 大轴编码器角
+ *   sign_small = small_pitch_limit.direction（小轴编码器增大时 IMU Pitch 的变化方向，本车 -1）
+ *   sign_big   = sign_small * (gravity_config.big_pitch_direction / gravity_config.small_pitch_direction)
+ *                （两轴串联且共享 gravity_config 的物理俯仰正方向，本车 +1）
+ *   k_small    = SMALL_PITCH_ENCODER_RATIO，k_big = BIG_PITCH_ENCODER_RATIO
+ * 等效角速度 = sign_small * k_small * 小轴角速度 + sign_big * k_big * 大轴角速度
+ * offset 在切入连发的瞬间由 (锁存 IMU 角, 当拍大小轴编码器角) 反解，保证切换点处
  * 等效值与真实 IMU 完全相等，切入无跳变。
  */
 
-/* 变换函数（反解）：由 (IMU 角, 编码器角) 求映射偏置，使 EncoderToImuDeg(enc) == imu */
-static float SmallPitchEncoderOffsetDeg(float imu_deg, float enc_deg)
+/* 计算大 Pitch 编码器增大时对应的 IMU Pitch 变化方向；gravity_config 未配置时返回 0 退化为仅小轴。 */
+static float BigPitchImuSign(void)
 {
-    return imu_deg - gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * enc_deg;
+    const GravityFeedforward_Init_Config_s *gravity_cfg = &gimbal->gravity_feedforward.config;
+    if (gravity_cfg->big_pitch_direction == 0.0f || gravity_cfg->small_pitch_direction == 0.0f)
+        return 0.0f;
+    return gimbal->small_pitch_limit.direction *
+           (gravity_cfg->big_pitch_direction / gravity_cfg->small_pitch_direction);
 }
 
-/* 变换函数（正向）：编码器角 → 与 IMU Pitch 同量纲、同符号的角度 */
-static float SmallPitchEncoderToImuDeg(float enc_deg)
+/* 计算大小 Pitch 编码器角对等效 IMU Pitch 角的线性叠加项（未加偏置）。 */
+static float PitchEncodersToDeltaImuDeg(float small_enc_deg, float big_enc_deg)
+{
+    return gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * small_enc_deg +
+           BigPitchImuSign() * BIG_PITCH_ENCODER_RATIO * big_enc_deg;
+}
+
+/* 变换函数（反解）：由 (IMU 角, 小轴编码器角, 大轴编码器角) 求映射偏置，使 EncoderToImuDeg(small, big) == imu */
+static float SmallPitchEncoderOffsetDeg(float imu_deg, float small_enc_deg, float big_enc_deg)
+{
+    return imu_deg - PitchEncodersToDeltaImuDeg(small_enc_deg, big_enc_deg);
+}
+
+/* 变换函数（正向）：大小 Pitch 编码器角 → 与 IMU Pitch 同量纲、同符号的世界角 */
+static float SmallPitchEncoderToImuDeg(float small_enc_deg, float big_enc_deg)
 {
     return gimbal->small_pitch_enc_offset_deg +
-           gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * enc_deg;
+           PitchEncodersToDeltaImuDeg(small_enc_deg, big_enc_deg);
 }
 
 /* 切反馈源时只清 PID 内部状态，不动 motor_controller.pid_ref。
@@ -437,20 +457,22 @@ static void ClearSmallPitchPidState(void)
     PIDClear(&controller->speed_PID);
 }
 
-/* 切入连发：锁存当前 IMU 角，算出偏置，把反馈源切到编码器 */
+/* 切入连发：锁存当前 IMU 角，算出偏置，把反馈源切到大小 Pitch 编码器 */
 static void EnterSmallPitchBurstControl(void)
 {
-    DMMotorInstance *motor = gimbal->small_pitch_motor;
-    // 反馈无效就不切，下一拍再试；绝不能用 total_angle 的初值 0 建映射
-    if (!(motor->dt > 0.0f)) return;
+    DMMotorInstance *small_motor = gimbal->small_pitch_motor;
+    DMMotorInstance *big_motor = gimbal->big_pitch_motor;
+    // 任一轴编码器反馈无效就不切，下一拍再试；绝不能用 total_angle 的初值 0 建映射
+    if (!(small_motor->dt > 0.0f) || !(big_motor->dt > 0.0f)) return;
     // 方向没配（0）时映射无意义，拒绝切换
     if (gimbal->small_pitch_limit.direction == 0.0f) return;
 
     const float imu_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
-    const float enc_deg = motor->measure.total_angle * RAD_2_DEGREE;
+    const float small_enc_deg = small_motor->measure.total_angle * RAD_2_DEGREE;
+    const float big_enc_deg = big_motor->measure.total_angle * RAD_2_DEGREE;
 
     gimbal->small_pitch_latch_imu_deg = imu_deg;
-    gimbal->small_pitch_enc_offset_deg = SmallPitchEncoderOffsetDeg(imu_deg, enc_deg);
+    gimbal->small_pitch_enc_offset_deg = SmallPitchEncoderOffsetDeg(imu_deg, small_enc_deg, big_enc_deg);
     gimbal->small_pitch_encoder_mode = 1;
 
     // 目标对齐到锁存角：切入瞬间误差为 0，不会被残余偏差抽一下
@@ -486,11 +508,15 @@ static void UpdateSmallPitchFeedback(void)
 {
 #if SMALL_PITCH_FEEDBACK_ENCODER
     if (gimbal->small_pitch_encoder_mode) {
-        DMMotorInstance *motor = gimbal->small_pitch_motor;
-        gimbal->small_pitch_fb_deg =
-            SmallPitchEncoderToImuDeg(motor->measure.total_angle * RAD_2_DEGREE);
-        gimbal->small_pitch_fb_rps = gimbal->small_pitch_limit.direction *
-            SMALL_PITCH_ENCODER_RATIO * motor->measure.velocity;
+        DMMotorInstance *small_motor = gimbal->small_pitch_motor;
+        DMMotorInstance *big_motor = gimbal->big_pitch_motor;
+        const float big_vel = DaemonIsOnline(big_motor->daemon) ? big_motor->measure.velocity : 0.0f;
+        gimbal->small_pitch_fb_deg = SmallPitchEncoderToImuDeg(
+            small_motor->measure.total_angle * RAD_2_DEGREE,
+            big_motor->measure.total_angle * RAD_2_DEGREE);
+        gimbal->small_pitch_fb_rps =
+            gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * small_motor->measure.velocity +
+            BigPitchImuSign() * BIG_PITCH_ENCODER_RATIO * big_vel;
         return;
     }
 #endif
