@@ -35,6 +35,12 @@
 #define PITCH_MAX_ANGLE 26.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE -35.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 
+// 视觉前馈系数
+#define VISION_VEL_FF_YAW 1.0f    // 速度前馈,1.0为正常启用(视觉单位为度/秒,代码中换算为rad/s)
+#define VISION_VEL_FF_PITCH 1.0f
+#define VISION_ACC_FF_YAW 2.0f    // 加速度前馈,电流指令/(度/秒²)
+#define VISION_ACC_FF_PITCH 2.0f
+
 // 私有宏,自动将编码器转换成角度值
 #define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI) // 对齐时的角度,0-360
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI)  // pitch水平时电机的角度,0-360
@@ -131,7 +137,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                     {
                       .Kp = 4500.0f,
-                      .Ki = 500.0f,
+                      .Ki = 1000.0f,
                       .Kd = 0.0f,
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                       .IntegralLimit = 2000.0f,
@@ -153,9 +159,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                     {
-                      .Kp = 1.0f,
+                      .Kp = 1.2f,
                       .Ki = 0.0f,
-                      .Kd = 0.0f,
+                      .Kd = 0.02f,
                       .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                       .IntegralLimit = 5.0f,
                       .MaxOut = 25.0f,
