@@ -42,19 +42,16 @@ typedef struct {
   uint8_t stick_armed;    // 单发回中锁
   uint8_t loader_mode;    // 当帧拨盘动作(Bench_Loader_Mode_e)
   uint8_t loader_busy;    // 上一发是否还没走完(到位门限)
-  /* 云台 */
-  float yaw_angle;
-  float yaw_speed;        // 度/秒
-  float pitch_angle;
-  float pitch_speed;      // 度/秒
+  /* 云台: 反馈源是 C 板 IMU(绝对角), 角度单位度 */
+  float yaw_angle;        // IMU YawTotalAngle(度)
+  float yaw_speed;        // IMU 陀螺换算的角速度(度/秒)
+  float pitch_angle;      // IMU Pitch(度)
+  float pitch_speed;      // 同上(度/秒)
   float yaw_torque;       // yaw 输出力矩(N·m), 由反馈电流换算, 符号跟随电流方向
-  float pitch_torque;     // pitch 输出力矩(N·m), 同上(含重力补偿前馈的贡献)
-  float pitch_out;        // pitch 速度环最终输出(含前馈), 电压域 ±25000
-  float pitch_ff;         // 当前帧 pitch 重力补偿前馈值
-  float yaw_zero;         // 校准得到的 yaw 零位(IMU 绝对角)
-  float pitch_zero;       // 校准得到的 pitch 零位
-  float yaw_rel;          // 相对零位的 yaw 目标, 摇杆累加值
-  float pitch_rel;        // 相对零位的 pitch 目标
+  float pitch_torque;     // pitch 输出力矩(N·m), 同上
+  float pitch_out;        // pitch 速度环最终输出(电流原始值)
+  float yaw_target;       // 摇杆累加出来的 yaw 目标角(度)
+  float pitch_target;     // 同上, pitch 目标角(度)
   /* 拨盘: 达妙 DM-J4310, 角度 rad / 转速 rad/s / 力矩 N·m */
   float loader_angle;     // 电机累计角度(rad)
   float loader_target;    // 角度环目标(rad)

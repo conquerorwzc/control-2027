@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
@@ -24,37 +24,11 @@
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 150.0f
 
-/* ==================== 云台: 电机角度反馈 ====================
- * 1) 反馈源改成电机编码器, 不用 C 板 IMU;
- * 2) 绝对零点 = 上电瞬间电机所在角度, 不会朝"绝对 0 度"冲;
- * 3) 台架挂着负载, 行程和速度都先给保守值, 确认不干涉再放大。 */
-#define GIMBAL_MAX_RATE_DPS     60.0f   // 目标最大角速度(°/s): 摇杆满杆和自动回零都受它限速
-#define GIMBAL_YAW_LIMIT_DEG    30.0f   // 相对上电零点的 yaw 行程(±°)
-#define GIMBAL_PITCH_LIMIT_DEG  60.0f   // 相对上电零点的 pitch 行程(±°)
-
-/* pitch 重力补偿前馈(走 DJI 电机的 CURRENT_FEEDFORWARD 通道, 不占 PID 积分)
- * 单位是 GM6020 的原始电流值: ±16384 对应 ±3A, 所以 7000 ≈ 1.28A.
- * 输出 = GIMBAL_PITCH_GRAVITY_FF * cos(俯仰角), 俯仰角取"相对上电零点的电机角".
- *  - 装完先给小值(比如 3000)试方向: 松手 pitch 往下掉就加大, 往上窜就把值改成负数;
- *  - 如果上电时机械不是水平, 用 GIMBAL_PITCH_LEVEL_OFFSET 把"水平"标出来 */
-#define GIMBAL_PITCH_GRAVITY_FF     0.0f
-#define GIMBAL_PITCH_LEVEL_OFFSET   0.0f    // 机械水平时对应的(相对上电零点)角度, 度
-
-/* yaw 摩擦前馈(也走 CURRENT_FEEDFORWARD 通道, 和上面的 pitch 互不影响)
- * 物理上 yaw 轴是竖直的, 负载重力与轴平行, 不产生绕轴力矩, 所以 yaw 没有"重力补偿"这一项;
- * 这里能补的是轴承摩擦、滑环/线缆拖拽这类阻力, 它的特点是"方向跟着转向走",
- * 所以 robot.c 里按实测转速取符号, 而不是给一个恒值(恒值会让云台停不下来、自己慢慢爬).
- *  |转速| < GIMBAL_YAW_FF_DEADBAND_DPS 时强制给 0, 静止绝不发力.
- * 单位同 GM6020 原始电流值, 每 1000 ≈ 0.136 N·m.
- * 调法: 从 300 试起, 匀速转时看 yaw_speed 跟不跟得上; 如果转起来更抖/来回摆, 说明符号反了, 改成负值 */
-#define GIMBAL_YAW_FRICTION_FF      500.0f
-#define GIMBAL_YAW_FF_DEADBAND_DPS  1.5f
-
-/* 上电到"允许标零"的最长等待(ms)。
- * 两个电机都在几毫秒内回帧, 一到齐就立刻标零;
- * 台架上只接了部分电机时(比如只测 pitch), 等满这个时间就照常标零放行,
- * 否则云台会一直卡在停机态 —— 表现就是拨杆怎么打都没反应、力矩一直是 0。 */
-#define GIMBAL_ZERO_WAIT_MS         300
+/* ==================== 云台: IMU 反馈 ====================
+ * 反馈源改回 C 板 IMU: 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
+ * 角速度用陀螺 Gyro[0]/Gyro[2](rad/s), 见 gimbal.c 的 OTHER_FEED 分支.
+ * 上电后的目标角由 robot.c 用当前 IMU 角初始化一次, 不会朝 0 冲.
+ * 行程用下面的 PITCH_MAX/MIN_ANGLE 和 YAW_SOFT_LIMIT 限. */
 
 /* ==================== 裁判系统 ====================
  * 只用来读 0x0207 弹速。C 板一般是 USART6(115200 8N1, 见 Hardware/stm32-f4/Src/usart.c),
@@ -110,11 +84,9 @@
 #define STICK_DOWN_THRESHOLD    (-300)
 #define STICK_RELEASE_THRESHOLD (-150)
 
-/*================右摇杆( yaw轴 + pitch轴 ):死区+步幅=============*/
-#define YAW_STICK_DEADBAND 20.0f
-#define PITCH_STICK_DEADBAND 30.0f
-#define YAW_STICK_STEP_DEG 0.003f
-#define PITCH_STICK_STEP_DEG 0.0006f
+/*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
+#define YAW_STICK_STEP_DEG 0.003f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
+#define PITCH_STICK_STEP_DEG 0.0006f // 纵轴: 满杆 660 → 每帧 0.396°
 
 /*==================== 摇杆归一化 ====================
  * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
@@ -136,13 +108,9 @@
 #define LOADER_TRIM_MAX_OFFSET_DEG 60.0f   // 满杆行程(拨盘 度), 嫌范围大就调小, 如 12° = 1/5 发
 #define LOADER_TRIM_SLEW_DPS       60.0f   // 目标角爬升率(拨盘 度/秒), 越小越慢越柔
 
-/*==================== 右拨杆: 云台模式 ====================
- * 上   = 回零位: 目标以 GIMBAL_MAX_RATE_DPS 限速回到 0 点, 摇杆无效
- * 中   = 摇杆控制: 右摇杆横轴 yaw、纵轴 pitch, 满杆即最大角速度
- * 下   = 手动标零: 切进来的瞬间把当前电机角度记成 0 点, 之后原地保持, 摇杆无效
- * 行程都相对"上电时的电机角度"算, 夹在 ±GIMBAL_*_LIMIT_DEG 里 */
-#define GIMBAL_STATE_OFF 0   // 内部状态: 停机(上电保护/遥控掉线)
-#define GIMBAL_STATE_ON  1   // 内部状态: 已使能
+/*==================== 右拨杆 ====================
+ * 现在云台是 IMU 反馈 + 摇杆直接累加目标角(原来台架的写法), 右拨杆不参与云台控制;
+ * 目标角由上电时的 IMU 角初始化, 再被 PITCH_MAX/MIN_ANGLE、YAW_SOFT_LIMIT 夹住. */
 
 // ============================ 云台（ pitch轴+yaw轴 ） ============================
 static Gimbal_Init_Config_s gimbal_init_config = {
@@ -164,12 +132,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Kp= 30.0f,    //.Kp = -5500.0f,
-                            .Ki= 2000.0f,   //.Ki = -70.0f,
+                            .Kp = -5500.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
+                            .Ki = -70.0f,
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 12000.0f,
-                            .MaxOut = 25000.0f,
+                            .MaxOut = 26000.0f,
                         },
                 },
             .motor_type = GM6020,
@@ -180,9 +148,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
             .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
-            // SPEED_FEEDFORWARD 是框架给 yaw 预留的小陀螺补偿(chassis_rotate_wz),
-            // CURRENT_FEEDFORWARD 是我们加的摩擦前馈, 两个都要, 用 | 组合
-            .controller_setting_init_config.feedforward_flag = SPEED_FEEDFORWARD | CURRENT_FEEDFORWARD,
+            // 只保留框架给 yaw 的陀螺补偿(chassis_rotate_wz); 台架的电流前馈已经去掉,
+            // 打开 CURRENT_FEEDFORWARD 而没挂指针会解引用空指针
+            .controller_setting_init_config.feedforward_flag = SPEED_FEEDFORWARD,
         },
     .pitch_motor_config =
         {
@@ -199,11 +167,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Ki=1000.0f,//.Ki = 120.0f,
+                            .Kp = 8000.0f,   // IMU 版参数: 陀螺 Gyro[0] 单位 rad/s, 这组增益是在 rad/s 域整定的
+                            .Ki = 120.0f,
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 25000.0f,
-                            .MaxOut = 25000.0f,
+                            .IntegralLimit = 12000.0f,
+                            .MaxOut = 26000.0f,
                         },
                 },
             .motor_type = GM6020,
@@ -214,8 +183,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
             .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
-            // pitch 重力补偿: 用电流前馈通道, 值由 robot.c 的 BenchPitchGravityFeedforward() 每帧算
-            .controller_setting_init_config.feedforward_flag = CURRENT_FEEDFORWARD,
+            // 台架不再用电流前馈(原来的重力/摩擦前馈随电机反馈版一起去掉了)
         },
     // 注意: GyroOffset 是英雄原车的陀螺零偏标定值, 换板子或换 IMU 必须重标
     .imu_init_config = {
@@ -231,7 +199,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // 7000 是 six_wheel / sjtu 同型标准云台的起始值, 台架配重不同要重调; 填 0 = 完全没有重力补偿
     .pitch_feedforward_scale = 7000.0f,
     // 1 = 云台用电机角度闭环(不用 IMU), 台架必须置 1
-    .use_motor_feedback = 1,
+    .use_motor_feedback = 0,  // 0 = 用 C 板 IMU 反馈(旧版), 1 = 电机编码器反馈
 };
 
 // ============================ 发射机构 ============================

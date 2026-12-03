@@ -9,6 +9,9 @@
 *          无裁判系统: 不读裁判报文; 热量上限与当前热量直接写进
 *          Shoot_Ctrl_Cmd_s, 由 shoot.c 的 SIMULLATE_CONTROL 模式本地模拟
 *
+*          云台: 反馈用 C 板 IMU(绝对角 + 陀螺), 见 robot_config.h 的 use_motor_feedback = 0;
+*          右摇杆直接累加到目标角上, 目标角第一次由当前 IMU 角初始化, 并夹在软限位里.
+*
 *          左拨杆三档: 下=停火 / 中=单发 / 上=连发
 *          发弹触发: 左摇杆向下拨动(rocker_l1, 单发档一次一发, 连发档按住连续发)
 *
@@ -22,7 +25,7 @@
 *            2) 拨盘"到位门限": 上一发没走完不放行下一发, 卡弹时目标不再叠加
 *            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
-*            5) yaw 增加 ±150° 软限位
+*            5) 云台目标角: pitch 夹在 PITCH_MIN/MAX_ANGLE, yaw 夹在 ±YAW_SOFT_LIMIT
 *            6) bench_dbg 调试快照, 供 Ozone / watch 观察
 ******************************************************************************
 */
@@ -67,16 +70,7 @@ static uint8_t stick_armed = 1;
 /* 上电保护: 0=还没收到过在线遥控, 保持全停 */
 static uint8_t bench_rc_ready = 0;
 
-static uint8_t gimbal_state = GIMBAL_STATE_OFF;
-static uint8_t gimbal_zero_hold = 0;   // 右拨杆下档: 本档已经标过零, 避免按住时反复重标
-static uint32_t gimbal_boot_ms = 0;    // 上电时刻, 用来给"等反馈"设上限
-static float gimbal_yaw_zero = 0.0f;    // 校准时刻的 IMU 绝对 yaw(YawTotalAngle)
-static float gimbal_pitch_zero = 0.0f;  // 校准时刻的 IMU 绝对 pitch
-static float gimbal_yaw_rel = 0.0f;     // 相对零位的 yaw 目标
-static float gimbal_pitch_rel = 0.0f;   // 相对零位的 pitch 目标
-static uint32_t gimbal_last_ms = 0;     // 上一次更新云台目标的时间戳(算 dt 用)
-static float bench_pitch_gravity_ff = 0.0f;  // pitch 重力补偿前馈值(原始电流), 由电机前馈通道读取
-static float bench_yaw_friction_ff = 0.0f;   // yaw 摩擦前馈值(原始电流), 符号跟随实测转速
+static uint8_t gimbal_target_init = 0;  // 首次拿到在线遥控时, 用当前 IMU 角把目标初始化一次
 
 /* ===调试数据都在里面==== */
 volatile BenchDebug_s bench_dbg;
@@ -95,161 +89,9 @@ static float BenchStickNorm(int16_t raw, float deadband) {
 }
 
 /**
- * @brief 把"当前电机角度"设成 0° 点
- *        云台反馈已经切成电机编码器(gimbal_config.use_motor_feedback = 1),
- *        控制器比较的就是 measure.total_angle, 所以零位直接取电机角。
- *        上电那一刻的角度就是绝对零点 —— 台架挂着负载, 这样上电不会朝任何
- *        远处目标冲, 最安全。
- */
-static void BenchGimbalRecalibrate(void) {
-  gimbal_yaw_zero = robot->gimbal->yaw_motor->measure.total_angle;
-  gimbal_pitch_zero = robot->gimbal->pitch_motor->measure.total_angle;
-  gimbal_yaw_rel = 0.0f;
-  gimbal_pitch_rel = 0.0f;
-}
-
-/**
- * @brief pitch 重力补偿前馈
- *        走 DJI 电机的 CURRENT_FEEDFORWARD 通道: dji_motor.c 在速度环输出之后
- *        直接叠加这个值, 不参与 PID 计算, 所以不会把积分带偏。
- *        输出 = GIMBAL_PITCH_GRAVITY_FF * cos(俯仰角), 俯仰角相对上电零点。
- *        停机时清零, 避免给已停止的电机挂一个常值。
- */
-static void BenchPitchGravityFeedforward(void) {
-  if (!bench_rc_ready) {
-    bench_pitch_gravity_ff = 0.0f;
-    return;
-  }
-
-  float pitch_deg = robot->gimbal->pitch_motor->measure.total_angle - gimbal_pitch_zero +
-                    GIMBAL_PITCH_LEVEL_OFFSET;
-
-  bench_pitch_gravity_ff = GIMBAL_PITCH_GRAVITY_FF * cosf(pitch_deg * BENCH_DEG2RAD);
-}
-
-/**
- * @brief yaw 摩擦前馈
- *        yaw 轴竖直, 重力不产生绕轴力矩, 所以这里不做"重力补偿", 只补摩擦/线缆拖拽。
- *        这类阻力的方向永远和转向相反, 所以取实测转速的符号, 而不是恒值
- *        (恒值会让云台在零位附近一直往一边爬, 停不下来)。
- *        转速死区内强制给 0, 静止时绝不发力。
- */
-static void BenchYawFrictionFeedforward(void) {
-  if (!bench_rc_ready) {
-    bench_yaw_friction_ff = 0.0f;
-    return;
-  }
-
-  float speed = robot->gimbal->yaw_motor->measure.speed_aps;  // 度/秒
-
-  if (fabsf(speed) < GIMBAL_YAW_FF_DEADBAND_DPS) {
-    bench_yaw_friction_ff = 0.0f;
-    return;
-  }
-
-  bench_yaw_friction_ff = (speed > 0.0f) ? GIMBAL_YAW_FRICTION_FF : -GIMBAL_YAW_FRICTION_FF;
-}
-
-/**
- * @brief 云台摇杆映射(电机角度反馈版)
- *        横轴 rocker_r_  -> yaw
- *        纵轴 rocker_r1  -> pitch
- *
- *        右拨杆:
- *          上   = 回零位: 目标以 GIMBAL_MAX_RATE_DPS 限速回到 0 点, 摇杆无效
- *          中   = 摇杆控制: 满杆按 GIMBAL_MAX_RATE_DPS 走, 半杆按比例
- *          下   = 手动标零: 切进这一档的瞬间, 把两个电机的当前角度记成 0 点,
- *                 之后目标锁在 0 点不动(相当于"就停在这里, 这里就是零"), 摇杆无效
- *
- *        所有目标每帧变化都夹在 GIMBAL_MAX_RATE_DPS * dt 以内, 再夹在
- *        ±GIMBAL_YAW/PITCH_LIMIT_DEG 里, 所以不会一步冲到限位、也不会撞负载。
- */
-static void GimbalStickTask(void) {
-  if (!bench_rc_ready) return;  // 上电/离线: 什么都不做
-
-  uint8_t sw = rc_data[TEMP].rc.switch_right;
-  uint32_t now = DWT_GetTimeline_ms();
-
-  float dt = (float)(now - gimbal_last_ms) / 1000.0f;
-  gimbal_last_ms = now;
-  if (dt > 0.1f) dt = 0.1f;  // 断点/掉帧后限幅
-
-  /* 从停机回到使能: 按当前电机角度定零位。
-   * 优先等两个电机都回过帧(feed_cnt != 0), 避免上电最初几毫秒 total_angle 还是 0、
-   * 把零点标到 0 度上去; 但最长只等 GIMBAL_ZERO_WAIT_MS ——
-   * 台架上可能只接了部分电机, 不能因为另一个电机没数据就把整个云台锁死。
-   * 没反馈的那一路零点会停在 0、目标也是 0, PID 误差为 0, 不会乱动。 */
-  if (gimbal_state == GIMBAL_STATE_OFF) {
-    uint8_t feed_ok =
-        (robot->gimbal->yaw_motor->feed_cnt != 0) && (robot->gimbal->pitch_motor->feed_cnt != 0);
-    if (!feed_ok && (now - gimbal_boot_ms) < GIMBAL_ZERO_WAIT_MS) {
-      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
-      return;
-    }
-    BenchGimbalRecalibrate();
-    gimbal_state = GIMBAL_STATE_ON;
-  }
-
-  float step = GIMBAL_MAX_RATE_DPS * dt;  // 本帧允许的最大角度变化(度)
-
-  if (switch_is_up(sw)) {
-    gimbal_zero_hold = 0;
-    /* ---------------- 上档: 限速回零 ---------------- */
-    if (gimbal_yaw_rel > step) {
-      gimbal_yaw_rel -= step;
-    } else if (gimbal_yaw_rel < -step) {
-      gimbal_yaw_rel += step;
-    } else {
-      gimbal_yaw_rel = 0.0f;
-    }
-
-    if (gimbal_pitch_rel > step) {
-      gimbal_pitch_rel -= step;
-    } else if (gimbal_pitch_rel < -step) {
-      gimbal_pitch_rel += step;
-    } else {
-      gimbal_pitch_rel = 0.0f;
-    }
-  } else if (switch_is_down(sw)) {
-    /* ---------------- 下档: 手动标零 ----------------
-     * 只在本档的第一帧标一次: 按住不放时不能反复重标, 否则零点会一直跟着漂。
-     * 标完 rel 归 0(Recalibrate 里做的), 目标就等于当前位置, 云台原地保持 */
-    if (!gimbal_zero_hold) {
-      BenchGimbalRecalibrate();
-      gimbal_zero_hold = 1;
-    }
-  } else {
-    /* ---------------- 中档: 摇杆改目标 ---------------- */
-    gimbal_zero_hold = 0;  // 离开下档, 允许下次再标零
-    float yaw_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_r_, YAW_STICK_DEADBAND);
-    float pitch_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_r1, PITCH_STICK_DEADBAND);
-
-    gimbal_yaw_rel += -yaw_norm * step;
-    gimbal_pitch_rel += pitch_norm * step;
-  }
-
-  /* 软限位: 相对上电零点的行程, 防止撞负载 */
-  if (gimbal_yaw_rel > GIMBAL_YAW_LIMIT_DEG) {
-    gimbal_yaw_rel = GIMBAL_YAW_LIMIT_DEG;
-  } else if (gimbal_yaw_rel < -GIMBAL_YAW_LIMIT_DEG) {
-    gimbal_yaw_rel = -GIMBAL_YAW_LIMIT_DEG;
-  }
-
-  if (gimbal_pitch_rel > GIMBAL_PITCH_LIMIT_DEG) {
-    gimbal_pitch_rel = GIMBAL_PITCH_LIMIT_DEG;
-  } else if (gimbal_pitch_rel < -GIMBAL_PITCH_LIMIT_DEG) {
-    gimbal_pitch_rel = -GIMBAL_PITCH_LIMIT_DEG;
-  }
-
-  /* 绝对目标 = 零位 + 相对目标 */
-  gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-  gimbal_ctrl_cmd->yaw = gimbal_yaw_zero + gimbal_yaw_rel;
-  gimbal_ctrl_cmd->pitch = gimbal_pitch_zero + gimbal_pitch_rel;
-}
-
-/**
- * @brief 发射侧遥控映射: 三只摩擦轮
- *        左拨杆: 上=停火, 中=单发, 下=连发
+ * @brief 遥控映射: 云台 + 三只摩擦轮
+ *        云台: 右摇杆 -> 目标角累加(IMU 绝对角反馈)
+ *        发射: 左拨杆 上=停火, 中=单发, 下=连发
  *
  *        拨盘不在这里下发: 拨盘是达妙 4310, 由 BenchLoaderTask() 直接驱动,
  *        每帧把 shoot 的 load_mode 拉回 LOAD_STOP, 让 shoot_standard 只当摩擦轮控制器用
@@ -258,6 +100,35 @@ static void GimbalStickTask(void) {
 static void RemoteControlSet(void) {
   /* 上电后还没拿到过在线遥控: 一切保持停机, 不累加云台角、不动电机 */
   if (!bench_rc_ready) return;
+
+  /* ---------------- 云台 ----------------
+   * 反馈源: C 板 IMU(绝对角 + 陀螺), 见 robot_config.h 的 use_motor_feedback = 0.
+   * 摇杆直接累加到目标角上(原来台架的写法):
+   *   横轴 rocker_r_  -> yaw,  纵轴 rocker_r1 -> pitch;
+   *   每单位杆量对应的角度在 robot_config.h 的 YAW/PITCH_STICK_STEP_DEG.
+   * 第一次拿到在线遥控时用当前 IMU 角初始化目标, 否则上电会朝 0° 冲.
+   * 目标夹在 PITCH_MIN/MAX_ANGLE 和 ±YAW_SOFT_LIMIT 里, 防止撞机械限位. */
+  if (!gimbal_target_init) {
+    gimbal_ctrl_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+    gimbal_ctrl_cmd->pitch = robot->gimbal->gimbal_IMU_data->Pitch;
+    gimbal_target_init = 1;
+  }
+
+  gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
+  gimbal_ctrl_cmd->yaw += -YAW_STICK_STEP_DEG * (float)rc_data[TEMP].rc.rocker_r_;
+  gimbal_ctrl_cmd->pitch += PITCH_STICK_STEP_DEG * (float)rc_data[TEMP].rc.rocker_r1;
+
+  if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
+    gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
+  } else if (gimbal_ctrl_cmd->yaw < -YAW_SOFT_LIMIT) {
+    gimbal_ctrl_cmd->yaw = -YAW_SOFT_LIMIT;
+  }
+
+  if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
+    gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
+  } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
+    gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
+  }
 
   /* ---------------- 摩擦轮 ----------------
    * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
@@ -441,6 +312,9 @@ static void EmergencyHandler(void) {
     shoot_ctrl_cmd->load_mode = LOAD_STOP;
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
     loader_busy = 0;
+    /* 掉线期间可能有人手动掰过云台, 重新上线时用当前 IMU 角重新初始化目标角,
+     * 避免恢复到旧目标时突然甩头 */
+    gimbal_target_init = 0;
     if (last_state != 0) {
       LOGERROR("[CMD] bench emergency stop: RC offline!");
       last_state = 0;
@@ -470,13 +344,8 @@ void RobotInit() {
   robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
 
   /* ---------------- 云台 + 发射（初始化） ----------------
-   * pitch 重力补偿的前馈指针必须在 GimbalInit 之前挂上:
-   * 初始化时会把 motor_config 整个拷进电机实例, 之后再改 config 就没用了 */
-  gimbal_init_config.pitch_motor_config.controller_param_init_config.current_feedforward_ptr =
-      &bench_pitch_gravity_ff;
-  gimbal_init_config.yaw_motor_config.controller_param_init_config.current_feedforward_ptr =
-      &bench_yaw_friction_ff;
-
+   * 云台反馈由 gimbal.c 按 gimbal_init_config.use_motor_feedback 选择:
+   * 现在为 0, 走 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
 
@@ -507,12 +376,11 @@ void RobotInit() {
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
 
-  /* 校准/微调的计时基准, 避免上电瞬间就触发一次周期重设 */
+  /* 拨盘微调的计时基准, 避免上电瞬间就触发一次周期重设 */
   loader_trim_last_ms = DWT_GetTimeline_ms();
   loader_step_ms = loader_trim_last_ms;
-  gimbal_last_ms = DWT_GetTimeline_ms();
-  gimbal_boot_ms = gimbal_last_ms;
-  gimbal_state = GIMBAL_STATE_OFF;  // 首帧进入 ON 时会自动按当前电机角度校准一次
+  /* 云台目标角在第一次拿到在线遥控时用 IMU 当前角初始化(见 RemoteControlSet) */
+  gimbal_target_init = 0;
 }
 
 /**
@@ -534,22 +402,19 @@ static void BenchUpdateDebug(void) {
   bench_dbg.loader_mode = loader_mode;
   bench_dbg.loader_busy = loader_busy;
 
-  bench_dbg.yaw_angle = yaw->measure.total_angle;
-  bench_dbg.yaw_speed = yaw->measure.speed_aps;
-  bench_dbg.pitch_angle = pitch->measure.total_angle;
-  bench_dbg.pitch_speed = pitch->measure.speed_aps;
+  /* 云台: 反馈已经切回 IMU, 这里直接给 IMU 的绝对角和陀螺(°/s), 目标角也放出来好对比 */
+  bench_dbg.yaw_angle = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+  bench_dbg.pitch_angle = robot->gimbal->gimbal_IMU_data->Pitch;
+  bench_dbg.yaw_speed = robot->gimbal->gimbal_IMU_data->Gyro[2] * RAD_2_DEGREE;
+  bench_dbg.pitch_speed = robot->gimbal->gimbal_IMU_data->Gyro[0] * RAD_2_DEGREE;
   /* 云台输出力矩: GM6020 反馈电流 ±16384 ↔ ±3A, 再乘官方转矩常数 0.741 N·m/A.
-   * 满量程 ±2.22 N·m, 每 1000 个原始值 ≈ 0.136 N·m.
-   * pitch 这一路含重力补偿前馈, 所以静止时的读数就是"顶住负载要多少力矩" */
+   * 满量程 ±2.22 N·m, 每 1000 个原始值 ≈ 0.136 N·m. */
   bench_dbg.yaw_torque = (float)yaw->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
   bench_dbg.pitch_torque = (float)pitch->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
-  /* pitch 最终输出(已含前馈)与当前帧前馈值, 用来判断饱和和方向 */
+  /* 速度环最终输出(电流原始值) 与 角度环目标, 用来判断饱和和方向 */
   bench_dbg.pitch_out = pitch->motor_controller.final_output;
-  bench_dbg.pitch_ff = bench_pitch_gravity_ff;
-  bench_dbg.yaw_zero = gimbal_yaw_zero;
-  bench_dbg.pitch_zero = gimbal_pitch_zero;
-  bench_dbg.yaw_rel = gimbal_yaw_rel;
-  bench_dbg.pitch_rel = gimbal_pitch_rel;
+  bench_dbg.yaw_target = gimbal_ctrl_cmd->yaw;
+  bench_dbg.pitch_target = gimbal_ctrl_cmd->pitch;
 
   /* 拨盘: 达妙 DM-J4310, 量纲都是达妙自己的(rad / rad/s / N·m), 不用再乘任何系数 */
   bench_dbg.loader_angle = loader->measure.total_angle;
@@ -607,12 +472,9 @@ static void RobotCMDTask(void) {
 
 void RobotTask() {
   RobotCMDTask();
-  GimbalStickTask();      // 右摇杆 -> yaw/pitch 目标角累加
-  BenchPitchGravityFeedforward();  // 必须在 GimbalTask 之前: 前馈值在 SetPIDRef 时被取用
-  BenchYawFrictionFeedforward();   // 同上, yaw 的摩擦前馈
-  GimbalTask();
-  ShootTask();            // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
-  BenchLoaderTask();      // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
+  GimbalTask();          // 云台: IMU 反馈, 目标角已经在 RemoteControlSet 里累加好
+  ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
+  BenchLoaderTask();     // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
   BenchUpdateDebug();
 }
 
