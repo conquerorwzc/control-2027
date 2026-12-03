@@ -50,15 +50,19 @@
     }
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
-#define FRICTION_SPEED_MID_APS 55000.0f
+#define FRICTION_SPEED_MID_APS 55000.0f         //55000
 #define FRICTION_SPEED_UP_APS 15000.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz，无需增加遥控档位。
+//遥控器方向
+#define REMOTE_YAW_DIRECTION (-1.0f)
+#define REMOTE_PITCH_DIRECTION (+1.0f)
+
 
 static Shoot_Init_Config_s shoot_init_config = {
     .friction_motor_config = {
         FRICTION_MOTOR_CONFIG(5),
-        FRICTION_MOTOR_CONFIG(6),
+        FRICTION_MOTOR_CONFIG(8),
         FRICTION_MOTOR_CONFIG(7),
     },
     // 暂不区分轮序，同速同向；实际装配需要反转时修改对应系数的符号。
@@ -69,8 +73,10 @@ static Shoot_Init_Config_s shoot_init_config = {
     .friction_single_current_ff = 350.0f, // 单发及仅开摩擦轮；置 0 关闭对应前馈。
     .friction_burst_current_ff = 1100.0f,  // 连发；先沿用原值，实机分别调参。
     .loader_step_angle = 30.0f * DEGREE_2_RAD,
+    // 261201 标定只更新了连发相位曲线（见 LoaderFeedforward）：负载峰值位于 φ=+6.3°，
+    // 仍以本接触角为相位零点，故两值保持；到位容差属单发位置环，需另采完整 30° 台阶重标。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.7135977f,
+    .loader_contact_angle = 7.7139f, // 连发折叠相位基准；若改锚点会同时旋转单发 13~24° 落座区曲线。
     .loader_burst_pid = {
         .Kp = 0.16f,
         .Ki = 0.3f,
@@ -78,7 +84,14 @@ static Shoot_Init_Config_s shoot_init_config = {
         // N*m，同时用作 PI 输出限幅和 PI + 阻力前馈的总输出限幅。
         .MaxOut = 7.0f,
         .DeadBand = 0.0f, // 禁用死区；PID 库已修复零误差时丢失积分输出的问题。
+#ifdef SHOOT_LOADER_CALIB_RAW
+        // 标定：前馈关闭后 PI 需独自承担平均负载（历史辨识约 2.9 N*m），
+        // 2.0 限幅会使积分卡死、实际转速到不了 600°/s，只能用大误差的 P 项顶住。
+        // 首轮数据 Iout 已顶到 4.0，说明峰值负载处仍可能被削，标定期间放宽到 6.0。
+        .IntegralLimit = 6.0f,
+#else
         .IntegralLimit = 2.0f, // N*m，较原方案 ±1 放宽；复用现有库，不增加抗饱和包装。
+#endif
         .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
     },
     // 沿用 loader_test 已配置的 J4310 总线、ID、方向和串级 PID；角度单位 rad。
@@ -104,14 +117,14 @@ static Shoot_Init_Config_s shoot_init_config = {
         .controller_setting_init_config = {
             .outer_loop_type = ANGLE_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
-            .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
+            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+            .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
             .angle_feedback_source = MOTOR_FEED,
             .speed_feedback_source = MOTOR_FEED,
         },
         .motor_type = J4310,
         .can_init_config = {
-            .can_handle = &hcan1,
+            .can_handle = &hcan2,
             .tx_id = 0x01,
             .rx_id = 0x00,
         },
@@ -121,8 +134,6 @@ static Shoot_Init_Config_s shoot_init_config = {
 // ID 5/6/7：控制帧 0x1FF 的字节 0..5，反馈分别为 0x205/0x206/0x207。
 // 请勿与同一 CAN1 上使用这些反馈 ID 的设备重复注册。
 
-// 四轴参数同步自 3e3c6aa8；大 Yaw 按联合运行约定保留 0x04/0x14。
-#define ALIGN_DEG (-173.0f)  // deg，小 Yaw 机械对齐零位
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
 | 大 Yaw：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
@@ -147,7 +158,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0x02,
                     .rx_id = 0x12,
                 },
@@ -156,22 +167,22 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 2.25f,              // N*m/rad，速度误差积分增益
+                            .Ki = 3.2f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
-                            .IntegralLimit = 0.35f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .IntegralLimit = 3.0f,  // N*m，积分输出限幅
+                            .Output_LPF_RC = 0.0005f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
                             .Kp = 90.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .Kd = 0.0f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
+                            .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
-                            .MaxOut = 8.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
-                            //todo：lsy要求速度还要再快一点，思考一下怎么调参，因为两个角度直接切换目标突变太大导致会有一个尖峰，建议对速度规划/加一个斜坡去优化
-                            .IntegralLimit = 0.5f,  // rad/s，积分输出限幅
+                            .MaxOut = 25.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
+                            .IntegralLimit = 5.0f,  // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
                         },
                 },
@@ -184,28 +195,29 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .can_init_config =
                 {
                     .can_handle = &hcan1,
-                    .tx_id = 0x07,
-                    .rx_id = 0x06,
+                    .tx_id = 0x01,
+                    .rx_id = 0x02,
                 },
             .controller_param_init_config =
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 1.8f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.65f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
+                            .Kp = 0.8f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
-                            .Kd = 0.0f,         // (rad/s)/(deg/s)，角度误差微分增益
+                            .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
-                            .MaxOut = 5.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
+                            .MaxOut = 25.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
                             .Improve = PID_IMPROVE_NONE,  // 无量纲，优化功能位标志
                         },
@@ -217,7 +229,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
@@ -232,7 +244,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.35f,  // N*m，积分输出限幅
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,  // 无量纲，优化功能位标志
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
@@ -249,32 +262,33 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .small_yaw_motor_config =
         {
             .controller_setting_init_config =
-                {.motor_reverse_flag = 1},
+                {.motor_reverse_flag = MOTOR_DIRECTION_REVERSE},
             .motor_type = J4310,
             .can_init_config =
                 {
                     .can_handle = &hcan1,
-                    .tx_id = 0X0B,
-                    .rx_id = 0X0A
+                    .tx_id = 0X0D,
+                    .rx_id = 0X0C
                 },
             .controller_param_init_config =
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.4f,                // N*m/(rad/s)，数值复用大 Pitch 速度环
+                            .Kp = 0.6f,                // N*m/(rad/s)，数值复用大 Pitch 速度环
                             .Ki = 3.5f,                // N*m/rad，数值复用大 Pitch 速度环
                             .Kd = 0.0f,                // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,          // rad/s，速度误差死区
-                            .MaxOut = 7.0f,           // N*m，数值复用大 Pitch 速度环
-                            .IntegralLimit = 0.35f,   // N*m，数值复用大 Pitch 速度环
-                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,
+                            .MaxOut = 10.0f,           // N*m，数值复用大 Pitch 速度环
+                            .IntegralLimit = 3.5f,   // N*m，数值复用大 Pitch 速度环
+                            .Output_LPF_RC = 0.002f,  // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
                             .Kp = 0.7f,                   // (rad/s)/deg，保留原小 Yaw IMU 角度环参数
                             .Ki = 0.0f,                   // (rad/s)/(deg*s)
                             .Kd = 0.0f,                   // (rad/s)/(deg/s)
-                            .DeadBand = 0.15f,            // deg，IMU 角度误差死区
+                            .DeadBand = 0.1f,            // deg，IMU 角度误差死区
                             .MaxOut = 6.0f,               // rad/s，目标速度限幅
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
                             .Improve = PID_IMPROVE_NONE,
@@ -282,13 +296,13 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
-    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.05f},
+    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
     .gravity_config =
         {
-            .big_pitch_scale_nm = 1.35f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
-            .small_pitch_scale_nm = 0.15f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
-            .big_pitch_zero_rad = -0.077f,     // rad，两轴连线水平时的大轴反馈角
-            .small_pitch_zero_rad = 0.87f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
+            .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
+            .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
+            .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角
+            .small_pitch_zero_rad = 0.03f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
             .big_pitch_direction = 1.0f,   // 无量纲，正向直连为 1，反向直连为 -1
             .small_pitch_direction = -1.0f,  // 无量纲，正向直连为 1，反向直连为 -1
         },
@@ -299,9 +313,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .offset_flag = 1,
             .scale = {1.0f, 1.0f, 1.0f},
             .Yaw = -90.0f,
-            .Pitch = 0.0f,
+            .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00187805097f, -0.00366833573f, 0.000690503919f},
+            .GyroOffset = {-0.00168097997f, -0.00281717977f, 0.000636175042f},
         },
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
