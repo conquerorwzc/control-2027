@@ -6,6 +6,7 @@
 #include "remote_control.h"
 
 #include "grab.h"
+#include "grab_twin_stream.h"
 #include "robot_config.h"
 
 /* =====================================================================
@@ -139,6 +140,7 @@ void RobotInit()
 
     grab = GrabInit(&grab_init_config);           // 电机注册在组件内, 发送线程由 os_task.c DMMotorTaskInit 创建
     grab_ctrl_cmd = &grab->grab_ctrl_cmd;         // 命令层指针, 上电默认 grab_mode = GRAB_RUN(待首次锚定)
+    GrabTwinStreamInit(grab);                     // 数字孪生遥测 USART1 -> PC (grab_twin_stream.h, GRAB_TWIN_ENABLE=0 关闭)
 }
 
 void RobotTask()
@@ -152,4 +154,5 @@ void RobotTask()
     }
 
     GrabTask();  // 首次调用在此完成使能握手+锚定当前位置, 之后按 grab_mode 执行
+    GrabTwinStreamTick();  // GrabTask 之后取同周期快照(q/grav_ff/final_output)
 }

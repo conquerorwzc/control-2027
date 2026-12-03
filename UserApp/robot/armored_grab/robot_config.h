@@ -39,14 +39,14 @@ static Grab_Init_Config_s grab_init_config = {
         {
     /* ID 规划: 控制帧 tx_id = 0x01~0x07, 反馈帧 rx_id(master) = 0x11~0x17
        电机侧须在上位机同步配置 CAN_ID / MASTER_ID, 与本表槽位一一对应 */
-    /* 行程软限位【契约角域 rad, 绝对值, 0xFE标零后生效】q_max>q_min 才钳位
-       报告§5(limits_and_zero.md 261126): J1 ±3.107 | J2 0.035~3.108 | J3 −2.771~−0.035
-       J4 0.035~5.550 | J5 0.035~3.575 | J6 ±3.107 | 夹爪 TBD */
+
     [0] =
         {
-            .reduction = 1.0f,  // 0号(J4340P): 带轮比待实测, 符号含方向
+            .reduction = 1.0f,
             .q_min = 0.0f,
-            .q_max = 0.0f,  // 标零后按上表填入
+            .q_max = 0.0f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.0f,
             .motor_config = {
                 .motor_type = J4340,
                 .can_init_config =
@@ -86,9 +86,11 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [1] =
         {
-            .reduction = 1.0f,  // 1号(J8009P)
-            .q_min = 0.0f,
-            .q_max = 0.0f,  // 标零后按上表填入
+            .reduction = 1.0f,  // 1号(J8009P): J2反装(转子在回转座)
+            .q_min = -1.536f,
+            .q_max = 1.536f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.10f,
             .motor_config = {
                 .motor_type = J8009P,
                 .can_init_config =
@@ -108,21 +110,22 @@ static Grab_Init_Config_s grab_init_config = {
                 .controller_param_init_config =
                     {
                         .speed_PID =
-                            {.Kp = 2.0f,
-                                .Ki = 20.0f,
+                            {.Kp = 4.4f,
+                                .Ki = 3.0f,
                                 .Kd = 0.0f,
-                                .DeadBand = 0.1f,
+                                .DeadBand = 0.0f,
                                 .MaxOut = DM_T_MAX_J8009P,
                                 .Improve = PID_Integral_Limit,
-                                .IntegralLimit = 15.0f},
+                                .IntegralLimit = 5.0f},
                         .angle_PID =
                             {
-                                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                                .Kp = 35.0f,
+                                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_DerivativeFilter,
+                                .Kp = 30.0f,
                                 .Ki = 0,
-                                .Kd = 0,
-                                .DeadBand = 0,
+                                .Kd = 0.4,
+                                .DeadBand = 0.01f,
                                 .IntegralLimit = 5.0f,
+                                .Derivative_LPF_RC = 0.0032f,
                                 .MaxOut = 15.0f,
                             },
                     },
@@ -130,9 +133,11 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [2] =
         {
-            .reduction = 1.0f,  // 2号(J4340)
-            .q_min = 0.0f,
-            .q_max = 0.0f,  // 标零后按上表填入
+            .reduction = -1.5f,  // 2号(J4340): J3同步带 HTD3M 20T→30T = 1.5
+            .q_min = -1.368f,
+            .q_max = 1.368f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.0f,
             .motor_config = {
                 .motor_type = J4340,
                 .can_init_config =
@@ -154,19 +159,19 @@ static Grab_Init_Config_s grab_init_config = {
                         .speed_PID =
                             {
                                 .Kp = 2.5f,
-                                .Ki = 40.0f,
+                                .Ki = 10.0f,
                                 .Kd = 0.0f,
-                                .DeadBand = 0.05f,
+                                .DeadBand = 0.01f,
                                 .MaxOut = DM_T_MAX_J4340,
                                 .Improve = PID_Integral_Limit,
-                                .IntegralLimit = 5.0f},
+                                .IntegralLimit = 2.0f},
                         .angle_PID =
                             {
                                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                                 .Kp = 35,
                                 .Ki = 0,
                                 .Kd = 0,
-                                .DeadBand = 0,
+                                .DeadBand = 0.01,
                                 .IntegralLimit = 150,
                                 .MaxOut = 5.0f,
                             },
@@ -175,9 +180,11 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [3] =
         {
-            .reduction = 1.0f,  // 3号(J4310)
-            .q_min = 0.0f,
-            .q_max = 0.0f,  // 标零后按上表填入(J4 0.035~5.550)
+            .reduction = -1.0f,  // 3号(J4310): J4直连(预测+1), 符号含方向
+            .q_min = -2.758f,
+            .q_max = 2.758f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.10f,
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -197,7 +204,7 @@ static Grab_Init_Config_s grab_init_config = {
                 .controller_param_init_config =
                     {
                         .speed_PID = {.Kp = 0.2f,
-                                      .Ki = 0.8f,
+                                      .Ki = 0.4f,
                                       .Kd = 0.0f,
                                       .MaxOut = DM_T_MAX_J4310,
                                       .Improve = PID_Integral_Limit,
@@ -217,9 +224,11 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [4] =
         {
-            .reduction = -1.0f,  // 4号(J4310)
-            .q_min = 0.0f,
-            .q_max = 3.14f,  // 标零后按上表填入(J5 0.035~3.575)
+            .reduction = -1.0f,  // 4号(J4310): J5腕pitch直连
+            .q_min = -1.770f,
+            .q_max = 1.770f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.0f,
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -261,9 +270,11 @@ static Grab_Init_Config_s grab_init_config = {
         },
     [5] =
         {
-            .reduction = 1.0f,  // 5号(J4310)
+            .reduction = 1.0f,  // 5号(J4310): J6工具roll直连
             .q_min = 0.0f,
-            .q_max = 0.0f,  // 标零后按上表填入
+            .q_max = 0.0f,
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 1.0f,
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =
@@ -306,7 +317,9 @@ static Grab_Init_Config_s grab_init_config = {
         {
             .reduction = 1.0f,  // 6号(J4310)
             .q_min = 0.0f,
-            .q_max = 0.0f,  // 夹爪行程 TBD, 标定后填
+            .q_max = 0.0f,  // 夹爪行程 TBD
+            .grav_q_offset = 0.0f,
+            .grav_ff_scale = 0.0f,
             .motor_config = {
                 .motor_type = J4310,
                 .can_init_config =

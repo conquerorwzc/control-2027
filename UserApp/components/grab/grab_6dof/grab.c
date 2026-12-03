@@ -11,13 +11,23 @@
 #include "bsp_log.h"
 #include "cmsis_os.h"
 #include "user_lib.h"
+#if GRAB_GRAVITY_COMP_ENABLE
+#include <math.h>
+#include "arm_gravity_current.h"  // arm_model 生成品拷贝: −τ_g/J2反装/J3÷1.5 已封装在 arm_gravity_hold()
+#endif
 
 /* Private variables ---------------------------------------------------------*/
 static GrabInstance *grab;              // 组件单例, GrabInit 赋值
 static Grab_Ctrl_Cmd_s *grab_ctrl_cmd;  // 指向实例内嵌命令层; robot.c 的同名指针指向同一块内存
+#if GRAB_GRAVITY_COMP_ENABLE
+static float grab_grav_scale = GRAB_GRAVITY_COMP_SCALE;  // 整体补偿程度, 调试器(Ozone)在线可改, 上电默认=宏值
+#endif
 
 /* Private function prototypes -----------------------------------------------*/
 static void EnableHandshake(uint8_t idx); // 上电使能握手, 有界阻塞
+#if GRAB_GRAVITY_COMP_ENABLE
+static void GravityFeedforwardUpdate(void);
+#endif
 
 /**
  * @brief 关节域 -> 电机域 (指令方向): ref = q × reduction
@@ -76,6 +86,45 @@ static void EnableHandshake(uint8_t idx)
     grab_ctrl_cmd->grab_mode = GRAB_ESTOP;
 }
 
+#if GRAB_GRAVITY_COMP_ENABLE
+/**
+ * @brief 重力前馈计算(每周期): q_model = q + grav_q_offset → arm_gravity_hold()
+ *         → grav_ff = 整体scale × 关节scale × σ × hold[i].
+ *        闭式结论: τ_ff = −sign(reduction)·τ_g/ARM_GEAR —— σ·hold 中 ARM_DIR 平方自消,
+ *        前馈正确 ⟺ |reduction|=ARM_GEAR ∧ reduction 符号经两点标定 ∧ offset=0.
+ *        守卫: 电机离线或结果非有限值 → 该关节清零(PID 兜底). 在 q 刷新后、RUN 下发前调用
+ *        (例程纪律: 先更新前馈再算 PID; 前馈在 dmmotor.c 速度环 PID 之后叠加, 不过 PID 限幅).
+ */
+static void GravityFeedforwardUpdate(void)
+{
+    static uint8_t hold_logged = 0;
+    float q_model[ARM_NJ], hold[ARM_NJ];
+    uint8_t n = grab->grab_param.motor_num < ARM_NJ ? grab->grab_param.motor_num : ARM_NJ;
+
+    for (uint8_t i = 0; i < ARM_NJ; i++)
+        q_model[i] = (i < n) ? grab->joint[i].q + grab->joint[i].grav_q_offset : 0.0f;
+    arm_gravity_hold(q_model, hold);
+
+    for (uint8_t i = 0; i < GRAB_MOTOR_NUM; i++)
+    {
+        if (i >= n) { grab->joint[i].grav_ff = 0.0f; continue; }  // 夹爪等模型外关节恒 0
+        Grab_Joint_s *j = &grab->joint[i];
+        float ff = grab_grav_scale * j->grav_ff_scale * j->grav_sign * hold[i];
+        if (!DaemonIsOnline(j->motor->daemon) || !isfinite(ff))
+            ff = 0.0f;
+        j->grav_ff = ff;
+    }
+
+    if (!hold_logged)  // 首算对拍(CAD收臂位): 新零点系下该位姿 q≈{0,−1.571,+1.389,−0.873,0,0} rad
+    {                  // (=−ARM_ZERO_DEG), hold 应≈{0,−3.10,−3.40,0,0,0} N·m (current_config.md);
+                       // 若 J2 打印为正 = 正反馈征兆, 立即断电检查 reduction 符号
+        hold_logged = 1;
+        LOGINFO("[grab] hold[q]=%.2f %.2f %.2f %.2f %.2f %.2f N*m (motor side)",
+                hold[0], hold[1], hold[2], hold[3], hold[4], hold[5]);
+    }
+}
+#endif
+
 void GrabAnchorEntry()
 {
     for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
@@ -109,8 +158,25 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
         j->reduction = config->joint[i].reduction;
         j->q_min = config->joint[i].q_min;
         j->q_max = config->joint[i].q_max;
+        j->grav_q_offset = config->joint[i].grav_q_offset;
+        j->grav_ff_scale = config->joint[i].grav_ff_scale;
         if (j->reduction == 0.0f) LOGERROR("[grab] joint[%d] reduction == 0! MotorToJoint would div-by-0", i);
         if (j->q_max <= j->q_min) LOGINFO("[grab] joint[%d] q_max<=q_min, 行程限位未启用(未标零?)", i);
+#if GRAB_GRAVITY_COMP_ENABLE
+        /* 前馈符号 σ 由 reduction 推导(单一真相源): 固件 q=θ/reduction 对齐模型 q=σ·θ/κ
+         * (κ=ARM_DIR·ARM_GEAR) ⟹ σ = sign(reduction)·ARM_DIR[i].
+         * 台架方向不对时翻该关节 reduction 符号: 角度域/限位钳位/前馈一次全对, 勿单独改前馈符号. */
+        if (i < ARM_NJ)
+        {
+            j->grav_sign = (config->joint[i].reduction >= 0.0f ? 1.0f : -1.0f) * ARM_DIR[i];
+            if (fabsf(config->joint[i].reduction) != ARM_GEAR[i])
+                LOGWARNING("[grab] joint[%d] |reduction|=%.3f != ARM_GEAR=%.3f, 带轮比与模型不符?",
+                           i, config->joint[i].reduction, ARM_GEAR[i]);
+            /* DMMotorInit 不拷贝前馈指针, 必须在 init 之后绑定(参照 gimbal_four_axis) */
+            j->motor->motor_controller.current_feedforward_ptr = &j->grav_ff;
+            j->motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
+        }
+#endif
     }
 
     grab = grab_instance;
@@ -140,6 +206,10 @@ void GrabTask()
         j->q = MotorToJoint(i, j->motor->measure.total_angle);
     }
 
+#if GRAB_GRAVITY_COMP_ENABLE
+    GravityFeedforwardUpdate();  // q 刷新后、下发前更新前馈(先更新前馈再算 PID)
+#endif
+
     switch (grab_ctrl_cmd->grab_mode)
     {
     case GRAB_RUN:
@@ -154,6 +224,9 @@ void GrabTask()
         {
             Grab_Joint_s *j = &grab->joint[i];
             DMMotorStop(j->motor);                  //置ESTOP位，不再输出力矩
+#if GRAB_GRAVITY_COMP_ENABLE
+            j->grav_ff = 0.0f;                      // 发送线程 stop_flag 清力矩之外的第二重保险
+#endif
         }
         break;
     }

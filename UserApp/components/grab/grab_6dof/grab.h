@@ -5,6 +5,15 @@
 /* 电机台数上限; 实际初始化台数由 Grab_Param_s.motor_num 决定(缺席的台不初始化不握手) */
 #define GRAB_MOTOR_NUM 7u
 
+/* ===== 重力补偿总配置(参照 gimbal_four_axis 例程 + arm_model 当前装配构型) =====
+ * 模型 C 库 = 同目录 arm_gravity_current.h (arm_model 生成品拷贝, τ_hold=−τ_g /
+ * J2反装 / J3÷1.5 已封装在 arm_gravity_hold() 内), 前馈经 current_feedforward_ptr
+ * 在速度环 PID 之后叠加(dmmotor.c), PID 各环限幅不受影响。
+ * 闭式结论: τ_ff = −sign(reduction)·τ_g/ARM_GEAR[i] —— 前馈方向只由 reduction
+ * 符号承载, 标定判据见 robot_config.h 关节表头注释(两点定线)。 */
+#define GRAB_GRAVITY_COMP_ENABLE 1    /* 编译期总开关: 0=不接入(默认,行为与未加时一致), 1=接入 */
+#define GRAB_GRAVITY_COMP_SCALE  1.0f /* 整体补偿程度 0.0~1.0; 台架 0.3 起步, 1.0=模型全补 */
+
 /**
  * @brief 两态状态机, 表示机械臂执行状态
  *        GRAB_ESTOP  急停, 电机零力矩
@@ -25,7 +34,7 @@ typedef enum
  */
 typedef struct
 {
-    float cmd_angle[GRAB_MOTOR_NUM]; // 角度外环目标, rad【契约角域绝对值, 0xFE标零后=q坐标】; 锚定入口写入当前角
+    float cmd_angle[GRAB_MOTOR_NUM]; // 角度外环目标, rad【契约角域, 0xFE标零后=q坐标】; 锚定入口写入当前角
     Grab_Mode_e grab_mode;
 } Grab_Ctrl_Cmd_s;
 
@@ -36,14 +45,17 @@ typedef struct
 
 /**
  * @brief 单关节机械参数包 (逐轴, config 侧).
- *        一个关节 = 一台驱动电机 + 机械参数; 将来的行程限位/契约角零点/重力补偿系数都住这里.
+ *        一个关节 = 一台驱动电机 + 机械参数; 行程限位/契约角零点/重力补偿系数都住这里.
  */
 typedef struct
 {
     Motor_Init_Config_s motor_config; // 该关节驱动电机的框架初始化块
     float reduction;                  // θ电机/θ关节 换算比, 符号含方向; 直连=1.0, 带轮填实测比
-    float q_min;                      // 行程软限位 rad【契约角域, 0xFE标零后=报告q坐标】绝对值钳位
+    float q_min;                      // 行程软限位 rad【契约角域, 0xFE标零后=报告q坐标】[q_min,q_max] 双侧钳位
     float q_max;                      // q_max<=q_min 视为未标零, 不限幅
+    /* --- 重力补偿(GRAB_GRAVITY_COMP_ENABLE 门控, 每关节) --- */
+    float grav_q_offset;  // 关节域→模型域零位偏移 rad: q_model = q + 本值; 模型库已按新零点系重建(2026-12-01), 恒 0
+    float grav_ff_scale;  // 单关节前馈比例(默认1.0, 0=该关节不补; J1建议0, 底盘水平时其τ_g≈0)
 } Grab_Joint_Init_s;
 
 typedef struct
@@ -60,6 +72,11 @@ typedef struct
     float reduction;
     float q_min;    // 行程软限位 rad【契约角域】, robot 层 CmdMap 钳位读这里
     float q_max;    // q_max<=q_min=未标零不限幅
+    /* --- 重力补偿(GRAB_GRAVITY_COMP_ENABLE 门控) --- */
+    float grav_q_offset;  // 关节域→模型域零位偏移 rad (init 拷贝)
+    float grav_ff_scale;  // 单关节前馈比例 (init 拷贝)
+    float grav_sign;      // 前馈符号 σ=±1, GrabInit 推导: sign(reduction)·ARM_DIR[i], 勿手填
+    float grav_ff;        // 本周期重力前馈 N·m【电机域】, 挂 motor->current_feedforward_ptr
     /* 驱动电机实例 */
     DMMotorInstance *motor;
     /* 运行状态 */
