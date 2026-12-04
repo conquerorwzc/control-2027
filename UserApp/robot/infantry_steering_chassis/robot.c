@@ -10,6 +10,9 @@
 #define USECANREMOTE 1  // 是否使用云台板的遥控数据
 /* 拨轮死区：中位附近(±300/660)判为跟随，右拨超过死区才进小陀螺。 */
 #define CHASSIS_MODE_DIAL_DEADBAND 300
+/* 左摇杆死区与满量程：原始值超出 ±DEADBAND 才出力，超出部分线性拉伸回满量程。 */
+#define CHASSIS_STICK_DEADBAND 200.0f
+#define CHASSIS_STICK_FULL_SCALE 660.0f
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -68,14 +71,29 @@ static void RemoteControlSet() {
   chassis_ctrl_cmd->wz = 42.0f * (float)rc_data[TEMP].rc.rocker_r_;
 }
 #endif  // RUDDER_CALIB_MODE
+
+/**
+ * @brief 给摇杆原始值(±660)加死区：中位附近输出 0，超出部分线性拉伸回满量程。
+ *        直接截断会在越过死区时产生阶跃，拉伸可保持满速不变且不跳变。
+ */
+static float StickDeadband(int16_t raw) {
+  const float deadband = CHASSIS_STICK_DEADBAND;
+  float value = (float)raw;
+  if (value > -deadband && value < deadband) {
+    return 0.0f;
+  }
+  value -= (value > 0.0f) ? deadband : -deadband;
+  return value * (CHASSIS_STICK_FULL_SCALE / (CHASSIS_STICK_FULL_SCALE - deadband));
+}
+
 // 解析底盘板收到的遥控数据
 static void DualBoardCtrlSet() {
   if (!CANCommIsOnline(can_comm_instance)) {
     return;
   }
   CANCommGet(can_comm_instance);
-  chassis_ctrl_cmd->vx = 60.0f * (float)rx->vx_stick;
-  chassis_ctrl_cmd->vy = 60.0f * (float)rx->vy_stick;
+  chassis_ctrl_cmd->vx = 60.0f * StickDeadband(rx->vx_stick);
+  chassis_ctrl_cmd->vy = 60.0f * StickDeadband(rx->vy_stick);
   chassis_ctrl_cmd->wz = 42.0f * (float)rx->wz_stick;
   // 云台板右拨杆中/上位均使能底盘，拨轮决定小陀螺/跟随
   if (switch_is_mid(rx->switch_right) || switch_is_up(rx->switch_right)) {
