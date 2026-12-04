@@ -11,7 +11,7 @@
 /* 拨轮死区：中位附近(±300/660)判为跟随，右拨超过死区才进小陀螺。 */
 #define CHASSIS_MODE_DIAL_DEADBAND 300
 /* 左摇杆死区与满量程：原始值超出 ±DEADBAND 才出力，超出部分线性拉伸回满量程。 */
-#define CHASSIS_STICK_DEADBAND 200.0f
+#define CHASSIS_STICK_DEADBAND 50.0f
 #define CHASSIS_STICK_FULL_SCALE 660.0f
 static RobotInstance *robot;
 
@@ -42,7 +42,7 @@ static void CalcOffsetAngle() {
     return;
   }
   angle = (float)rx->gimbal_yaw_angle;
-  float delta = angle - YAW_ALIGN_ANGLE;
+  float delta = angle - YAW_ALIGN_DEG;
   if (delta > 180.0f) {
     delta -= 360.0f;
   } else if (delta <= -180.0f) {

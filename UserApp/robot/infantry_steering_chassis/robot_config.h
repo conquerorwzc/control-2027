@@ -28,13 +28,15 @@
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
 // 云台参数
-#define YAW_CHASSIS_ALIGN_ECD 1570
+// 云台正对底盘正前方时，双板报文第 8-9 字节(gimbal_yaw_angle)的读数，单位：度。
+// 该字段来自大 Yaw(DM J4310)的累计角，不再是 6020 编码器值，所以这里直接用度，
+// 不再走 ECD_ANGLE_COEF_DJI 换算。标定：云台摆正后把读数填到这里，offset_angle 即为 0。
+#define YAW_ALIGN_DEG 290.0f
 #define PITCH_HORIZON_ECD 5748  // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
 #define PITCH_MAX_ANGLE 11.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE -15.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 
 // 私有宏,自动将编码器转换成角度值
-#define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI)  // yaw与底盘对齐时电机的角度,0-360
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI)  // pitch水平时电机的角度,0-360
 #define GYRO2GIMBAL_DIR_YAW 1    // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1  // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反
@@ -141,7 +143,7 @@
 
 static Chassis_Init_Config_s chassis_init_config = {
     // 裁判系统未提供有效上限时的兜底功率
-    .power_limit = 80U,
+    .power_limit = 50U,
     .chassis_param =
         {
             // 底盘机械参数，长度单位为 mm
@@ -163,10 +165,10 @@ static Chassis_Init_Config_s chassis_init_config = {
             // 舵轮朝机械正前方时的原始编码器读数，按原 6020 ID 对应到实车轮位
             .rudder_motor_offset =
                 {
-                    [LF] = 7966,
-                    [LB] = 5762,
-                    [RB] = 5136,
-                    [RF] = 7171,
+                    [LF] = 3687,
+                    [LB] = 3070,
+                    [RB] = 5069,
+                    [RF] = 5870,
                 },
         },
     .super_cap_config = {
@@ -184,30 +186,31 @@ static Chassis_Init_Config_s chassis_init_config = {
     },
 
     // 四轮速度环按台架正反向阶跃分别匹配响应。
-    .wheel_motor_config[LF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL, 0.78f, 8.0f),
-    .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
-    .wheel_motor_config[RB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE, 0.80f, 7.0f),
-    .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
+    .wheel_motor_config[LF] =  WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
+    .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE, 0.80f, 7.0f),
+    .wheel_motor_config[RB] =  WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
+    .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL, 0.78f, 8.0f),
 
     // 按原始编码器顺时针增大的约定配置舵电机，输出与反馈同号。
     // 四个舵电机采用接地阶跃测试的增益和正常运行的输出限幅。
     // 参数顺序为角度环 Kp、Kd，速度环 Kp、Ki。
-    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 52.0f, 0.16f, 18.0f, 185.0f),
-    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 51.0f, 0.23f, 17.5f, 205.0f),
-    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 49.0f, 0.20f, 15.7f, 175.0f),
-    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 52.0f, 0.21f, 17.0f, 195.0f),
+
+    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 51.0f, 0.23f, 17.5f, 205.0f),
+    .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 49.0f, 0.20f, 15.7f, 175.0f),
+    .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 52.0f, 0.21f, 17.0f, 195.0f),
+    .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 52.0f, 0.16f, 18.0f, 185.0f),
     .yaw_motor_config = RUDDER_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 30.0f, 0.10f, 8.0f, 20.0f),
 
     .follow_pid =
         {
             // 跟随角反馈（报文第 8–9 字节）目前只送来大 Yaw 关节角且基本不变，
             // 误差恒定会让底盘持续自转，故先把 Kp 挂 0；接通大 Yaw+小 Yaw 后恢复 300.0f。
-            .Kp = 0.0f,
+            .Kp = 60.0f,
             .Ki = 0.0f,
             .Kd = 0.0f,
             .IntegralLimit = 1000.0f,
             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-            .MaxOut = 40000.0f,
+            .MaxOut = 12000.0f,
             .DeadBand = 0.0f,
         },
 };
