@@ -1,5 +1,7 @@
 #pragma once
+
 #include "chassis.h"
 
-void RlVofaInit(unsigned baud);
-void RlVofaTick(const ChassisInstance *chassis, uint32_t start_us, uint32_t done_us);
+// Optional single-producer UART7 telemetry, 921600 8N1. No calls in RobotInit/RobotTask.
+bool RlVofaInit(void);
+void RlVofaSend(const ChassisInstance *chassis, uint32_t control_us);

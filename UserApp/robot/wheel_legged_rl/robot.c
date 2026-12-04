@@ -1,6 +1,4 @@
 #include "robot.h"
-#include "rl_vofa.h"
-#include "bsp_dwt.h"
 #include "robot_config.h"
 #include "user_lib.h"
 
@@ -51,8 +49,6 @@ void RobotInit(void)
     robot = zmalloc(sizeof(*robot));
     robot->chassis = ChassisInit(&chassis_init_config);
     robot->rc_data = RemoteControlInit(&huart5);
-    if (RL_VOFA_ENABLED)
-        RlVofaInit(RL_VOFA_BAUD);
     chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
 
     chassis_ctrl_cmd->vx_m_s = 0.0f;
@@ -70,9 +66,6 @@ static void RobotCMDTask(void)
 
 void RobotTask(void)
 {
-    const uint32_t start = RL_VOFA_ENABLED ? (uint32_t)DWT_GetTimeline_us() : 0;
     RobotCMDTask();
     ChassisTask();
-    if (RL_VOFA_ENABLED)
-        RlVofaTick(robot->chassis, start, (uint32_t)DWT_GetTimeline_us());
 }

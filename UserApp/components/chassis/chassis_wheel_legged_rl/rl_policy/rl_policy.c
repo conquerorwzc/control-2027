@@ -126,13 +126,7 @@ static bool RunP1Locomotion(PolicyInstance *policy)
     memcpy(history_buffer, policy->obs_history, AI_SHU_P1_1127_IN_2_SIZE_BYTES);
 
     /* 真正执行神经网络，成功时返回处理的 batch 数 1。 */
-    const uint32_t start_cycles = DWT->CYCCNT;
     ai_i32 batches = ai_shu_p1_1127_run(policy->network, policy->inputs, policy->outputs);
-    const uint32_t elapsed_cycles = DWT->CYCCNT - start_cycles;
-    if (batches == 1) {
-        policy->inference_cycles = elapsed_cycles;
-        ++policy->inference_seq;
-    }
 
     if (batches != 1)
         return false;
