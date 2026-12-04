@@ -29,17 +29,23 @@
 #define BOARD_TX_ID 0x210
 #define BOARD_RX_ID 0x211
 
-// 遥控器左摇杆(平移)死区, 单位为摇杆原始值, 满量程约 ±660(200 约对应 30% 行程)
-// 遥控器插在云台板上, 所以在云台板转发 CAN 给底盘之前就把死区内的摇杆量归零, 底盘板拿到的就是干净数据,
-// 底盘板 app 侧不需要再判一次; 手感偏钝就调小, 漂移没消掉就调大
-// 注意: 只作用于摇杆本身, 键盘 WASD 叠加的 ±660 不受影响
-#define RC_LEFT_STICK_DEADZONE 200
-
 // 云台参数
 #define YAW_CHASSIS_ALIGN_ECD 4098 // 云台和底盘对齐指向相同方向时的电机编码器值,若对云台有机械改动需要修改
 #define PITCH_HORIZON_ECD 2900     // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
-#define PITCH_MAX_ANGLE 165.0f     // 云台竖直方向最大角度 (注意是电机角度)
-#define PITCH_MIN_ANGLE 100.0f     // 云台竖直方向最小角度 (注意是电机角度)
+//pitch 限位改用 IMU 角度域(枪口相对水平), 不再依赖电机 total_angle 的零点
+#define PITCH_MAX_IMU_DEG 27.0f
+#define PITCH_MIN_IMU_DEG (-35.0f)
+
+/* 旧的电机角域限位已废弃: total_angle 上电首帧可能被判成跨圈而变负
+ * (见 dji_motor.c 的多圈计算), 同一姿态不同上电会话可能差 360, 不能用作稳定限位.
+ * 保留注释仅作参考, 如需恢复请先解决首帧符号问题. */
+// #define PITCH_MAX_ANGLE 220.0f
+// #define PITCH_MIN_ANGLE 165.0f
+
+/* pitch 堵转保护: 目标角与 IMU 俯仰角之差 */
+#define PITCH_STALL_ERR_DEG   25.0f // 超过它开始计时
+#define PITCH_STALL_CLEAR_DEG 10.0f // 回落到它以下自动解除
+#define PITCH_STALL_TIME_S    1.0f  // 持续超限多久后关云台
 
 // 私有宏,自动将编码器转换成角度值
 #define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI) // 对齐时的角度,0-360
