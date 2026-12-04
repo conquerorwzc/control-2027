@@ -19,10 +19,10 @@
 #endif
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE 14.0f
-#define PITCH_MIN_ANGLE -35.0f
+#define PITCH_MAX_ANGLE 0.0f
+#define PITCH_MIN_ANGLE -10.0f
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
-#define YAW_SOFT_LIMIT 150.0f
+#define YAW_SOFT_LIMIT 60.0f
 
 /* ==================== 云台: IMU 反馈 ====================
  * 反馈源改回 C 板 IMU: 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
@@ -85,7 +85,7 @@
 #define STICK_RELEASE_THRESHOLD (-150)
 
 /*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
-#define YAW_STICK_STEP_DEG 0.003f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
+#define YAW_STICK_STEP_DEG 0.0002f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
 #define PITCH_STICK_STEP_DEG 0.0006f // 纵轴: 满杆 660 → 每帧 0.396°
 
 /*==================== 摇杆归一化 ====================
@@ -120,24 +120,25 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp=  2.3f,
+                            .Kp=  0.3f,
                             .Ki = 0.0f,
-                            .Kd = 0.055f,
+                            .Kd=0.0f,//.Kd = 0.055f,
                             // dev 的 PID_Init_Config_s 已经没有 Kf 字段(前馈改由电机设置层处理),
                             // 旧分支这里填的 Kf = 2000 只能删掉
-                            .DeadBand = 0.1f,
+                            .DeadBand = 0.25f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 5.0f,
-                            .MaxOut = 22.0f,
+                            .MaxOut = 2.0f,
                         },
                     .speed_PID =
                         {
-                            .Kp = -5500.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
-                            .Ki = -70.0f,
+                            .Kp = -5000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
+                            .Ki = -20.0f,
                             .Kd = 0.0f,
+                            .DeadBand = 0.02f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 12000.0f,
-                            .MaxOut = 26000.0f,
+                            .MaxOut = 25000.0f,
                         },
                 },
             .motor_type = GM6020,
@@ -146,7 +147,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .can_handle = &hcan1,
                     .tx_id = 5,
                 },
-            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
             // 只保留框架给 yaw 的陀螺补偿(chassis_rotate_wz); 台架的电流前馈已经去掉,
             // 打开 CURRENT_FEEDFORWARD 而没挂指针会解引用空指针
@@ -181,7 +182,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .can_handle = &hcan1,
                     .tx_id = 6,
                 },
-            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
             // 台架不再用电流前馈(原来的重力/摩擦前馈随电机反馈版一起去掉了)
         },
@@ -190,7 +191,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .flag = 1,
         .scale = {1.0f, 1.0f, 1.0f},
         .offset_flag = 1,
-        .GyroOffset = {0.00337256957f, -0.00220403657f, -0.00249944231f},
+        .GyroOffset = {0.00940373261f, -0.00154398906f, 0.00255726255f},
         .Yaw = 0.0f,
         .Pitch = 0.0f,
         .Roll = 0.0f,

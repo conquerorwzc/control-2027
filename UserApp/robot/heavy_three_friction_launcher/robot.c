@@ -137,6 +137,7 @@ static void RemoteControlSet(void) {
   if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
+      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
   } else {
     shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
