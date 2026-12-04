@@ -1,4 +1,5 @@
 #include "robot.h"
+#include "rl_vofa.h"
 #include "robot_config.h"
 #include "user_lib.h"
 
@@ -50,6 +51,7 @@ void RobotInit(void)
     robot->chassis = ChassisInit(&chassis_init_config);
     robot->rc_data = RemoteControlInit(&huart5);
     chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
+    RlVofaInit();
 
     chassis_ctrl_cmd->vx_m_s = 0.0f;
     chassis_ctrl_cmd->vy_m_s = 0.0f;  // P1 保留横移输入，当前填零。

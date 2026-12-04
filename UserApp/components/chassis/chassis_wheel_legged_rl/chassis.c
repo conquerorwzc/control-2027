@@ -1,4 +1,5 @@
 #include "chassis.h"
+#include "rl_vofa.h"
 #include "general_def.h"
 #include "ins_task.h"
 #include "kinematics.h"
@@ -111,6 +112,7 @@ void ChassisTask(void)
         case CHASSIS_JUMP: requested_type = POLICY_P3_JUMP; break;
         case CHASSIS_POWER_OFF:
         default:
+            RlVofaOff();
             motor_ref_ready = false;
             for (unsigned side = 0; side < LEG_COUNT; ++side)
             {
@@ -130,8 +132,10 @@ void ChassisTask(void)
     }
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
-    if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref))
+    if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref)) {
         motor_ref_ready = true;
+        RlVofaPolicy(chassis);
+    }
     policy_phase = (policy_phase + 1) % 5;
     if (motor_ref_ready)
         SendMotor(cmd->motor_ref);
