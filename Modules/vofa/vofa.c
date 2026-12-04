@@ -9,7 +9,11 @@ static USARTInstance *vofa_usart_instance = NULL;
  * 大小 = (最大通道数 * 4字节) + 4字节帧尾
  * 必须定义为 static 或全局变量，保证 DMA 发送期间内存有效
  */
+#ifdef RL_CACHEABLE_D1
+_Alignas(32) static uint8_t vofa_tx_buffer[((VOFA_MAX_CHANNELS * 4 + 4 + 31) / 32) * 32];
+#else
 static uint8_t vofa_tx_buffer[VOFA_MAX_CHANNELS * 4 + 4];
+#endif
 /**
  * @brief VOFA 初始化
  *        利用 bsp_usart 的 USARTRegister 接口进行注册

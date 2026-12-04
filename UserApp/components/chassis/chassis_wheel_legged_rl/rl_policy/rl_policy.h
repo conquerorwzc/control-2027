@@ -38,6 +38,8 @@ typedef struct
     PolicyState state;
     const PolicyScales *scales;
     PolicyType type;
+    uint32_t inference_cycles;   // latest successful ai_*_run, excludes I/O copies
+    uint16_t inference_seq;
     bool history_ready;
     bool ready;
     float obs[27];

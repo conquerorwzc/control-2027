@@ -18,6 +18,14 @@
 static uint8_t idx;
 static USARTInstance *usart_instance[DEVICE_USART_CNT] = {NULL};
 
+#ifdef RL_CACHEABLE_D1
+/* Each instance starts on a cache line and its first 256 bytes exclusively
+ * belong to RX. malloc does not guarantee 32-byte alignment. */
+typedef struct { _Alignas(32) USARTInstance port; } AlignedPort;
+static AlignedPort cache_ports[DEVICE_USART_CNT];
+_Static_assert(offsetof(USARTInstance, recv_buff) == 0 && USART_RXBUFF_LIMIT % 32 == 0, "isolated RX lines");
+#endif
+
 /**
  * @brief 启动串口服务,会在每个实例注册之后自动启用接收,当前实现为DMA接收,后续可能添加IT和BLOCKING接收
  *
@@ -28,6 +36,11 @@ static USARTInstance *usart_instance[DEVICE_USART_CNT] = {NULL};
  */
 void USARTServiceInit(USARTInstance *_instance)
 {
+#ifdef RL_CACHEABLE_D1
+    if (_instance->usart_handle->RxState != HAL_UART_STATE_READY)
+        return;
+    SCB_InvalidateDCache_by_Addr((uint32_t *)_instance->recv_buff, USART_RXBUFF_LIMIT);
+#endif
     HAL_UARTEx_ReceiveToIdle_DMA(_instance->usart_handle, _instance->recv_buff, _instance->recv_buff_size);
     // 关闭dma half transfer中断防止两次进入HAL_UARTEx_RxEventCallback()
     // 这是HAL库的一个设计失误,发生DMA传输完成/半完成以及串口IDLE中断都会触发HAL_UARTEx_RxEventCallback()
@@ -46,7 +59,11 @@ USARTInstance *USARTRegister(USART_Init_Config_s *init_config)
             while (1)
                 LOGERROR("[bsp_usart] USART instance already registered!");
 
+#ifdef RL_CACHEABLE_D1
+    USARTInstance *instance = &cache_ports[idx].port;
+#else
     USARTInstance *instance = (USARTInstance *)malloc(sizeof(USARTInstance));
+#endif
     memset(instance, 0, sizeof(USARTInstance));
 
     instance->usart_handle = init_config->usart_handle;
@@ -70,6 +87,11 @@ void USARTSend(USARTInstance *_instance, uint8_t *send_buf, uint16_t send_size, 
         HAL_UART_Transmit_IT(_instance->usart_handle, send_buf, send_size);
         break;
     case USART_TRANSFER_DMA:
+#ifdef RL_CACHEABLE_D1
+        uintptr_t start = (uintptr_t)send_buf & ~(uintptr_t)31u;
+        uintptr_t end = ((uintptr_t)send_buf + send_size + 31u) & ~(uintptr_t)31u;
+        SCB_CleanDCache_by_Addr((uint32_t *)start, (int32_t)(end - start));
+#endif
         HAL_UART_Transmit_DMA(_instance->usart_handle, send_buf, send_size);
         break;
     default:
@@ -105,13 +127,18 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
     { // find the instance which is being handled
         if (huart == usart_instance[i]->usart_handle)
         { // call the callback function if it is not NULL
+#ifdef RL_CACHEABLE_D1
+            /* DMA_NORMAL completion/idle only; an HT interrupt does not transfer ownership. */
+            if (HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT)
+                return;
+            SCB_InvalidateDCache_by_Addr((uint32_t *)usart_instance[i]->recv_buff, USART_RXBUFF_LIMIT);
+#endif
             if (usart_instance[i]->module_callback != NULL)
             {
                 usart_instance[i]->module_callback();
                 memset(usart_instance[i]->recv_buff, 0, Size); // 接收结束后清空buffer,对于变长数据是必要的
             }
-            HAL_UARTEx_ReceiveToIdle_DMA(usart_instance[i]->usart_handle, usart_instance[i]->recv_buff, usart_instance[i]->recv_buff_size);
-            __HAL_DMA_DISABLE_IT(usart_instance[i]->usart_handle->hdmarx, DMA_IT_HT);
+            USARTServiceInit(usart_instance[i]);
             return; // break the loop
         }
     }
@@ -130,8 +157,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     {
         if (huart == usart_instance[i]->usart_handle)
         {
-            HAL_UARTEx_ReceiveToIdle_DMA(usart_instance[i]->usart_handle, usart_instance[i]->recv_buff, usart_instance[i]->recv_buff_size);
-            __HAL_DMA_DISABLE_IT(usart_instance[i]->usart_handle->hdmarx, DMA_IT_HT);
+            USARTServiceInit(usart_instance[i]);
             LOGWARNING("[bsp_usart] USART error callback triggered, instance idx [%d]", i);
             return;
         }

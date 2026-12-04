@@ -16,10 +16,17 @@ static void __attribute__((constructor(101))) WheelLegEnableCaches(void)
     region.TypeExtField = MPU_TEX_LEVEL1; /* normal, non-cacheable: TEX/C/B = 1/0/0 */
     region.AccessPermission = MPU_REGION_FULL_ACCESS;
     region.DisableExec = MPU_INSTRUCTION_ACCESS_ENABLE; /* linker permits .RamFunc */
+#ifdef RL_CACHEABLE_D1
+    /* Normal WB/WA, non-shareable: Cortex-M7 can cache the activations and heap. */
+    region.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
+    region.IsCacheable = MPU_ACCESS_CACHEABLE;
+    region.IsBufferable = MPU_ACCESS_BUFFERABLE;
+#else
     region.IsShareable = MPU_ACCESS_SHAREABLE;
     region.IsCacheable = MPU_ACCESS_NOT_CACHEABLE;
     region.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
 
+#endif
     if ((SCB->CCR & SCB_CCR_DC_Msk) != 0u)
         SCB_DisableDCache(); /* clean/invalidate if a bootloader left it enabled */
     HAL_MPU_Disable();

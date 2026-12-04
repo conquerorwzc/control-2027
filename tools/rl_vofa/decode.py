@@ -10,7 +10,7 @@ def axes(prefix):
 COLUMNS = [
     axes("ref") + axes("meas") + ["gx_rad_s","gy_rad_s","gz_rad_s","grav_x","grav_y","grav_z","vx_cmd","wz_cmd","height_cmd"],
     axes("action") + axes("vel_rad_s") + ["lf_tau","lr_tau","lw_current_raw","rf_tau","rr_tau","rw_current_raw","left_length_m","right_length_m","valid_mask"],
-    axes("rx_age_us") + axes("rx_interval_us") + axes("controller_output_raw") + ["policy_ready","history_ready","schema"],
+    axes("rx_age_us") + axes("rx_interval_us") + axes("controller_output_raw") + ["ready_v1_or_infer_seq_v2_v3","history_ready_v1_or_infer_us_v2_v3","schema"],
 ]
 def decode(src, dst, skip):
     from contextlib import ExitStack

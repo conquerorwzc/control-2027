@@ -1,4 +1,8 @@
 set(MCU_TYPE "stm32-h7")
+option(RL_CACHEABLE_D1 "Cache AXI SRAM; explicitly maintain DMA buffers" ON)
+if(RL_CACHEABLE_D1)
+    add_compile_definitions(RL_CACHEABLE_D1=1)
+endif()
 set(CHASSIS_TYPE chassis_wheel_legged_rl)
 add_compile_definitions(CHASSIS_BOARD FRICTION_NUM=2 USE_CUBE_AI ROBOT_TYPE_wheel_legged_rl)
 

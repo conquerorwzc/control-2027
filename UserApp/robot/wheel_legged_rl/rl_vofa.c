@@ -84,7 +84,13 @@ void RlVofaTick(const ChassisInstance *c, uint32_t start_us, uint32_t done_us)
             f[14+3*i] = leg->wheel_motor->dt * 1e6f;
             f[20+3*i] = leg->wheel_motor->motor_controller.final_output;
         }
-        f[24] = c->policy.ready; f[25] = c->policy.history_ready; f[26] = 1; // schema
+        f[24] = c->policy.inference_seq;
+        f[25] = (float)c->policy.inference_cycles / (float)(SystemCoreClock / 1000000u);
+#ifdef RL_CACHEABLE_D1
+        f[26] = 3; // cacheable D1, explicit UART DMA maintenance
+#else
+        f[26] = 2; // A/B baseline: D1 non-cacheable
+#endif
     }
     VOFAJustFloatSend(f, CHANNELS);
     page = (page + 1u) % 3u;
