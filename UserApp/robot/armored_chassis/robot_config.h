@@ -1,6 +1,6 @@
 /**
  * @file robot_config.h
- * @brief 重装底盘的电机型号、CAN 配置、反馈方向、PID 参数和抬升行程。
+ * @brief 重装底盘的电机型号、CAN 配置、反馈方向、PID 参数与机构控制参数。
  */
 
 #pragma once
@@ -50,6 +50,9 @@ static Motor_Init_Config_s wheel_rf_config = {
         },
 };
 
+/// 满杆时引导轮转子角度目标的变化率，单位 °/s。按输出轴空载 500 rpm 和 36:1 减速比换算。
+static const float kGuideTargetRateDegS = 108000.0f;
+
 /// 左后麦轮配置。
 static Motor_Init_Config_s wheel_lr_config = {
     .motor_type = M3508,
@@ -91,7 +94,7 @@ static Motor_Init_Config_s wheel_rr_config = {
 };
 
 // 左右引导机构在 CAN2 上使用 M2006。位置外环输出速度目标，速度内环输出 C610 电流指令。
-/// 左引导电机配置。
+/// 左引导电机配置，C610 电调 ID 为 1。
 static Motor_Init_Config_s guide_left_config = {
     .motor_type = M2006,
     .can_init_config = {.can_handle = &hfdcan2, .tx_id = 1},
@@ -110,12 +113,12 @@ static Motor_Init_Config_s guide_left_config = {
         },
     .controller_param_init_config.speed_PID =
         {
-            .Kp = 1.9f,
-            .MaxOut = 10000.0f, // 台架初测的 C610 电流指令上限
+            .Kp = 1.0f,
+            .MaxOut = 10000.0f, // C610 电流指令的幅值上限
         },
 };
 
-/// 右引导电机配置。
+/// 右引导电机配置，C610 电调 ID 为 2，输出和反馈同时反向以统一角度方向。
 static Motor_Init_Config_s guide_right_config = {
     .motor_type = M2006,
     .can_init_config = {.can_handle = &hfdcan2, .tx_id = 2},
@@ -136,8 +139,8 @@ static Motor_Init_Config_s guide_right_config = {
         },
     .controller_param_init_config.speed_PID =
         {
-            .Kp = 2.0f,
-            .MaxOut = 10000.0f, // 台架初测的 C610 电流指令上限
+            .Kp = 1.0f,
+            .MaxOut = 10000.0f, // C610 电流指令的幅值上限
         },
 };
 
@@ -261,8 +264,12 @@ static Motor_Init_Config_s lift_rr_config = {
         },
 };
 
-/// 以上挡块为 0 mm，向下伸出为负。四路共用的下限按最短实测行程留出余量。
-static const float kLiftMinTargetMm = -280.0f;
+// 正常升降以上挡块为 0 mm，齿条向下伸出时位置为负。前后组各自限制位置参考。
+// 共用轨迹按后侧下限规划，后侧下限应小于或等于前侧下限，才能覆盖两组行程。
+/// 前侧两根齿条的伸出目标下限，单位 mm。
+static const float kLiftFrontMinTargetMm = -260.0f;
+/// 后侧两根齿条的伸出目标下限，同时是共用轨迹的伸出端点，单位 mm。
+static const float kLiftRearMinTargetMm = -280.0f;
 
 // 回零力矩数组按左前、右前、左后、右后排列，单位 N·m。
 // 每轴须满足 0 < 触顶阈值 < 回零力矩上限 ≤ 正常速度环输出上限。
@@ -272,11 +279,12 @@ static const float kLiftHomeTorqueLimitNm[4] = {2.0f, 2.0f, 2.0f, 2.0f};
 /// 齿条接近静止时，用于判定该轴触顶的正向反馈力矩阈值。
 static const float kLiftHomeContactTorqueNm[4] = {0.50f, 0.50f, 0.80f, 0.80f};
 
-// 侧边接头机构采用位置外环和速度内环。下方各配置按实际接线指定 CAN1 或 CAN2。
-/// 左侧接头机构的 M2006 电机配置。
+// 四台侧边电机均连接 CAN3，使用转子角度位置外环和转子角速度内环。
+// 位置环输出转子角速度目标（°/s），速度环输出对应 DJI 电调的电流指令。
+/// 左侧接头机构的 M2006 电机配置，电调 ID 为 1。
 static Motor_Init_Config_s side_left_2006_config = {
     .motor_type = M2006,
-    .can_init_config = {.can_handle = &hfdcan1, .tx_id = 7},
+    .can_init_config = {.can_handle = &hfdcan3, .tx_id = 1},
     .controller_setting_init_config =
         {
             .outer_loop_type = ANGLE_LOOP,
@@ -284,14 +292,14 @@ static Motor_Init_Config_s side_left_2006_config = {
             .angle_feedback_source = MOTOR_FEED,
             .speed_feedback_source = MOTOR_FEED,
         },
-    .controller_param_init_config.angle_PID = {.MaxOut = 108000.0f},
-    .controller_param_init_config.speed_PID = {.MaxOut = 10000.0f},
+    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f,.MaxOut = 108000.0f},
+    .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
 };
 
-/// 右侧接头机构的 M2006 电机配置。
+/// 右侧接头机构的 M2006 电机配置，电调 ID 为 2。
 static Motor_Init_Config_s side_right_2006_config = {
     .motor_type = M2006,
-    .can_init_config = {.can_handle = &hfdcan2, .tx_id = 3},
+    .can_init_config = {.can_handle = &hfdcan3, .tx_id = 2},
     .controller_setting_init_config =
         {
             .outer_loop_type = ANGLE_LOOP,
@@ -299,14 +307,14 @@ static Motor_Init_Config_s side_right_2006_config = {
             .angle_feedback_source = MOTOR_FEED,
             .speed_feedback_source = MOTOR_FEED,
         },
-    .controller_param_init_config.angle_PID = {.MaxOut = 108000.0f},
-    .controller_param_init_config.speed_PID = {.MaxOut = 10000.0f},
+    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f,.MaxOut = 108000.0f},
+    .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
 };
 
-/// 左侧接头机构的 M3508 电机配置。
+/// 左侧接头机构的 M3508 电机配置，电调 ID 为 3。
 static Motor_Init_Config_s side_left_3508_config = {
     .motor_type = M3508,
-    .can_init_config = {.can_handle = &hfdcan1, .tx_id = 5},
+    .can_init_config = {.can_handle = &hfdcan3, .tx_id = 3},
     .controller_setting_init_config =
         {
             .outer_loop_type = ANGLE_LOOP,
@@ -325,15 +333,16 @@ static Motor_Init_Config_s side_left_3508_config = {
                 },
             .angle_PID =
                 {
+                    .Kp = 4.0f,
                     .MaxOut = 55536.0f,
                 },
         },
 };
 
-/// 右侧接头机构的 M3508 电机配置。
+/// 右侧接头机构的 M3508 电机配置，电调 ID 为 4。
 static Motor_Init_Config_s side_right_3508_config = {
     .motor_type = M3508,
-    .can_init_config = {.can_handle = &hfdcan1, .tx_id = 6},
+    .can_init_config = {.can_handle = &hfdcan3, .tx_id = 4},
     .controller_setting_init_config =
         {
             .outer_loop_type = ANGLE_LOOP,
@@ -352,6 +361,7 @@ static Motor_Init_Config_s side_right_3508_config = {
                 },
             .angle_PID =
                 {
+                    .Kp = 4.0f,
                     .MaxOut = 55536.0f,
                 },
         },
