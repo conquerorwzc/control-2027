@@ -1,4 +1,4 @@
-# Set the type of chassis, gimbal and shooter modules for infantry wheel legged
+# 舵轮步兵底盘板（infantry_steering_chassis）：舵轮底盘 + 标准云台/发射组件，MCU 为 H7
 set(CHASSIS_TYPE chassis_steering)
 
 # 底盘板使用 H7，覆盖 CMakeLists.txt 里的默认值

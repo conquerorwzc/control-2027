@@ -588,7 +588,6 @@ static void SendSuperCapCommand(void) {
     }
 
     const uint16_t referee_limit = referee_data->GameRobotState.chassis_power_limit;
-    (void)referee_limit;  // 临时测试期间两处均硬编码,测完恢复后删除
 
 #ifdef CHASSIS_STEERING_HKUST
     static uint32_t last_send_ms;
@@ -610,11 +609,12 @@ static void SendSuperCapCommand(void) {
     last_enable = enable;
     last_send_ms = now_ms;
 
-    uint16_t reported_limit = 35U;  // 临时测试:固定 35W,测完改回 (referee_limit > 0U) ? referee_limit : chassis_set_power_limit
+    uint16_t reported_limit = (referee_limit > 0U) ? referee_limit : chassis_set_power_limit;
     if (reported_limit > INT16_MAX) {
         reported_limit = INT16_MAX;
     }
-    const uint16_t buffer = 0U;  // 临时测试:固定 0,测完改回三元表达式
+    const uint16_t buffer = (referee_limit > 0U) ? referee_data->PowerHeatData.buffer_energy
+                                                 : CHASSIS_DEFAULT_NO_REFEREE_BUFFER;
 
     SuperCapSendMessage(enable, (int16_t)reported_limit, buffer);
 #else

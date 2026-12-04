@@ -141,7 +141,7 @@
 
 static Chassis_Init_Config_s chassis_init_config = {
     // 裁判系统未提供有效上限时的兜底功率
-    .power_limit = 50U,
+    .power_limit = 80U,
     .chassis_param =
         {
             // 底盘机械参数，长度单位为 mm
@@ -200,7 +200,9 @@ static Chassis_Init_Config_s chassis_init_config = {
 
     .follow_pid =
         {
-            .Kp = 300.0f,
+            // 跟随角反馈（报文第 8–9 字节）目前只送来大 Yaw 关节角且基本不变，
+            // 误差恒定会让底盘持续自转，故先把 Kp 挂 0；接通大 Yaw+小 Yaw 后恢复 300.0f。
+            .Kp = 0.0f,
             .Ki = 0.0f,
             .Kd = 0.0f,
             .IntegralLimit = 1000.0f,
@@ -378,7 +380,7 @@ static CANComm_Init_Config_s comm_config = {
   .send_data_len = 24,        // 发送数据长度，根据实际需求调整
   .daemon_count = 100,     // 看门狗重载计数，根据实际需求调整
   .can_config = {
-    .can_handle = &hcan3,  // 双板通信专用CAN3（PD12/PD13），不挂载其他外设
+    .can_handle = &hcan3,  // 双板通信改到CAN3
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
     .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
     .id = NULL                   // 将在CANCommInit中设置

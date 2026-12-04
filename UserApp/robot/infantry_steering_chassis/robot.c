@@ -8,6 +8,8 @@
 #include "robot_config.h"
 #include "user_lib.h"
 #define USECANREMOTE 1  // 是否使用云台板的遥控数据
+/* 拨轮死区：中位附近(±300/660)判为跟随，右拨超过死区才进小陀螺。 */
+#define CHASSIS_MODE_DIAL_DEADBAND 300
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -77,7 +79,7 @@ static void DualBoardCtrlSet() {
   chassis_ctrl_cmd->wz = 42.0f * (float)rx->wz_stick;
   // 云台板右拨杆中/上位均使能底盘，拨轮决定小陀螺/跟随
   if (switch_is_mid(rx->switch_right) || switch_is_up(rx->switch_right)) {
-    if (rx->dial > 20) {
+    if (rx->dial > CHASSIS_MODE_DIAL_DEADBAND) {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
     } else {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
@@ -209,7 +211,7 @@ void RobotInit() {
 #endif
 #endif
 
-  robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化
+  // robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化
 
   // robot->super_cap = SuperCapInit(&super_cap_config);
 

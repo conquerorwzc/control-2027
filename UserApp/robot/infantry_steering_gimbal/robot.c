@@ -98,7 +98,7 @@ static void RemoteControlSet(void)
 }
 
 /**
- * @brief 双板通信发送：与 infantry_steering 底盘板约定的 24 字节布局。
+ * @brief 双板通信发送：与 infantry_steering_chassis 底盘板约定的 24 字节布局。
  *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
  */
 static void BoardCommSend(void)
