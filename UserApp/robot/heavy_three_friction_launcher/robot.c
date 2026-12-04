@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    robot.c
 * @brief   heavy_three_friction_launcher —— 云台 + 三摩擦轮发射机构台架
@@ -9,7 +9,7 @@
 *          无裁判系统: 不读裁判报文; 热量上限与当前热量直接写进
 *          Shoot_Ctrl_Cmd_s, 由 shoot.c 的 SIMULLATE_CONTROL 模式本地模拟
 *
-*          云台: 反馈用 C 板 IMU(绝对角 + 陀螺), 见 robot_config.h 的 use_motor_feedback = 0;
+*          云台: 反馈用 C 板 IMU(绝对角 + 陀螺), 悬停/限位见 robot_config.h;
 *          右摇杆直接累加到目标角上, 目标角第一次由当前 IMU 角初始化, 并夹在软限位里.
 *
 *          左拨杆三档: 下=停火 / 中=单发 / 上=连发
@@ -102,7 +102,7 @@ static void RemoteControlSet(void) {
   if (!bench_rc_ready) return;
 
   /* ---------------- 云台 ----------------
-   * 反馈源: C 板 IMU(绝对角 + 陀螺), 见 robot_config.h 的 use_motor_feedback = 0.
+   * 反馈源: C 板 IMU(绝对角 + 陀螺).
    * 摇杆直接累加到目标角上(原来台架的写法):
    *   横轴 rocker_r_  -> yaw,  纵轴 rocker_r1 -> pitch;
    *   每单位杆量对应的角度在 robot_config.h 的 YAW/PITCH_STICK_STEP_DEG.
@@ -345,8 +345,7 @@ void RobotInit() {
   robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
 
   /* ---------------- 云台 + 发射（初始化） ----------------
-   * 云台反馈由 gimbal.c 按 gimbal_init_config.use_motor_feedback 选择:
-   * 现在为 0, 走 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
+   * 云台反馈固定走 C 板 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
 

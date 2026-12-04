@@ -199,8 +199,6 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // 重力补偿前馈系数: gimbal.c 里按 pitch_feedforward_scale * cos(pitch) 输出补偿电流.
     // 7000 是 six_wheel / sjtu 同型标准云台的起始值, 台架配重不同要重调; 填 0 = 完全没有重力补偿
     .pitch_feedforward_scale = 7000.0f,
-    // 1 = 云台用电机角度闭环(不用 IMU), 台架必须置 1
-    .use_motor_feedback = 0,  // 0 = 用 C 板 IMU 反馈(旧版), 1 = 电机编码器反馈
 };
 
 // ============================ 发射机构 ============================
