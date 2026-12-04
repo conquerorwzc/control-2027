@@ -74,6 +74,17 @@
  * 单发和退一发靠左摇杆回中锁, 不吃这个节拍 */
 #define DM_LOADER_BURST_MS       500u
 
+/* ==================== 云台 pitch: 达妙 DM-J4310 ====================
+ * 和拨盘那台是总线上的两台电机, ID 必须错开:
+ *   拨盘: slave 0x01 / master 0x03
+ *   pitch: slave 0x02 / master 0x04   ← 上位机里也要这么配
+ * 反馈仍然走 IMU(gimbal.c 里统一改成 OTHER_FEED), 达妙内部零点不影响控制.
+ * 输出是力矩(N·m): 额定 3 / 峰值 7, 先限 5. */
+#define DM_PITCH_CAN              (&hcan1)
+#define DM_PITCH_MASTER_ID        0x04u
+#define DM_PITCH_SLAVE_ID         0x02u
+#define DM_PITCH_MAX_TORQUE_NM    5.0f
+
 /* 云台力矩换算(GM6020 反馈的 real_current 是原始值: ±16384 对应 ±3A).
  * 官方转矩常数 741 mN·m/A = 0.741 N·m/A, GM6020 无减速箱, 直驱输出轴, 不用再乘比值.
  * 满量程(3A) = 2.22 N·m; 额定 1.2 N·m 对应 1.62A */
@@ -155,36 +166,42 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .pitch_motor_config =
         {
+            /* pitch 电机: 达妙 DM-J4310, 输出是力矩(N·m), 不是电流原始值.
+             * 所以下面两套 PID 的单位是: 角度环 输入度 -> 输出 rad/s;
+             *                           速度环 输入 rad/s -> 输出 N·m.
+             * 4310 额定 3 N·m / 峰值 7 N·m, 先把速度环限在 5 N·m. */
             .controller_param_init_config =
                 {
                     .angle_PID =
                         {
-                            .Kp = 2.0f,
+                            .Kp = 0.04f,   // rad/s per 度, 10° 误差 -> 0.4 rad/s(约 23°/s)
                             .Ki = 0.0f,
-                            .Kd = 0.03f,
+                            .Kd = 0.001f,
+                            .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 5.0f,
-                            .MaxOut = 25.0f,
+                            .IntegralLimit = 1.0f,
+                            .MaxOut = 1.0f,  // rad/s, 约 57°/s
                         },
                     .speed_PID =
                         {
-                            .Kp = 8000.0f,   // IMU 版参数: 陀螺 Gyro[0] 单位 rad/s, 这组增益是在 rad/s 域整定的
-                            .Ki = 120.0f,
+                            .Kp = 1.5f,  // N·m per (rad/s)
+                            .Ki = 5.0f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
-                            .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 12000.0f,
-                            .MaxOut = 26000.0f,
+                            .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
+                            .IntegralLimit = 2.0f,  // N·m
+                            .MaxOut = DM_PITCH_MAX_TORQUE_NM,
                         },
                 },
-            .motor_type = GM6020,
+            .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
-                    .tx_id = 6,
+                    .can_handle = DM_PITCH_CAN,
+                    .tx_id = DM_PITCH_SLAVE_ID,
+                    .rx_id = DM_PITCH_MASTER_ID,
                 },
             .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
-            // 台架不再用电流前馈(原来的重力/摩擦前馈随电机反馈版一起去掉了)
+            // 云台的反馈在 gimbal.c 里统一改成 OTHER_FEED(IMU 角度 + 陀螺), 这里不用再写
         },
     // 注意: GyroOffset 是英雄原车的陀螺零偏标定值, 换板子或换 IMU 必须重标
     .imu_init_config = {
@@ -196,9 +213,10 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .Pitch = 0.0f,
         .Roll = 0.0f,
     },
-    // 重力补偿前馈系数: gimbal.c 里按 pitch_feedforward_scale * cos(pitch) 输出补偿电流.
-    // 7000 是 six_wheel / sjtu 同型标准云台的起始值, 台架配重不同要重调; 填 0 = 完全没有重力补偿
-    .pitch_feedforward_scale = 7000.0f,
+    /* 重力补偿前馈系数: gimbal.c 里按 pitch_feedforward_scale * cos(pitch) 加在 pitch 输出上.
+     * 注意单位随电机变: GM6020 是电流原始值(7000 ≈ 1.28A), 达妙是 N·m.
+     * 现在 pitch 是 J4310, 先置 0 关掉, 等方向/幅值确认后再从 0.1~0.3 N·m 试. */
+    .pitch_feedforward_scale = 0.0f,
 };
 
 // ============================ 发射机构 ============================

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dji_motor.h"
+#include "dmmotor.h"
 #include "ins_task.h"
 
 typedef enum {
@@ -25,7 +26,9 @@ typedef struct {
 
 typedef struct {
   Gimbal_Ctrl_Cmd_s gimbal_ctrl_cmd;
-  DJIMotorInstance *yaw_motor, *pitch_motor;
+  DJIMotorInstance *yaw_motor;
+  DJIMotorInstance *pitch_motor;      // GM6020 版 pitch 电机(用达妙时该指针为 NULL)
+  DMMotorInstance *pitch_dm_motor;    // 达妙版 pitch 电机(J4310, 用 DJI 电机时为 NULL)
   INS_t* gimbal_IMU_data;  // 云台IMU数据
 } GimbalInstance;
 /**

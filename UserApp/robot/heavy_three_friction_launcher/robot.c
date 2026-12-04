@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    robot.c
 * @brief   heavy_three_friction_launcher —— 云台 + 三摩擦轮发射机构台架
@@ -407,12 +407,20 @@ static void BenchUpdateDebug(void) {
   bench_dbg.pitch_angle = robot->gimbal->gimbal_IMU_data->Pitch;
   bench_dbg.yaw_speed = robot->gimbal->gimbal_IMU_data->Gyro[2] * RAD_2_DEGREE;
   bench_dbg.pitch_speed = robot->gimbal->gimbal_IMU_data->Gyro[0] * RAD_2_DEGREE;
-  /* 云台输出力矩: GM6020 反馈电流 ±16384 ↔ ±3A, 再乘官方转矩常数 0.741 N·m/A.
-   * 满量程 ±2.22 N·m, 每 1000 个原始值 ≈ 0.136 N·m. */
+  /* 云台输出: yaw 是 GM6020(电流原始值 -> N·m); pitch 可能是 GM6020 也可能是达妙 */
   bench_dbg.yaw_torque = (float)yaw->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
-  bench_dbg.pitch_torque = (float)pitch->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
-  /* 速度环最终输出(电流原始值) 与 角度环目标, 用来判断饱和和方向 */
-  bench_dbg.pitch_out = pitch->motor_controller.final_output;
+  if (robot->gimbal->pitch_dm_motor != NULL) {
+    /* 达妙: 反馈力矩已经是 N·m, 输出也是 N·m */
+    bench_dbg.pitch_torque = robot->gimbal->pitch_dm_motor->measure.torque;
+    bench_dbg.pitch_out = robot->gimbal->pitch_dm_motor->motor_controller.final_output;
+  } else if (pitch != NULL) {
+    /* GM6020: 反馈电流 ±16384 ↔ ±3A, 再乘 0.741 N·m/A, 满量程 ±2.22 N·m */
+    bench_dbg.pitch_torque = (float)pitch->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
+    bench_dbg.pitch_out = pitch->motor_controller.final_output;
+  } else {
+    bench_dbg.pitch_torque = 0.0f;
+    bench_dbg.pitch_out = 0.0f;
+  }
   bench_dbg.yaw_target = gimbal_ctrl_cmd->yaw;
   bench_dbg.pitch_target = gimbal_ctrl_cmd->pitch;
 
