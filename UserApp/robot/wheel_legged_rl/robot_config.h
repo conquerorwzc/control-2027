@@ -1,5 +1,9 @@
 #pragma once
 
+#define RL_VOFA_ENABLED 1
+#define RL_VOFA_BAUD 921600u
+_Static_assert(112u * 10u * 500u <= RL_VOFA_BAUD && RL_VOFA_BAUD <= 1000000u, "RL telemetry bandwidth");
+
 #include "chassis.h"
 
 static Chassis_Init_Config_s chassis_init_config = {
