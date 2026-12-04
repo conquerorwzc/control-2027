@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    gimbal.h
 * @author  NeoZeng
@@ -76,7 +76,8 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
   /* pitch 用哪套驱动由 motor_type 决定:
    *   GM6020  -> DJI 驱动(DJIMotorInstance, 输出电流原始值)
    *   J4310   -> 达妙驱动(DMMotorInstance, 输出力矩 N·m), 由 DMMotorTaskInit() 建发送任务 */
-  if (gimbal_init_config->pitch_motor_config.motor_type == J4310) {
+  if (gimbal_init_config->pitch_motor_config.motor_type == J4310 ||
+      gimbal_init_config->pitch_motor_config.motor_type == J4340) {
     gimbal_instance->pitch_dm_motor = DMMotorInit(&gimbal_init_config->pitch_motor_config);
     gimbal_instance->pitch_motor = NULL;
   } else {
@@ -89,6 +90,15 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
 /* 机器人云台控制核心任务,后续考虑只保留IMU控制,不再需要电机的反馈 */
 void GimbalTask() {
   uint8_t pitch_is_dm = (gimbal->pitch_dm_motor != NULL);
+
+  /* 达妙电机比板子后上电会漏掉 init 时的使能帧: 只要还失能(state=0)就每 500ms 补发一次 0xFC,
+   * 与云台是否使能无关, 这样上电顺序怎么变都能激活 */
+  if (pitch_is_dm) {
+    static uint32_t dm_enable_cnt = 0;
+    if (gimbal->pitch_dm_motor->measure.state == 0u && (++dm_enable_cnt % 500u) == 0u) {
+      DMMotorReEnable(gimbal->pitch_dm_motor);
+    }
+  }
 
   // 根据控制模式进行电机反馈切换和过渡,视觉模式在robot_cmd模块就已经设置好,gimbal只看yaw_ref和pitch_ref
   if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {

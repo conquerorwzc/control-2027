@@ -19,8 +19,8 @@
 #endif
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE 0.0f
-#define PITCH_MIN_ANGLE -10.0f
+#define PITCH_MAX_ANGLE 30.0f
+#define PITCH_MIN_ANGLE -15.0f
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
 
@@ -50,8 +50,8 @@
  * ID 与 sentry_gimbal 的 J4310 保持一致: master 0x00(反馈帧), slave 0x01(控制帧).
  * 总线上如果再挂第二台 4310, 需要改成 0x01/0x02 这类组合, 并同步下面两个宏 */
 #define DM_LOADER_CAN          (&hcan1)
-#define DM_LOADER_MASTER_ID    0x00u
-#define DM_LOADER_SLAVE_ID     0x01u
+#define DM_LOADER_MASTER_ID    0x04u
+#define DM_LOADER_SLAVE_ID     0x03u
 
 /* 电机角 / 拨盘角 传动比: 4310 输出轴与拨盘 1:1 直连 -> 1.0f
  * 一发拨盘转 360/6 = 60°(六齿盘), 电机角 = 60° × 本比值.
@@ -81,9 +81,9 @@
  * 反馈仍然走 IMU(gimbal.c 里统一改成 OTHER_FEED), 达妙内部零点不影响控制.
  * 输出是力矩(N·m): 额定 3 / 峰值 7, 先限 5. */
 #define DM_PITCH_CAN              (&hcan1)
-#define DM_PITCH_MASTER_ID        0x04u
-#define DM_PITCH_SLAVE_ID         0x02u
-#define DM_PITCH_MAX_TORQUE_NM    5.0f
+#define DM_PITCH_MASTER_ID        0x02
+#define DM_PITCH_SLAVE_ID         0x01u
+#define DM_PITCH_MAX_TORQUE_NM    10.0f
 
 /* 云台力矩换算(GM6020 反馈的 real_current 是原始值: ±16384 对应 ±3A).
  * 官方转矩常数 741 mN·m/A = 0.741 N·m/A, GM6020 无减速箱, 直驱输出轴, 不用再乘比值.
@@ -97,7 +97,7 @@
 
 /*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
 #define YAW_STICK_STEP_DEG 0.0002f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
-#define PITCH_STICK_STEP_DEG 0.0006f // 纵轴: 满杆 660 → 每帧 0.396°
+#define PITCH_STICK_STEP_DEG 0.00001f // 纵轴: 满杆 660 → 每帧 0.396°
 
 /*==================== 摇杆归一化 ====================
  * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
@@ -174,9 +174,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 0.04f,   // rad/s per 度, 10° 误差 -> 0.4 rad/s(约 23°/s)
+                            .Kp = 0.02f,   // rad/s per 度, 10° 误差 -> 0.4 rad/s(约 23°/s)
                             .Ki = 0.0f,
-                            .Kd = 0.001f,
+                            .Kd = 0.0f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 1.0f,
@@ -184,22 +184,22 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Kp = 1.5f,  // N·m per (rad/s)
-                            .Ki = 5.0f,  // N·m per (rad/s)/s
+                            .Kp = 1.0f,
+                            .Ki = 1.0f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                             .IntegralLimit = 2.0f,  // N·m
-                            .MaxOut = DM_PITCH_MAX_TORQUE_NM,
+                            .MaxOut = 5.0f,
                         },
                 },
-            .motor_type = J4310,
+            .motor_type = J4340,
             .can_init_config =
                 {
                     .can_handle = DM_PITCH_CAN,
                     .tx_id = DM_PITCH_SLAVE_ID,
                     .rx_id = DM_PITCH_MASTER_ID,
                 },
-            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+            .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
             // 云台的反馈在 gimbal.c 里统一改成 OTHER_FEED(IMU 角度 + 陀螺), 这里不用再写
         },

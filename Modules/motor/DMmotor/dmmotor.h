@@ -1,4 +1,4 @@
-#ifndef DMMOTOR_H
+﻿#ifndef DMMOTOR_H
 #define DMMOTOR_H
 #include <stdint.h>
 
@@ -86,6 +86,9 @@ void DMMotorSetRef(DMMotorInstance* motor, float ref);
 void DMMotorOuterLoop(DMMotorInstance* motor, Closeloop_Type_e closeloop_type);
 
 void DMMotorEnable(DMMotorInstance* motor);
+
+/** @brief 重新发送使能帧(0xFC), 电机比板子后上电时用 */
+void DMMotorReEnable(DMMotorInstance* motor);
 
 void DMMotorStop(DMMotorInstance* motor);
 
