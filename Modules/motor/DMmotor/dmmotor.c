@@ -222,10 +222,16 @@ void DMMotorSetPIDRef(DMMotorInstance* motor, float ref) {
 __attribute__((noreturn)) void DMMotorTask(void const* argument) {
   float set;
   DMMotorInstance* motor = (DMMotorInstance*)argument;
+  uint32_t enable_tick = 0;
   Motor_Control_Setting_s* setting = &motor->motor_settings;
   DM_Motor_Send_s motor_send_mailbox;
 
   while (1) {
+    /* 必须经过的路径: 每 500ms 检查一次, 不在使能态(ERR!=1)就补发 0xFC,
+     * 这样电机比板子后上电也能被激活 */
+    if ((++enable_tick % 500u) == 0u && motor->measure.state != 1u) {
+      DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);
+    }
     set = motor->motor_controller.final_output;
 
     if (setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE) set *= -1;
