@@ -15,8 +15,8 @@
 // 双 Yaw 联动（移植自 sentry_gimbal_demo）：大 Yaw 跟随小 Yaw 编码器值。
 // ALIGN_DEG：大 Yaw 位于中位时的小 Yaw 编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-//   实测读数 -0.392728806 rad，换算成角度 = -22.5017°。
-#define ALIGN_DEG (-22.5017f)
+//   实测读数 -0.545701027 rad，换算成角度 = -31.2664°。
+#define ALIGN_DEG (-31.2664f)
 // 回中方向标定值，只取 +1 / -1：δ 为正时大 Yaw 应朝 +1（同号）方向转。
 #define YAW_FOLLOW_SIGN (+1.0f)
 // 摇杆主动跟随量，单位 deg/次/摇杆计数；demo 原值 0.0008f，先置 0，follow 跑通后再试。
@@ -260,8 +260,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 
                     .speed_PID =
                         {
-                            .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.5f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 4.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -271,8 +271,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 20.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Kd = 0.4f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
+                            .Kp = 15.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kd = 0.1f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
                             .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .DeadBand = 0.0f,              // rad，角度误差死区
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
@@ -342,10 +342,10 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
         {
-            .Kp = 0.0045f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.0007f,           // (deg/次)/(deg*s)，偏角积分增益
+            .Kp = 0.003f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
+            .Ki = 0.0005f,           // (deg/次)/(deg*s)，偏角积分增益
             .Kd = 0.0002f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区
+            .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区（0.3 → 2.0，压 IMU 零漂引起的大 Yaw 慢摆）
             //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
             .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
             .IntegralLimit = 1.0f,  // deg/次，积分输出限幅

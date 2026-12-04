@@ -14,9 +14,8 @@ static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有�
 
 static const uint32_t kBigPitchTransitionDurationMs = 500U;  // 两个方向共用的姿态切换时间
 
-// 小 Pitch 上下限位：以 kSmallPitchCenterRad 为中位，上下各 45°（编码器域，rad）。
-static const float kSmallPitchCenterRad = 1.65f;
-static const float kSmallPitchHalfRangeRad = 45.0f * DEGREE_2_RAD;
+// 小 Pitch 瞄准范围：IMU 俯仰 ±45°（枪口相对水平）。编码器窗口只做机械硬限位保护。
+static const float kSmallPitchImuLimitDeg = 45.0f;
 static const float kBigPitchRecoveryInsetRad = 0.02f;  // 回位目标进入软限位，给位置环死区留余量
 typedef enum {
     BIG_PITCH_IDLE = 0,
@@ -200,7 +199,8 @@ static void UpdateGimbalLimits(void)
     else if (state == AXIS_LIMIT_OK)
         gimbal_ctrl_cmd->yaw = target_rad * RAD_2_DEGREE;
 
-    // 小 Pitch：指令域是 IMU Pitch
+    // 小 Pitch：指令域是 IMU Pitch。编码器窗口只负责机械硬限位保护，
+    // 瞄准范围另外在 IMU 俯仰域限制为 ±kSmallPitchImuLimitDeg。
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
         gimbal->small_pitch_motor->measure.total_angle, imu->PitchTotalAngle * DEGREE_2_RAD,
@@ -209,6 +209,8 @@ static void UpdateGimbalLimits(void)
         gimbal_ctrl_cmd->pitch = imu->PitchTotalAngle;
     else if (state == AXIS_LIMIT_OK)
         gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
+    gimbal_ctrl_cmd->pitch =
+        ClampFloat(gimbal_ctrl_cmd->pitch, -kSmallPitchImuLimitDeg, kSmallPitchImuLimitDeg);
 }
 //TODO:现在如果运动到限位以外遥控器会无法让他回位，待解决
 static float InterpolateBigPitch(float start_rad, float target_rad, uint32_t duration_ms,
@@ -351,11 +353,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;
-    // 小 Pitch 上下各 45°：中位取原窗口 [0.5, 2.8] 的中点 1.65 rad。
-    // 如果机械水平位对应的编码器值不是 1.65，改 kSmallPitchCenterRad。
+    // 编码器窗口按原标定行程，只用于机械硬限位保护；瞄准范围由 UpdateGimbalLimits 里的
+    // IMU 俯仰 ±kSmallPitchImuLimitDeg 限制。
     small_pitch_limit_config->direction = (-1.0f);
-    small_pitch_limit_config->min_rad = kSmallPitchCenterRad - kSmallPitchHalfRangeRad;
-    small_pitch_limit_config->max_rad = kSmallPitchCenterRad + kSmallPitchHalfRangeRad;
+    small_pitch_limit_config->min_rad = (0.5f);
+    small_pitch_limit_config->max_rad = (2.8f);
     small_pitch_limit_config->margin_rad = (0.10f);
 
     AxisLimit_Config_s *big_pitch_limit_config = &gimbal->big_pitch_limit;
@@ -546,6 +548,9 @@ static void UpdateSmallPitchFeedback(void)
 // 竖直档到位判据：实测大 Pitch 角与 UP_ANGLE 偏差小于此值才算已经竖直。
 // 约 2.9°，远小于竖直与平放之间约 0.5 rad 的行程，不会误判。
 static const float kPitchPidVerticalSettleRad = 0.05f;
+// 切到竖直后先在软参数下稳定这么久，再切硬参数，避免残余运动被增益台阶激起抖动。
+static const uint32_t kPitchPidHardDelayMs = 500U;
+static uint32_t pitch_hard_settle_ms;  // 连续到位计时起点，0 表示尚未开始计时
 
 static uint8_t BigPitchSettledAtVertical(void)
 {
@@ -556,23 +561,32 @@ static uint8_t BigPitchSettledAtVertical(void)
 }
 
 // 角度环档位：平放档、以及竖直<->平放的整个行程都用平放档（软参数）；
-// 只有"姿态命令为竖直且实测已到位"才切回竖直档。竖直档内被扰动不主动回切，避免来回抖。
+// 竖直档下要先连续到位 kPitchPidHardDelayMs，才切回竖直档，避免刚到位还在残余运动时换增益。
+// 已经切硬后，竖直档内被扰动不主动回切，避免来回抖。
 static void ApplyPitchPidSet(void)
 {
-    uint8_t want;
-    if (gimbal->pitch_pid_mode == 0xFFU) {
-        // 首次应用：只有已经竖直到位才用竖直档，其余一律软参数起步。
-        want = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL && BigPitchSettledAtVertical())
-                   ? 0U
-                   : 1U;
+    const uint32_t now = HAL_GetTick();
+    uint8_t want = (gimbal->pitch_pid_mode == 0U) ? 0U : 1U;
+
+    if (gimbal_ctrl_cmd->big_pitch_pose != GIMBAL_BIG_PITCH_VERTICAL) {
+        // 平放档，含下降的整个过程：立刻软。
+        pitch_hard_settle_ms = 0;
+        want = 1U;
+    } else if (gimbal->pitch_pid_mode == 0U) {
+        // 已经切硬：竖直档内保持硬参数，不因扰动回切。
+        want = 0U;
+    } else if (BigPitchSettledAtVertical()) {
+        // 已到位：连续计时满 kPitchPidHardDelayMs 才切硬。
+        if (pitch_hard_settle_ms == 0U)
+            pitch_hard_settle_ms = now;
+        if ((uint32_t)(now - pitch_hard_settle_ms) >= kPitchPidHardDelayMs)
+            want = 0U;
     } else {
-        want = gimbal->pitch_pid_mode;
-        if (gimbal_ctrl_cmd->big_pitch_pose != GIMBAL_BIG_PITCH_VERTICAL) {
-            want = 1U; // 平放档，含下降的整个过程
-        } else if (gimbal->pitch_pid_mode != 0U && BigPitchSettledAtVertical()) {
-            want = 0U; // 上升过程保持软参数，到位竖直后才切回竖直档
-        }
+        // 还在动或没到位：保持软参数并重新计时。
+        pitch_hard_settle_ms = 0;
+        want = 1U;
     }
+
     if (want == gimbal->pitch_pid_mode)
         return;
     const PitchPidSet_s *set = want ? &gimbal->pitch_pid_horizontal : &gimbal->pitch_pid_vertical;
