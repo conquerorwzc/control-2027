@@ -149,3 +149,10 @@ Internal docs are per-layer `.md` files (mostly in Chinese):
 - `UserApp/APP层应用编写指引.md` — Chinese app dev guide (70 lines)
 
 No CI, no pre-commit hooks, no other instruction files exist.
+
+## H723 D-Cache 与 DMA（wheelleg_RL，含后续 UI）
+
+- 新增或修改任何 DMA 通路时，必须核对实际收发缓冲区的内存属性和所有权；包括后续裁判系统 UI 绘图、VOFA、UART、SPI 等。对可缓存 RAM，按传输方向维护缓存，不是一律调用 Clean。
+- **发送（CPU 写、DMA 读）**：整帧和帧尾写完后、启动 DMA 前，对 DMA 实际读取的地址和完整字节范围执行 Clean。UI 若走已处理的 USARTSend DMA 分支，不重复 Clean；若绕过 BSP 直接调用 HAL，调用方必须落实同样规则。DMA 完成前不得改写或复用该缓冲。
+- **接收（DMA 写、CPU 读）**：使用 32 字节对齐且独占完整缓存行的 RX 缓冲；交给 DMA 前 Invalidate，完成后、CPU 读取前再次 Invalidate。DMA 持有期间 CPU 不写；完成后不要用 Clean 代替 Invalidate，以免旧缓存覆盖新数据。
+- 已明确位于 DMA 可访问的非缓存区时，不必手动维护缓存，但仍须遵守缓冲所有权。不要用每帧刷新整个 D-Cache 代替按地址维护。
