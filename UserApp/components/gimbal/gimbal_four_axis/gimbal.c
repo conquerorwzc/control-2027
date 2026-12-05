@@ -328,19 +328,6 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->gravity_feedforward.config = gimbal_init_config->gravity_config;
     gimbal->burst_config = gimbal_init_config->burst_config;
 
-    // 两套 Pitch 角度环 PID：竖直档直接从 motor config 抄出基准，平放档取 pitch_pid_horizontal。
-    // 速度环两档共用，不切换。
-    gimbal->pitch_pid_vertical.big_pitch_angle =
-        gimbal_init_config->big_pitch_motor_config.controller_param_init_config.angle_PID;
-    gimbal->pitch_pid_vertical.small_pitch_angle =
-        gimbal_init_config->small_pitch_motor_config.controller_param_init_config.angle_PID;
-    gimbal->pitch_pid_horizontal = gimbal_init_config->pitch_pid_horizontal;
-    // 未配置平放参数（MaxOut 为 0）时退回竖直参数，避免切档后输出恒零。
-    if (gimbal->pitch_pid_horizontal.big_pitch_angle.MaxOut == 0.0f) {
-        gimbal->pitch_pid_horizontal = gimbal->pitch_pid_vertical;
-    }
-    gimbal->pitch_pid_mode = 0xFFU;
-
     // IMU 闭环轴的指令域方向：编码器 total_angle 增大时，IMU 角度增大填 +1，减小填 -1。
     // 标定：POWER_OFF 后手动转动关节，同时观察编码器 total_angle 与 IMU 角度；
     //       两者同向变化填 +1.0f，反向填 -1.0f。填反会导致软限位窗口镜像。
@@ -545,56 +532,6 @@ static void UpdateSmallPitchFeedback(void)
     gimbal->small_pitch_fb_rps = gimbal->gimbal_IMU_data->Gyro[0];
 }
 
-// 竖直档到位判据：实测大 Pitch 角与 UP_ANGLE 偏差小于此值才算已经竖直。
-// 约 2.9°，远小于竖直与平放之间约 0.5 rad 的行程，不会误判。
-static const float kPitchPidVerticalSettleRad = 0.05f;
-// 切到竖直后先在软参数下稳定这么久，再切硬参数，避免残余运动被增益台阶激起抖动。
-static const uint32_t kPitchPidHardDelayMs = 500U;
-static uint32_t pitch_hard_settle_ms;  // 连续到位计时起点，0 表示尚未开始计时
-
-static uint8_t BigPitchSettledAtVertical(void)
-{
-    const DMMotorInstance *motor = gimbal->big_pitch_motor;
-    if (!(motor->dt > 0.0f))
-        return 0U;
-    return (fabsf(motor->measure.total_angle - UP_ANGLE) <= kPitchPidVerticalSettleRad) ? 1U : 0U;
-}
-
-// 角度环档位：平放档、以及竖直<->平放的整个行程都用平放档（软参数）；
-// 竖直档下要先连续到位 kPitchPidHardDelayMs，才切回竖直档，避免刚到位还在残余运动时换增益。
-// 已经切硬后，竖直档内被扰动不主动回切，避免来回抖。
-static void ApplyPitchPidSet(void)
-{
-    const uint32_t now = HAL_GetTick();
-    uint8_t want = (gimbal->pitch_pid_mode == 0U) ? 0U : 1U;
-
-    if (gimbal_ctrl_cmd->big_pitch_pose != GIMBAL_BIG_PITCH_VERTICAL) {
-        // 平放档，含下降的整个过程：立刻软。
-        pitch_hard_settle_ms = 0;
-        want = 1U;
-    } else if (gimbal->pitch_pid_mode == 0U) {
-        // 已经切硬：竖直档内保持硬参数，不因扰动回切。
-        want = 0U;
-    } else if (BigPitchSettledAtVertical()) {
-        // 已到位：连续计时满 kPitchPidHardDelayMs 才切硬。
-        if (pitch_hard_settle_ms == 0U)
-            pitch_hard_settle_ms = now;
-        if ((uint32_t)(now - pitch_hard_settle_ms) >= kPitchPidHardDelayMs)
-            want = 0U;
-    } else {
-        // 还在动或没到位：保持软参数并重新计时。
-        pitch_hard_settle_ms = 0;
-        want = 1U;
-    }
-
-    if (want == gimbal->pitch_pid_mode)
-        return;
-    const PitchPidSet_s *set = want ? &gimbal->pitch_pid_horizontal : &gimbal->pitch_pid_vertical;
-    PIDSwitchConfig(&gimbal->big_pitch_motor->motor_controller.angle_PID, &set->big_pitch_angle);
-    PIDSwitchConfig(&gimbal->small_pitch_motor->motor_controller.angle_PID, &set->small_pitch_angle);
-    gimbal->pitch_pid_mode = want;
-}
-
 // 平放档下小 Pitch 的 IMU 目标锁定为 0°（枪口保持水平），遥控器俯仰不生效；
 // 竖直<->平放过渡（插值进行中）期间同样锁 0°，避免折叠过程中枪口跟着俯仰。
 static void HoldPitchTargetLevel(void)
@@ -634,8 +571,7 @@ void GimbalTask(void)
     // 反馈必须先于电机控制刷新；DMMotorTask 每周期读这两个变量。
     UpdateSmallPitchFeedback();
 
-    // 姿态档位决定用哪套 Pitch PID；平放档与折叠过程中枪口保持在 0°。
-    ApplyPitchPidSet();
+    // 平放档与折叠过程中枪口保持在 IMU 0°。
     HoldPitchTargetLevel();
 
     // 必须先更新前馈，再计算两轴 PID。

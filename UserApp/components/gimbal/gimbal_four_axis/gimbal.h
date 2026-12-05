@@ -92,13 +92,6 @@ typedef struct {
     float small_pitch_nm;
 } BurstFeedforward_Init_Config_s;
 
-// 一套 Pitch 角度环 PID：竖直档沿用 motor config 里的整定值，平放档使用 pitch_pid_horizontal。
-// 速度环两档共用、不切换，所以这里只放角度环。
-typedef struct {
-    PID_Init_Config_s big_pitch_angle;
-    PID_Init_Config_s small_pitch_angle;
-} PitchPidSet_s;
-
 typedef struct {
     Motor_Init_Config_s big_yaw_motor_config;      // DM-J4310
     Motor_Init_Config_s small_yaw_motor_config;    // DM-J4310
@@ -108,9 +101,6 @@ typedef struct {
     IMU_Init_Config_s imu_init_config;  // IMU 安装在枪口/小 Pitch 上，用于绝对姿态反馈
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
-    // 平放（水平）姿态用的 Pitch PID 组；竖直姿态沿用 motor config 里的整定值。
-    // 全零表示未配置，GimbalInit 会退回竖直参数。
-    PitchPidSet_s pitch_pid_horizontal;
 } Gimbal_Init_Config_s;
 
 typedef struct {
@@ -141,10 +131,6 @@ typedef struct {
     AxisLimit_State_e small_yaw_hard_fault;
     AxisLimit_State_e small_pitch_hard_fault;
     AxisLimit_State_e big_pitch_hard_fault;
-    // 两套 Pitch PID 与当前生效档位：0 = 竖直，1 = 平放，0xFF = 尚未应用。
-    PitchPidSet_s pitch_pid_vertical;
-    PitchPidSet_s pitch_pid_horizontal;
-    uint8_t pitch_pid_mode;
 } GimbalInstance;
 /**
  * @brief 初始化云台,会被RobotInit()调用
