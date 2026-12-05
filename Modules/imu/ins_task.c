@@ -12,6 +12,7 @@
  ******************************************************************************
  */
 #include "ins_task.h"
+#include "rl_vofa.h"
 
 #include "QuaternionEKF.h"
 #include "bsp_dwt.h"
@@ -248,6 +249,7 @@ void INS_Task(void) {
   if ((count % 1) == 0) {
     BMI088_Read(&BMI088);
 
+    const uint32_t sample_us = (uint32_t)DWT_GetTimeline_us();
     INS.Accel[X] = BMI088.Accel[X];
     INS.Accel[Y] = BMI088.Accel[Y];
     INS.Accel[Z] = BMI088.Accel[Z];
@@ -269,6 +271,7 @@ void INS_Task(void) {
     IMU_QuaternionEKF_Update(INS.Gyro[X], INS.Gyro[Y], INS.Gyro[Z], INS.Accel[X], INS.Accel[Y], INS.Accel[Z], dt);
 
     memcpy(INS.q, QEKF_INS.q, sizeof(QEKF_INS.q));
+    RlVofaImu(&INS, sample_us);
 
     // 机体系基向量转换到导航坐标系，本例选取惯性系为导航系
     BodyFrameToEarthFrame(xb, INS.xn, INS.q);
