@@ -234,7 +234,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.5f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.2f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区

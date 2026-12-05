@@ -12,10 +12,8 @@ static GimbalInstance *gimbal; //云台实例
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd; // 声明但不初始化
 static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有关
 
-static const uint32_t kBigPitchTransitionDurationMs = 500U;  // 两个方向共用的姿态切换时间
+static const uint32_t kBigPitchTransitionDurationMs = 800U;  // 两个方向共用的姿态切换时间
 
-// 小 Pitch 瞄准范围：IMU 俯仰 ±45°（枪口相对水平）。编码器窗口只做机械硬限位保护。
-static const float kSmallPitchImuLimitDeg = 45.0f;
 static const float kBigPitchRecoveryInsetRad = 0.02f;  // 回位目标进入软限位，给位置环死区留余量
 typedef enum {
     BIG_PITCH_IDLE = 0,
@@ -199,8 +197,7 @@ static void UpdateGimbalLimits(void)
     else if (state == AXIS_LIMIT_OK)
         gimbal_ctrl_cmd->yaw = target_rad * RAD_2_DEGREE;
 
-    // 小 Pitch：指令域是 IMU Pitch。编码器窗口只负责机械硬限位保护，
-    // 瞄准范围另外在 IMU 俯仰域限制为 ±kSmallPitchImuLimitDeg。
+    // 小 Pitch：指令域是 IMU Pitch
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
         gimbal->small_pitch_motor->measure.total_angle, imu->PitchTotalAngle * DEGREE_2_RAD,
@@ -209,8 +206,6 @@ static void UpdateGimbalLimits(void)
         gimbal_ctrl_cmd->pitch = imu->PitchTotalAngle;
     else if (state == AXIS_LIMIT_OK)
         gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
-    gimbal_ctrl_cmd->pitch =
-        ClampFloat(gimbal_ctrl_cmd->pitch, -kSmallPitchImuLimitDeg, kSmallPitchImuLimitDeg);
 }
 //TODO:现在如果运动到限位以外遥控器会无法让他回位，待解决
 static float InterpolateBigPitch(float start_rad, float target_rad, uint32_t duration_ms,
@@ -340,8 +335,6 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;
-    // 编码器窗口按原标定行程，只用于机械硬限位保护；瞄准范围由 UpdateGimbalLimits 里的
-    // IMU 俯仰 ±kSmallPitchImuLimitDeg 限制。
     small_pitch_limit_config->direction = (-1.0f);
     small_pitch_limit_config->min_rad = (0.5f);
     small_pitch_limit_config->max_rad = (2.8f);
@@ -532,17 +525,6 @@ static void UpdateSmallPitchFeedback(void)
     gimbal->small_pitch_fb_rps = gimbal->gimbal_IMU_data->Gyro[0];
 }
 
-// 平放档下小 Pitch 的 IMU 目标锁定为 0°（枪口保持水平），遥控器俯仰不生效；
-// 竖直<->平放过渡（插值进行中）期间同样锁 0°，避免折叠过程中枪口跟着俯仰。
-static void HoldPitchTargetLevel(void)
-{
-    const uint8_t moving = (big_pitch_transition.state == BIG_PITCH_TRACKING ||
-                            big_pitch_transition.state == BIG_PITCH_RETURNING) &&
-                           (HAL_GetTick() - big_pitch_transition.start_ms) < kBigPitchTransitionDurationMs;
-    if (moving || gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
-        gimbal_ctrl_cmd->pitch = 0.0f;
-}
-
 void GimbalTask(void)
 {
     if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
@@ -570,9 +552,6 @@ void GimbalTask(void)
     UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
     // 反馈必须先于电机控制刷新；DMMotorTask 每周期读这两个变量。
     UpdateSmallPitchFeedback();
-
-    // 平放档与折叠过程中枪口保持在 IMU 0°。
-    HoldPitchTargetLevel();
 
     // 必须先更新前馈，再计算两轴 PID。
     UpdatePitchFeedforward();

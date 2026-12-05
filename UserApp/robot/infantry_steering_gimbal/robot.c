@@ -102,9 +102,7 @@ static void RemoteControlSet(void)
 
     // 同步新版四轴：小 Yaw 改为 J4310，IMU 目标仍为 deg；大 Yaw 目标由下方 follow 环累加。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0002f * (float)robot->rc_data[TEMP].rc.rocker_r_;
-    // 平放档小 Pitch 锁定在 IMU 0°，遥控俯仰不生效；竖直档正常控制。
-    if (gimbal_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL)
-        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+    gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
 
     // 双 Yaw 联动（移植自 sentry_gimbal_demo）：小 Yaw 偏角驱动大 Yaw 回中。
     // PIDCalculate(measure=δ, ref=0) 的输出为 -Kp·δ，配合 -= 即 big_yaw += Kp·δ（YAW_FOLLOW_SIGN=+1 时）。
