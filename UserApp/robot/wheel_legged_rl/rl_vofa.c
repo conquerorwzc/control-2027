@@ -56,12 +56,12 @@ void RlVofaTick(const ChassisInstance *c)
     static uint16_t seq;
     if (!mailbox) return;
     const uint16_t n=seq++;
-    const unsigned page=n%3;
+    const unsigned page=n%4;
     float f[CHANNELS]={0};
     taskENTER_CRITICAL();
     const uint32_t now=(uint32_t)DWT_GetTimeline_us();
     f[0]=n; f[1]=now>>16; f[2]=now&65535u; f[3]=page;
-    f[4]=c->chassis_ctrl_cmd.chassis_mode; f[5]=trip; f[26]=6604;
+    f[4]=c->chassis_ctrl_cmd.chassis_mode; f[5]=trip; f[26]=6605;
     for (unsigned i=0;i<4;++i) {
         const DMMotorInstance *m=c->leg[i/2].joint_motor[i%2];
         // High-priority fields in every frame, including after a trip.
@@ -73,9 +73,12 @@ void RlVofaTick(const ChassisInstance *c)
         } else if (page==1) {
             f[14+i]=m->diag_tx_ok; f[18+i]=m->diag_tx_fail;
             f[22+i]=m->diag_wire_torque; // last HAL-accepted torque field, unsigned 12-bit
-        } else {
+        } else if (page==2) {
             f[14+i]=m->diag_rx_count & 65535u;
             f[18+i]=m->diag_fault_state; f[22+i]=m->diag_mode_attempts;
+        } else {
+            f[14+i]=diag_can1_fifo[0][i]; f[18+i]=diag_can1_fifo[1][i];
+            f[22+i]=m->diag_rx_count & 65535u; // same snapshot as FIFO counters
         }
     }
     taskEXIT_CRITICAL();

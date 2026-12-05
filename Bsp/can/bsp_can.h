@@ -82,5 +82,6 @@ void CANSetDLC(CANInstance *_instance, uint8_t length);
  * @param _instance* can instance owned by module
  */
 uint8_t CANTransmit(CANInstance *_instance, float timeout);
+extern volatile uint16_t diag_can1_fifo[2][4];
 
 #endif
