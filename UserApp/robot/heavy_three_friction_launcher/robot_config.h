@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
@@ -19,7 +19,7 @@
 #endif
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE 30.0f
+#define PITCH_MAX_ANGLE 0.0f
 #define PITCH_MIN_ANGLE -15.0f
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
@@ -85,6 +85,7 @@
 #define DM_PITCH_SLAVE_ID         0x01u
 #define DM_PITCH_MAX_TORQUE_NM    10.0f
 
+
 /* 云台力矩换算(GM6020 反馈的 real_current 是原始值: ±16384 对应 ±3A).
  * 官方转矩常数 741 mN·m/A = 0.741 N·m/A, GM6020 无减速箱, 直驱输出轴, 不用再乘比值.
  * 满量程(3A) = 2.22 N·m; 额定 1.2 N·m 对应 1.62A */
@@ -97,7 +98,7 @@
 
 /*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
 #define YAW_STICK_STEP_DEG 0.0002f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
-#define PITCH_STICK_STEP_DEG 0.00001f // 纵轴: 满杆 660 → 每帧 0.396°
+#define PITCH_STICK_STEP_DEG 0.00005f // 纵轴: 满杆 660 → 每帧 0.396°
 
 /*==================== 摇杆归一化 ====================
  * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
@@ -174,30 +175,30 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 0.02f,   // rad/s per 度, 10° 误差 -> 0.4 rad/s(约 23°/s)
+                            .Kp = 3.0f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
                             .Ki = 0.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 1.0f,
-                            .MaxOut = 1.0f,  // rad/s, 约 57°/s
+                            .MaxOut = 8.0f,  // rad/s, 约 57°/s
                         },
                     .speed_PID =
                         {
-                            .Kp = 1.0f,
-                            .Ki = 1.0f,  // N·m per (rad/s)/s
+                            .Kp = 0.1f,
+                            .Ki = 0.5f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                            .IntegralLimit = 2.0f,  // N·m
-                            .MaxOut = 5.0f,
+                            .IntegralLimit = 1.0f,  // N·m
+                            .MaxOut = 24.0f,
                         },
                 },
             .motor_type = J4340,
             .can_init_config =
                 {
                     .can_handle = DM_PITCH_CAN,
-                    .tx_id = DM_PITCH_SLAVE_ID,
-                    .rx_id = DM_PITCH_MASTER_ID,
+                    .tx_id = 0x1,
+                    .rx_id = 0x2,
                 },
             .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,

@@ -29,10 +29,42 @@ static float last_yaw_cmd = 0.0f;
  *        注意: 单位跟 pitch 电机类型走 —— GM6020 是电流原始值(约 ±16384 满量程),
  *              DM-J4310 是力矩(N·m), 所以 pitch_feedforward_scale 要按电机分开填.
  */
+/* 台架 pitch 轴实测拟合参数(扫掠识别, 2026-12-04): 重力项残差 <0.02 N·m, 摩擦约 1.0 N·m */
+#if defined(BENCH_PITCH_FF)
+#define DM_PITCH_FF_SIN_A       (-2.94f)  // tau = A*sin(theta)
+#define DM_PITCH_FF_OFFSET      (0.662f)  // 常数偏置
+#endif
+
+/* 台架 pitch 硬限位: 目标夹紧 + 越界时强制回中, 保证机械角不越界 */
+#if defined(BENCH_PITCH_LIMIT)
+#define BENCH_PITCH_LIMIT_MAX   (0.0f)
+#define BENCH_PITCH_LIMIT_MIN   (-15.0f)
+#define BENCH_PITCH_LIMIT_TORQUE (8.0f)   // 越界回拉的最大力矩(N·m)
+#define BENCH_PITCH_LIMIT_K      (1.5f)    // N·m per deg
+#endif
+
 static float GetPitchGravityFeedforward(void) {
+#if defined(BENCH_PITCH_FF)
+  /* 台架实测(扫掠识别): 上行/下行两条破静力矩曲线
+   *   tau_up(theta) = -3.449*sin(theta) + 1.637   (rms 0.007 N·m)
+   *   tau_dn(theta) = -2.424*sin(theta) - 0.314   (rms 0.014 N·m)
+   * 等价写法: 重力项 g + 摩擦项 f, 用指令速度方向做连续混合(不用 sign, 避免过零抖动):
+   *   tau_ff = g + f * sat(w_ref / 0.05)
+   */
+  float th = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
+  float wref = gimbal->pitch_dm_motor->motor_controller.speed_PID.Ref;
+  float g = -2.937f * arm_sin_f32(th) + 0.662f;
+  float f = -0.513f * arm_sin_f32(th) + 0.976f;
+  float k = wref / 0.05f;
+  if (k > 1.0f) k = 1.0f;
+  if (k < -1.0f) k = -1.0f;
+  return g + f * k;
+#else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   return pitch_feedforward_scale * arm_cos_f32(pitch_rad);
+#endif
 }
+
 
 GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
   GimbalInstance* gimbal_instance = (GimbalInstance*)zmalloc(sizeof(GimbalInstance));
@@ -122,9 +154,27 @@ void GimbalTask() {
 
     if (pitch_is_dm) {
       DMMotorEnable(gimbal->pitch_dm_motor);
+      /* 硬限位: 目标先夹到 [-15, 0], 防止任何来源(遥控/测试)把目标设出界 */
+#if defined(BENCH_PITCH_LIMIT)
+      if (gimbal_ctrl_cmd->pitch > BENCH_PITCH_LIMIT_MAX) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MAX;
+      if (gimbal_ctrl_cmd->pitch < BENCH_PITCH_LIMIT_MIN) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MIN;
+#endif
       DMMotorSetPIDRef(gimbal->pitch_dm_motor, gimbal_ctrl_cmd->pitch);
       // 达妙这一路 final_output 是 N·m, 前馈系数要按 N·m 填(见 robot_config.h)
       gimbal->pitch_dm_motor->motor_controller.final_output += GetPitchGravityFeedforward();
+#if defined(BENCH_PITCH_LIMIT)
+      /* 实测角越界: 直接盖掉 PID 输出, 用回拉力矩把云台拉回 [-15, 0] */
+      {
+        float p = gimbal->gimbal_IMU_data->Pitch;
+        if (p > BENCH_PITCH_LIMIT_MAX || p < BENCH_PITCH_LIMIT_MIN) {
+          float target = (p > BENCH_PITCH_LIMIT_MAX) ? BENCH_PITCH_LIMIT_MAX : BENCH_PITCH_LIMIT_MIN;
+          float tq = (target - p) * BENCH_PITCH_LIMIT_K;
+          if (tq > BENCH_PITCH_LIMIT_TORQUE) tq = BENCH_PITCH_LIMIT_TORQUE;
+          if (tq < -BENCH_PITCH_LIMIT_TORQUE) tq = -BENCH_PITCH_LIMIT_TORQUE;
+          gimbal->pitch_dm_motor->motor_controller.final_output = tq;
+        }
+      }
+#endif
     } else {
       DJIMotorEnable(gimbal->pitch_motor);
       DJIMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);

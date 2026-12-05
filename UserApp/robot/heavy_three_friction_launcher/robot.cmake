@@ -13,6 +13,10 @@ set(SHOOT_TYPE  shoot_standard)
 # 三摩擦轮 + 旧版 DJI 遥控(DBUS, 走 USART3)
 add_compile_definitions(FRICTION_NUM=3)
 add_compile_definitions(USE_DUAL_RC)
+# 台架实测的 pitch 前馈(只在 gimbal_standard 里用 BENCH_PITCH_FF 开关)
+add_compile_definitions(BENCH_PITCH_FF=1)
+# pitch 硬限位(-15~0°): 目标夹紧 + 越界强制回拉
+add_compile_definitions(BENCH_PITCH_LIMIT=1)
 
 # 头文件搜索路径
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
