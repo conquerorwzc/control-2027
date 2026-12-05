@@ -113,3 +113,4 @@ doc
 
 # Local tuning data, reports, scripts and tests
 /tuning
+cmake-build-master/
