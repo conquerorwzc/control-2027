@@ -27,6 +27,14 @@ static uint8_t UpdateBurstSelection(uint8_t left, int16_t dial, uint8_t control_
     return burst_selected;
 }
 
+// 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
+// DM-J4310 的累计角度反馈为 rad，这里统一换成 deg，与 Yaw_Follow_PID 的增益单位对应。
+static float Delta_Yaw(const GimbalInstance *gimbal_ins)
+{
+    const float small_yaw_deg = gimbal_ins->small_yaw_motor->measure.total_angle / DEGREE_2_RAD;
+    return small_yaw_deg - ALIGN_DEG;
+}
+
 static void RemoteControlSet(void)
 {
     Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
@@ -92,9 +100,21 @@ static void RemoteControlSet(void)
     //右上水平，右中垂直
     gimbal_cmd->big_pitch_pose = switch_is_mid(right) ?  GIMBAL_BIG_PITCH_VERTICAL :GIMBAL_BIG_PITCH_HORIZONTAL ;
 
-    // 同步新版四轴：小 Yaw 改为 J4310，IMU 目标仍为 deg；暂不启用大 Yaw 跟随。
+    // 同步新版四轴：小 Yaw 改为 J4310，IMU 目标仍为 deg；大 Yaw 目标由下方 follow 环累加。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0002f * (float)robot->rc_data[TEMP].rc.rocker_r_;
-    gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+    // 平放档小 Pitch 锁定在 IMU 0°，遥控俯仰不生效；竖直档正常控制。
+    if (gimbal_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL)
+        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+
+    // 双 Yaw 联动（移植自 sentry_gimbal_demo）：小 Yaw 偏角驱动大 Yaw 回中。
+    // PIDCalculate(measure=δ, ref=0) 的输出为 -Kp·δ，配合 -= 即 big_yaw += Kp·δ（YAW_FOLLOW_SIGN=+1 时）。
+    // 小 Yaw 触发硬限位后会零力矩锁住，偏角不再减小，此时停止累加，避免大 Yaw 一直朝一侧转。
+    if (robot->gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
+    {
+        gimbal_cmd->big_yaw -=
+            YAW_FOLLOW_SIGN * PIDCalculate(&robot->gimbal->yaw_follow, Delta_Yaw(robot->gimbal), 0.0f);
+        gimbal_cmd->big_yaw -= YAW_FOLLOW_ROCKER_GAIN * (float)robot->rc_data[TEMP].rc.rocker_r_;
+    }
 }
 
 /**
@@ -124,7 +144,10 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
 
-    transmit_data.value = (int16_t)rc->rc.rocker_r_;
+    // 右摇杆只驱动云台 yaw，不再给底盘下发 wz：原实现是
+    //   transmit_data.value = (int16_t)rc->rc.rocker_r_;
+    // 这里显式写 0，而不是靠缓冲区初始值，避免以后有人复用 tx_buff 时出问题。
+    transmit_data.value = 0;
     board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];
 

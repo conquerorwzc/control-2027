@@ -70,6 +70,7 @@ typedef struct {
   DaemonInstance* daemon;
   uint32_t feed_cnt;
   float dt;
+  uint16_t tx_period_ms;  // CAN 指令发送/反馈周期，单位 ms（1 = 1 kHz，2 = 500 Hz）
 } DMMotorInstance;
 
 typedef enum {

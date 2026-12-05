@@ -8,7 +8,7 @@
 #endif
 // #define UP_ANGLE (-0.40f)
 #define UP_ANGLE (0.10f)
-#define DOWN_ANGLE (0.60f)
+#define DOWN_ANGLE (1.11562538f)
 
 /* 小 Pitch 反馈源选择（诊断开关）
  * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）

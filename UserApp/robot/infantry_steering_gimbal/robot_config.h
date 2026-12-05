@@ -12,6 +12,15 @@
 #error "Select exactly one board type."
 #endif
 
+// 双 Yaw 联动：大 Yaw 跟随小 Yaw 编码器值。
+// ALIGN_DEG：大 Yaw 位于中位时的小 Yaw 编码器角，单位 deg，坐标系与 Delta_Yaw() 中
+//   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
+#define ALIGN_DEG (-31.2664f)
+// 回中方向标定值，只取 +1 / -1：δ 为正时大 Yaw 应朝 +1（同号）方向转。
+#define YAW_FOLLOW_SIGN (+1.0f)
+// 摇杆主动跟随量，单位 deg/次/摇杆计数；demo 原值 0.0008f，先置 0，follow 跑通后再试。
+#define YAW_FOLLOW_ROCKER_GAIN 0.0f
+
 // 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
 #define BOARD_TX_ID 0x10
 #define BOARD_RX_ID 0x11
@@ -135,6 +144,7 @@ static Shoot_Init_Config_s shoot_init_config = {
             .tx_id = 0x01,
             .rx_id = 0x00,
         },
+        .tx_period_ms = 2,  // CAN1 负载高，拨弹盘降到 500 Hz
     },
 };
 
@@ -169,6 +179,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .tx_id = 0x02,
                     .rx_id = 0x12,
                 },
+            .tx_period_ms = 2,  // CAN1 负载高，大 Pitch 降到 500 Hz
             .controller_param_init_config =
                 {
                     .speed_PID =
@@ -184,7 +195,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 90.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
@@ -207,11 +218,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .tx_id = 0x03,
                     .rx_id = 0x13,
                 },
+            .tx_period_ms = 2,  // CAN1 负载高，小 Pitch 降到 500 Hz
             .controller_param_init_config =
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 1.8f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
@@ -222,7 +234,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.5f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -238,7 +250,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
@@ -247,19 +259,19 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 
                     .speed_PID =
                         {
-                            .Kp = 0.81f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 4.63f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.5f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 4.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 0.35f,  // N*m，积分输出限幅
+                            .IntegralLimit = 0.65f,  // N*m，积分输出限幅
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
-                            .Kp = 20.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Kd = 0.0f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
+                            .Kp = 15.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kd = 0.1f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
                             .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .DeadBand = 0.0f,              // rad，角度误差死区
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
@@ -329,9 +341,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
         {
-            .Kp = 0.0035f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
-            .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
+            .Kp = 0.003f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
+            .Ki = 0.0005f,           // (deg/次)/(deg*s)，偏角积分增益
+            .Kd = 0.0002f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
             .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区
             //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
             .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
