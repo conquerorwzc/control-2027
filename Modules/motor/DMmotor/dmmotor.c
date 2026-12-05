@@ -263,7 +263,9 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
       motor->diag_wire_torque = motor_send_mailbox.torque_des;
       ++motor->diag_tx_ok;
     } else ++motor->diag_tx_fail;
-    osDelay(1);
+    // Diagnostic A/B: halve only CAN1 ID 1's stopped zero-torque command rate.
+    osDelay((motor->stop_flag == MOTOR_STOP && motor->motor_can_instance->can_handle == &hcan1 &&
+             motor->motor_can_instance->tx_id == 0x01u) ? 2 : 1);
   }
 }
 
