@@ -13,6 +13,9 @@
 /* 左摇杆死区与满量程：原始值超出 ±DEADBAND 才出力，超出部分线性拉伸回满量程。 */
 #define CHASSIS_STICK_DEADBAND 50.0f
 #define CHASSIS_STICK_FULL_SCALE 660.0f
+/* 小陀螺自转速度：wz 指令单位与满杆一致(42×660)，拨到 ROTATE 档即按此值固定自转，
+ * 平移仍由左摇杆决定。转得太慢/太快改这里。 */
+#define CHASSIS_ROTATE_WZ 5000.0f
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -42,7 +45,7 @@ static void CalcOffsetAngle() {
     return;
   }
   angle = (float)rx->gimbal_yaw_angle;
-  float delta = angle - YAW_ALIGN_DEG + 90.0f;
+  float delta = angle - YAW_ALIGN_DEG ;
   if (delta > 180.0f) {
     delta -= 360.0f;
   } else if (delta <= -180.0f) {
@@ -99,6 +102,8 @@ static void DualBoardCtrlSet() {
   if (switch_is_mid(rx->switch_right) || switch_is_up(rx->switch_right)) {
     if (rx->dial > CHASSIS_MODE_DIAL_DEADBAND) {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+      // 小陀螺：自转速度固定，平移仍由左摇杆决定（底盘侧会按剩余轮速能力削减平移）。
+      chassis_ctrl_cmd->wz = CHASSIS_ROTATE_WZ;
     } else {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
     }

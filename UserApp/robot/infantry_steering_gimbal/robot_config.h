@@ -336,7 +336,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = -90.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00168097997f, -0.00281717977f, 0.000636175042f},
+            .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
         },
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
