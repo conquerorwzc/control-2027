@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
@@ -20,7 +20,7 @@
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
 #define PITCH_MAX_ANGLE 0.0f
-#define PITCH_MIN_ANGLE -15.0f
+#define PITCH_MIN_ANGLE -25.0f
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
 
