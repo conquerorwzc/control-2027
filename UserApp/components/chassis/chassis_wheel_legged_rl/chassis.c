@@ -1,5 +1,6 @@
 #include "chassis.h"
 #include "rl_vofa.h"
+#include "bsp_dwt.h"
 #include "general_def.h"
 #include "ins_task.h"
 #include "kinematics.h"
@@ -102,6 +103,7 @@ void ChassisTask(void)
 {
     UpdateLegKinematic(&chassis->leg[LEFT]);
     UpdateLegKinematic(&chassis->leg[RIGHT]);
+    const uint32_t read_us = (uint32_t)DWT_GetTimeline_us();
     UpdatePolicyState();
     Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     PolicyType requested_type;
@@ -134,7 +136,7 @@ void ChassisTask(void)
         policy_phase = 0;
     if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref)) {
         motor_ref_ready = true;
-        RlVofaPolicy(chassis);
+        RlVofaPolicy(chassis, read_us);
     }
     policy_phase = (policy_phase + 1) % 5;
     if (motor_ref_ready)
