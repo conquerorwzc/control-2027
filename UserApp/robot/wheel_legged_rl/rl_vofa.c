@@ -41,6 +41,7 @@ void RlVofaImu(const INS_t *imu, uint32_t sample_us)
     static uint16_t seq;
     if (!ready) return;
     const uint16_t n = seq++;
+    if (n & 1u) return; // Export only even INS samples (~500 Hz).
     if (huart7.gState != HAL_UART_STATE_READY) return;
     const unsigned page = n % 3u;
     float f[21] = {n, sample_us >> 16, sample_us & 65535u};
