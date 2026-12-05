@@ -100,11 +100,11 @@ static void UpdatePolicyState(void)
     }
 }
 
-// Diagnostic B: unity DC gain, 0.75 gain at 11.5 Hz, sampled on policy ticks only.
+// Diagnostic C: 100 Hz policy ticks; 50/50 dry + 2 Hz-wide notch at 11.5 Hz.
 static float PolicyPitchRate(float x, bool reset)
 {
-    const float b0 = 0.9719599389f, b1 = -1.3319568574f, b2 = 0.8037195722f;
-    const float a1 = -1.3319568574f, a2 = 0.7756795110f;
+    const float b0 = 0.9704046481f, b1 = -1.4114229350f, b2 = 0.9112139443f;
+    const float a1 = -1.4114229350f, a2 = 0.8816185924f;
     static float z1, z2;
     if (reset) {
         z1 = (1.0f - b0) * x;
