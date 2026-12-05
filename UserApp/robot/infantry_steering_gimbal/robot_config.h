@@ -196,7 +196,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 90.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
@@ -224,7 +224,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 1.8f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
@@ -345,37 +345,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Kp = 0.003f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
             .Ki = 0.0005f,           // (deg/次)/(deg*s)，偏角积分增益
             .Kd = 0.0002f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区（0.3 → 2.0，压 IMU 零漂引起的大 Yaw 慢摆）
+            .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区（怀疑零漂引起大 Yaw 慢摆时可加到 2~3°）
             //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
             .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
             .IntegralLimit = 1.0f,  // deg/次，积分输出限幅
             .Improve =
                 PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,  // 无量纲，优化功能位标志
-        },
-    // 平放（水平）姿态用的 Pitch 角度环参数：只换角度环 Kp，其余字段与竖直档完全一致。
-    // 速度环两档共用、不切换。
-    .pitch_pid_horizontal =
-        {
-            .big_pitch_angle =
-                {
-                    .Kp = 50.0f,
-                    .Ki = 0.1f,
-                    .Kd = 0.005f,
-                    .DeadBand = 0.001f,
-                    .MaxOut = 25.0f,
-                    .IntegralLimit = 5.0f,
-                    .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
-                },
-            .small_pitch_angle =
-                {
-                    .Kp = 0.2f,
-                    .Ki = 0.0f,
-                    .Kd = 0.007f,
-                    .DeadBand = 0.01f,
-                    .MaxOut = 25.0f,
-                    .IntegralLimit = 0.0f,
-                    .Improve = PID_IMPROVE_NONE,
-                },
         },
 };
 #endif
