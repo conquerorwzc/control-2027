@@ -81,7 +81,8 @@ static void UpdatePolicyState(void)
     state->command[1] = cmd->vy_m_s;
     state->command[2] = cmd->wz_rad_s;
     state->command[3] = cmd->height_m;
-    memcpy(state->gyro_rad_s, chassis->imu->Gyro, sizeof(state->gyro_rad_s));
+    // Body-frame rad/s used by the EKF prediction, including its estimated gyro bias correction.
+    memcpy(state->gyro_rad_s, QEKF_INS.Gyro, sizeof(state->gyro_rad_s));
     EarthFrameToBodyFrame(gravity_n, state->gravity_b, chassis->imu->q);
 
     for (unsigned side = 0; side < LEG_COUNT; ++side)
@@ -97,22 +98,6 @@ static void UpdatePolicyState(void)
         state->velocity_rad_s[first_axis + JOINT_COUNT] =
             leg->wheel_motor->measure.speed_aps * DEGREE_2_RAD / leg->leg_param->wheel_reduction_ratio;
     }
-}
-
-// Diagnostic B: unity DC gain, 0.75 gain at 11.5 Hz, sampled on policy ticks only.
-static float PolicyPitchRate(float x, bool reset)
-{
-    const float b0 = 0.9719599389f, b1 = -1.3319568574f, b2 = 0.8037195722f;
-    const float a1 = -1.3319568574f, a2 = 0.7756795110f;
-    static float z1, z2;
-    if (reset) {
-        z1 = (1.0f - b0) * x;
-        z2 = (b2 - a2) * x;
-    }
-    float y = b0*x + z1;
-    z1 = b1*x - a1*y + z2;
-    z2 = b2*x - a2*y;
-    return y;
 }
 
 void ChassisTask(void)
@@ -151,13 +136,9 @@ void ChassisTask(void)
     }
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
-    if (policy_phase == 0) {
-        float *pitch = &chassis->policy.state.gyro_rad_s[1];
-        *pitch = PolicyPitchRate(*pitch, !chassis->policy.history_ready);
-        if (PolicyRun(&chassis->policy, cmd->motor_ref)) {
-            motor_ref_ready = true;
-            RlVofaPolicy(chassis, read_us);
-        }
+    if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref)) {
+        motor_ref_ready = true;
+        RlVofaPolicy(chassis, read_us);
     }
     policy_phase = (policy_phase + 1) % 5;
     if (motor_ref_ready)
