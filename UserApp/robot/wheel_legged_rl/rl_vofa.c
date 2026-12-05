@@ -60,7 +60,7 @@ static void VofaTask(void const *arg)
             f[20] = 6602; // retained legacy page tag
         }
         f[21] = v.trip;
-        f[22] = 6613;
+        f[22] = 6614;
         VOFAJustFloatSend(f, 23);
     }
 }

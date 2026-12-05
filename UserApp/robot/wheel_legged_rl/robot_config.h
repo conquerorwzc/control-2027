@@ -73,7 +73,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
                 },
                 .controller_param_init_config.speed_PID = {
-                    .Kp = 0.7255568f,  // 0.80 × (16384 / 20) ÷ ((268 / 17) × 180/π)
+                    .Kp = 0.58044544f,  // 0.64 × (16384 / 20) ÷ ((268 / 17) × 180/π)
                     .Ki = 0.0f,
                     .Kd = 0.0f,
                     .MaxOut = 16384.0f,
@@ -123,7 +123,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
                 },
                 .controller_param_init_config.speed_PID = {
-                    .Kp = 0.7255568f,  // 0.80 × (16384 / 20) ÷ ((268 / 17) × 180/π)
+                    .Kp = 0.58044544f,  // 0.64 × (16384 / 20) ÷ ((268 / 17) × 180/π)
                     .Ki = 0.0f,
                     .Kd = 0.0f,
                     .MaxOut = 16384.0f,
