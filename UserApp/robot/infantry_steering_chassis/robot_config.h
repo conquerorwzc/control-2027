@@ -28,10 +28,7 @@
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
 // 云台参数
-// 云台正对底盘正前方时，双板报文第 8-9 字节(gimbal_yaw_angle)的读数，单位：度。
-// 该字段来自大 Yaw(DM J4310)的累计角，不再是 6020 编码器值，所以这里直接用度，
-// 不再走 ECD_ANGLE_COEF_DJI 换算。标定：云台摆正后把读数填到这里，offset_angle 即为 0。
-#define YAW_ALIGN_DEG 290.0f
+#define YAW_ALIGN_DEG 21.2f
 #define PITCH_HORIZON_ECD 5748  // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
 #define PITCH_MAX_ANGLE 11.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE -15.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
@@ -186,16 +183,15 @@ static Chassis_Init_Config_s chassis_init_config = {
     },
 
     // 四轮速度环按台架正反向阶跃分别匹配响应。
-    .wheel_motor_config[LF] =  WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
+    .wheel_motor_config[LF] = WHEEL_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_REVERSE, 0.78f, 11.0f),
     .wheel_motor_config[LB] = WHEEL_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_REVERSE, 0.80f, 7.0f),
-    .wheel_motor_config[RB] =  WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
+    .wheel_motor_config[RB] = WHEEL_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL, 1.06f, 10.0f),
     .wheel_motor_config[RF] = WHEEL_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL, 0.78f, 8.0f),
 
     // 按原始编码器顺时针增大的约定配置舵电机，输出与反馈同号。
     // 四个舵电机采用接地阶跃测试的增益和正常运行的输出限幅。
     // 参数顺序为角度环 Kp、Kd，速度环 Kp、Ki。
-
-    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL, 51.0f, 0.23f, 17.5f, 205.0f),
+    .rudder_motor_config[LF] = RUDDER_MOTOR_CONFIG(&hcan2, 4, MOTOR_DIRECTION_NORMAL,51.0f, 0.23f, 17.5f, 205.0f ),
     .rudder_motor_config[LB] = RUDDER_MOTOR_CONFIG(&hcan2, 3, MOTOR_DIRECTION_NORMAL, 49.0f, 0.20f, 15.7f, 175.0f),
     .rudder_motor_config[RB] = RUDDER_MOTOR_CONFIG(&hcan2, 2, MOTOR_DIRECTION_NORMAL, 52.0f, 0.21f, 17.0f, 195.0f),
     .rudder_motor_config[RF] = RUDDER_MOTOR_CONFIG(&hcan2, 1, MOTOR_DIRECTION_NORMAL, 52.0f, 0.16f, 18.0f, 185.0f),
@@ -205,7 +201,7 @@ static Chassis_Init_Config_s chassis_init_config = {
         {
             // 跟随角反馈（报文第 8–9 字节）目前只送来大 Yaw 关节角且基本不变，
             // 误差恒定会让底盘持续自转，故先把 Kp 挂 0；接通大 Yaw+小 Yaw 后恢复 300.0f。
-            .Kp = 60.0f,
+            .Kp = 250.0f,
             .Ki = 0.0f,
             .Kd = 0.0f,
             .IntegralLimit = 1000.0f,

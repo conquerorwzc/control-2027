@@ -42,7 +42,7 @@ static void CalcOffsetAngle() {
     return;
   }
   angle = (float)rx->gimbal_yaw_angle;
-  float delta = angle - YAW_ALIGN_DEG;
+  float delta = angle - YAW_ALIGN_DEG + 90.0f;
   if (delta > 180.0f) {
     delta -= 360.0f;
   } else if (delta <= -180.0f) {
