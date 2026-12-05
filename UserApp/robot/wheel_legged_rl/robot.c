@@ -28,7 +28,7 @@ static void RemoteControlSet(void)
     chassis_ctrl_cmd->height_m = leg_length_m + leg_length_to_height_m;
     chassis_ctrl_cmd->chassis_mode = CHASSIS_FLAT;
     chassis_ctrl_cmd->vx_m_s = (float)rc->rc.rocker_l1 / stick_full_scale * max_vx_m_s;
-    chassis_ctrl_cmd->wz_rad_s = (float)rc->rc.rocker_r_ / stick_full_scale * max_wz_rad_s;
+    chassis_ctrl_cmd->wz_rad_s = -(float)rc->rc.rocker_r_ / stick_full_scale * max_wz_rad_s;
 }
 
 static void EmergencyHandler(void)
