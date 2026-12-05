@@ -28,6 +28,7 @@ static float uint_to_float(int x_int, float x_min, float x_max, int bits) {
 static void DMMotorSetMode(DMMotor_Mode_e cmd, DMMotorInstance* motor) {
   memset(motor->motor_can_instance->tx_buff, 0xff, 7);   // 发送电机指令的时候前面7bytes都是0xff
   motor->motor_can_instance->tx_buff[7] = (uint8_t)cmd;  // 最后一位是命令id
+  ++motor->diag_mode_attempts;
   CANTransmit(motor->motor_can_instance, 1);
 }
 
@@ -39,6 +40,8 @@ static void DMMotorDecode(CANInstance* motor_can) {
   Motor_Control_Setting_s* motor_setting = &(motor->motor_settings);
   motor->dt = DWT_GetDeltaT(&motor->feed_cnt);
 
+  motor->diag_rx_us = (uint32_t)DWT_GetTimeline_us();
+  ++motor->diag_rx_count;
   // 先保存当前位置作为上一次位置
   measure->last_position = measure->position;
   switch (motor->motor_type) {
@@ -81,6 +84,7 @@ static void DMMotorDecode(CANInstance* motor_can) {
   measure->id = rxbuff[0] & 0x0F;            // 低4位是电机ID
   measure->state = (rxbuff[0] >> 4) & 0x0F;  // 高4位是错误码
 
+  if (measure->state > 1) motor->diag_fault_state = measure->state;
   measure->T_Mos = (float)rxbuff[6];
   measure->T_Rotor = (float)rxbuff[7];
 
@@ -255,7 +259,10 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
     motor->motor_can_instance->tx_buff[6] =
         (uint8_t)(((motor_send_mailbox.Kd & 0xF) << 4) | (motor_send_mailbox.torque_des >> 8));
     motor->motor_can_instance->tx_buff[7] = (uint8_t)(motor_send_mailbox.torque_des);
-    CANTransmit(motor->motor_can_instance, 1);
+    if (CANTransmit(motor->motor_can_instance, 1)) {
+      motor->diag_wire_torque = motor_send_mailbox.torque_des;
+      ++motor->diag_tx_ok;
+    } else ++motor->diag_tx_fail;
     osDelay(1);
   }
 }

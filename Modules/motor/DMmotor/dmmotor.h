@@ -68,6 +68,9 @@ typedef struct {
   Motor_Working_Type_e stop_flag;
 
   DaemonInstance* daemon;
+  volatile uint32_t diag_rx_us, diag_rx_count;
+  volatile uint16_t diag_tx_ok, diag_tx_fail, diag_wire_torque, diag_mode_attempts;
+  volatile uint8_t diag_fault_state;
   uint32_t feed_cnt;
   float dt;
 } DMMotorInstance;

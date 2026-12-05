@@ -103,18 +103,18 @@ void ChassisTask(void)
 {
     UpdateLegKinematic(&chassis->leg[LEFT]);
     UpdateLegKinematic(&chassis->leg[RIGHT]);
-    const uint32_t read_us = (uint32_t)DWT_GetTimeline_us();
     UpdatePolicyState();
     Chassis_Ctrl_Cmd_s *cmd = &chassis->chassis_ctrl_cmd;
     PolicyType requested_type;
-    switch (cmd->chassis_mode)
+    const Chassis_Mode_e effective_mode = RlVofaGuard(chassis) ? CHASSIS_POWER_OFF : cmd->chassis_mode;
+    switch (effective_mode)
     {
         case CHASSIS_FLAT: requested_type = POLICY_P1_LOCOMOTION; break;
         case CHASSIS_SPIN: requested_type = POLICY_P2_SPIN; break;
         case CHASSIS_JUMP: requested_type = POLICY_P3_JUMP; break;
         case CHASSIS_POWER_OFF:
         default:
-            RlVofaOff();
+
             motor_ref_ready = false;
             for (unsigned side = 0; side < LEG_COUNT; ++side)
             {
@@ -130,15 +130,16 @@ void ChassisTask(void)
             chassis->policy.history_ready = false;
             memset(chassis->policy.state.action, 0, sizeof(chassis->policy.state.action));
             policy_phase = 0;
+            RlVofaTick(chassis);
             return;
     }
     if (PolicySelect(&chassis->policy, requested_type))
         policy_phase = 0;
     if (policy_phase == 0 && PolicyRun(&chassis->policy, cmd->motor_ref)) {
         motor_ref_ready = true;
-        RlVofaPolicy(chassis, read_us);
     }
     policy_phase = (policy_phase + 1) % 5;
     if (motor_ref_ready)
         SendMotor(cmd->motor_ref);
+    RlVofaTick(chassis);
 }
