@@ -313,7 +313,7 @@ void CANSetDLC(CANInstance *_instance, uint8_t length) {
  * @param fifox passed to HAL_CAN_GetRxMessage() to get mesg from a specific fifo
  */
 // One counter bank per FIFO: no shared RMW between interrupt lines.
-volatile uint16_t diag_can1_fifo[2][4]; // 0x11, 0x12, 0x201, malformed 0x11 (subset)
+volatile uint16_t diag_can1_fifo[2][4]; // 0x11, 0x12, 0x204, malformed 0x11 (subset)
 static void FDCANFIFOxCallback(FDCAN_HandleTypeDef *_hfdcan, uint32_t fifox) {
   FDCAN_RxHeaderTypeDef rxconf;
   uint8_t fdcan_rx_buff[64];
@@ -328,7 +328,7 @@ static void FDCANFIFOxCallback(FDCAN_HandleTypeDef *_hfdcan, uint32_t fifox) {
             if (rxconf.DataLength != FDCAN_DLC_BYTES_8 || (fdcan_rx_buff[0] & 15u) != 1u) ++count[3];
             break;
           case 0x12: ++count[1]; break;
-          case 0x201: ++count[2]; break;
+          case 0x204: ++count[2]; break;
         }
       }
       for (size_t i = 0; i < idx; ++i) {

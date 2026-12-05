@@ -61,7 +61,7 @@ void RlVofaTick(const ChassisInstance *c)
     taskENTER_CRITICAL();
     const uint32_t now=(uint32_t)DWT_GetTimeline_us();
     f[0]=n; f[1]=now>>16; f[2]=now&65535u; f[3]=page;
-    f[4]=c->chassis_ctrl_cmd.chassis_mode; f[5]=trip; f[26]=6606;
+    f[4]=c->chassis_ctrl_cmd.chassis_mode; f[5]=trip; f[26]=6607;
     for (unsigned i=0;i<4;++i) {
         const DMMotorInstance *m=c->leg[i/2].joint_motor[i%2];
         // High-priority fields in every frame, including after a trip.

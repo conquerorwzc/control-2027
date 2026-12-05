@@ -64,7 +64,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
             .wheel_motor_config = {
                 .motor_type = M3508,
-                .can_init_config = {.can_handle = &hcan1, .tx_id = 1u},
+                .can_init_config = {.can_handle = &hcan1, .tx_id = 4u},
                 .controller_setting_init_config = {
                     .outer_loop_type = SPEED_LOOP,
                     .close_loop_type = SPEED_LOOP,
