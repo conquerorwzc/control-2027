@@ -34,6 +34,9 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "sentry_friction")
 # set(ROBOT_TYPE "sentry_gimbal")
 set(ROBOT_TYPE "armored_grab")
+#set(ROBOT_TYPE "grab_zero_cali")
+#set(ROBOT_TYPE "grab_teach")  # 拖动示教临时固件(本地实验, 目录不入仓库)
+#set(ROBOT_TYPE "armored_custom_controller")  # 2027 自定义控制器(主臂): 3xJ4310 + 3xM3508直驱
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")

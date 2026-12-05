@@ -134,8 +134,8 @@ static Grab_Init_Config_s grab_init_config = {
     [2] =
         {
             .reduction = -1.5f,  // 2号(J4340): J3同步带 HTD3M 20T→30T = 1.5
-            .q_min = -1.368f,
-            .q_max = 1.368f,
+            .q_min = -1.34f,
+            .q_max = 1.34f,
             .grav_q_offset = 0.0f,
             .grav_ff_scale = 1.0f,
             .motor_config = {
