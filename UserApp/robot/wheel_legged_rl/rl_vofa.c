@@ -4,14 +4,51 @@
 #include "cmsis_os.h"
 #include <string.h>
 
-static bool ready;
+#include "queue.h"
+
+// Single-slot, by-value mailbox. A late logger drops samples, never stalls INS.
+typedef struct {
+    uint32_t us;
+    uint16_t seq;
+    float gyro[3], accel[3], q[4], page[12];
+} VofaSample;
+static QueueHandle_t mailbox;
 static float policy[3][12]; // published together; each page begins with the same policy tick
+static void VofaTask(void const *arg)
+{
+    (void)arg;
+    huart7.Init.BaudRate = 921600;
+    if (HAL_UART_Init(&huart7) != HAL_OK) {
+        vTaskDelete(NULL);
+        return;
+    }
+    VOFAInit(&huart7);
+    VofaSample v;
+    for (;;) {
+        if (xQueueReceive(mailbox, &v, portMAX_DELAY) != pdPASS) continue;
+        if (huart7.gState != HAL_UART_STATE_READY) continue;
+        float f[21] = {v.seq, v.us >> 16, v.us & 65535u};
+        memcpy(f+3, v.gyro, sizeof(v.gyro));
+        memcpy(f+6, v.accel, sizeof(v.accel));
+        memcpy(f+9, v.page, sizeof(v.page));
+        if (v.seq % 3u == 2) {
+            memcpy(f+16, v.q, sizeof(v.q));
+            f[20] = 6602;
+        }
+        VOFAJustFloatSend(f, 21);
+    }
+}
+
 void RlVofaInit(void)
 {
-    huart7.Init.BaudRate = 921600;
-    if (HAL_UART_Init(&huart7) != HAL_OK) return;
-    VOFAInit(&huart7);
-    ready = true;
+    mailbox = xQueueCreate(1, sizeof(VofaSample));
+    if (!mailbox) return;
+    osThreadDef(rlvofa, VofaTask, osPriorityLow, 0, 512);
+    if (!osThreadCreate(osThread(rlvofa), NULL)) {
+        QueueHandle_t unused = mailbox;
+        mailbox = NULL;
+        vQueueDelete(unused);
+    }
 }
 void RlVofaPolicy(const ChassisInstance *c, uint32_t read_us)
 {
@@ -39,18 +76,12 @@ void RlVofaOff(void)
 void RlVofaImu(const INS_t *imu, uint32_t sample_us)
 {
     static uint16_t seq;
-    if (!ready) return;
     const uint16_t n = seq++;
-    if (n & 1u) return; // Export only even INS samples (~500 Hz).
-    if (huart7.gState != HAL_UART_STATE_READY) return;
-    const unsigned page = n % 3u;
-    float f[21] = {n, sample_us >> 16, sample_us & 65535u};
-    memcpy(f+3, imu->Gyro, sizeof(imu->Gyro));
-    memcpy(f+6, imu->Accel, sizeof(imu->Accel));
-    memcpy(f+9, policy[page], sizeof(policy[page]));
-    if (page == 2) {
-        memcpy(f+16, imu->q, sizeof(imu->q));
-        f[20] = 6602; // format signature
-    }
-    VOFAJustFloatSend(f, 21);
+    if ((n & 1u) || !mailbox) return;
+    VofaSample v = {.seq = n, .us = sample_us};
+    memcpy(v.gyro, imu->Gyro, sizeof(v.gyro));
+    memcpy(v.accel, imu->Accel, sizeof(v.accel));
+    memcpy(v.q, imu->q, sizeof(v.q));
+    memcpy(v.page, policy[n % 3u], sizeof(v.page));
+    xQueueOverwrite(mailbox, &v);
 }
