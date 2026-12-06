@@ -16,6 +16,9 @@
 /* 小陀螺自转速度：wz 指令单位与满杆一致(42×660)，拨到 ROTATE 档即按此值固定自转，
  * 平移仍由左摇杆决定。转得太慢/太快改这里。 */
 #define CHASSIS_ROTATE_WZ 5000.0f
+/* 跟随前馈增益：wz 指令 / (云台头部角速度 rad/s)。
+ * 标定方法见下方 CalcFollowFeedforwardGain() 注释；先置 0（关闭），标定后再填。 */
+#define CHASSIS_FOLLOW_FF_GAIN 0.0f
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -106,6 +109,10 @@ static void DualBoardCtrlSet() {
       chassis_ctrl_cmd->wz = CHASSIS_ROTATE_WZ;
     } else {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
+      // 跟随前馈：把云台头部的 Yaw 角速度直接叠加到底盘自转指令上，
+      // 抵消跟随环对"云台正在转"这件事的滞后；P 环只修残差。
+      chassis_ctrl_cmd->wz +=
+          CHASSIS_FOLLOW_FF_GAIN * ((float)rx->gimbal_yaw_rate_x100 * 0.01f);
     }
   }
   chassis_ctrl_cmd->SuperCapBoost = rx->super_cap_boost;

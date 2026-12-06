@@ -657,7 +657,7 @@ static void ApplyChassisMode(void) {
 
     case CHASSIS_ROTATE:
         // 小陀螺：用当前自转速度累积底盘朝向，使平移方向保持在世界系。
-        chassis_ctrl_cmd->offset_angle -= 0.001f * chassis_ctrl_cmd->wz;
+        chassis_ctrl_cmd->offset_angle -= 0.001f * FK_Wz;
         break;
 
     case CHASSIS_FREE:

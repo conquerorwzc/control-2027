@@ -169,6 +169,13 @@ static void BoardCommSend(void)
 
     board_can_comm_data.tx_buff[10] = rc->rc.switch_right;
 
+    // 云台头部 Yaw 角速度（rad/s → 0.01 rad/s），供底盘跟随环做前馈。
+    float yaw_rate_100 = robot->gimbal->gimbal_IMU_data->Gyro[2] * 100.0f;
+    yaw_rate_100 = fmaxf(-32767.0f, fminf(32767.0f, yaw_rate_100));
+    transmit_data.value = (int16_t)yaw_rate_100;
+    board_can_comm_data.tx_buff[12] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[13] = transmit_data.bytes[1];
+
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }
 

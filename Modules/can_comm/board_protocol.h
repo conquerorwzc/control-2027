@@ -14,7 +14,8 @@ typedef struct {
     uint16_t gimbal_yaw_angle;  // 0-360 度
     uint8_t switch_right;
     uint8_t super_cap_boost;
-    uint8_t reserved[12];
+    int16_t gimbal_yaw_rate_x100;  // 云台头部 Yaw 角速度，单位 0.01 rad/s，供底盘跟随前馈
+    uint8_t reserved[10];
 } GimbalToChassis_s;
 
 typedef struct {
