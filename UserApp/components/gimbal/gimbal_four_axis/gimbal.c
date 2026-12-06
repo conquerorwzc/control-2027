@@ -602,6 +602,14 @@ static void UpdateSmallPitchFeedback(void)
     gimbal->small_pitch_fb_rps = gimbal->gimbal_IMU_data->Gyro[0];
 }
 
+// 平放档（含从竖直折下的整个过程）把枪口 IMU 俯仰目标钉在 0°，遥控俯仰在此状态下不生效。
+// 放在 UpdateGimbalLimits() 之前：0 若超出小 Pitch 的行程窗口，由限位夹到边界，不会撞限位。
+static void HoldPitchTargetLevel(void)
+{
+    if (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
+        gimbal_ctrl_cmd->pitch = 0.0f;
+}
+
 void GimbalTask(void)
 {
     if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
@@ -615,7 +623,10 @@ void GimbalTask(void)
         ResetController(&gimbal->big_yaw_motor->motor_controller);
         ResetController(&gimbal->small_yaw_motor->motor_controller);
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
-        gimbal_ctrl_cmd->pitch = gimbal->gimbal_IMU_data->PitchTotalAngle;
+        // 平放档使能时直接以水平为目标，避免先按当前俯仰值再被拉回 0 的多余摆动。
+        gimbal_ctrl_cmd->pitch = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
+                                     ? 0.0f
+                                     : gimbal->gimbal_IMU_data->PitchTotalAngle;
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
         // 丢掉旧锁存；若使能时已经在连发档，按当前姿态重新锁存一次
         gimbal->small_pitch_encoder_mode = 0;
@@ -641,6 +652,9 @@ void GimbalTask(void)
             : 0.0f;
 
     
+    // 平放档/折下过程：枪口 IMU 俯仰锁 0，遥控俯仰不生效（限位仍在后面做最后夹紧）。
+    HoldPitchTargetLevel();
+
     // 小轴编码器机械限位；超过硬限位时锁存零力矩。
     UpdateGimbalLimits();
     // 小轴角度反馈为 deg，速度反馈为 rad/s；角度 PID 的输出须按 rad/s 整定。
