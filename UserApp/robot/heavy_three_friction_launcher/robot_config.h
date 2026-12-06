@@ -20,7 +20,7 @@
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
 #define PITCH_MAX_ANGLE 0.0f
-#define PITCH_MIN_ANGLE -25.0f
+#define PITCH_MIN_ANGLE -30.0f
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
 
@@ -97,8 +97,8 @@
 #define STICK_RELEASE_THRESHOLD (-150)
 
 /*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
-#define YAW_STICK_STEP_DEG 0.0002f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
-#define PITCH_STICK_STEP_DEG 0.00005f // 纵轴: 满杆 660 → 每帧 0.396°
+#define YAW_STICK_STEP_DEG 0.0004f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
+#define PITCH_STICK_STEP_DEG 0.00008f // 纵轴: 满杆 660 → 每帧 0.396°
 
 /*==================== 摇杆归一化 ====================
  * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
@@ -175,18 +175,18 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 3.0f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
+                            .Kp = 0.5f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
                             .Ki = 0.0f,
-                            .Kd = 0.0f,
+                            .Kd = 0.04f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 1.0f,
-                            .MaxOut = 8.0f,  // rad/s, 约 57°/s
+                            .MaxOut = 5.0f,  // rad/s, 约 57°/s
                         },
                     .speed_PID =
                         {
-                            .Kp = 0.1f,
-                            .Ki = 0.5f,  // N·m per (rad/s)/s
+                            .Kp = 1.0f,
+                            .Ki = 0.3f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                             .IntegralLimit = 1.0f,  // N·m

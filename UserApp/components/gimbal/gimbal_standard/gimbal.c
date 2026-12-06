@@ -38,7 +38,7 @@ static float last_yaw_cmd = 0.0f;
 /* 台架 pitch 硬限位: 目标夹紧 + 越界时强制回中, 保证机械角不越界 */
 #if defined(BENCH_PITCH_LIMIT)
 #define BENCH_PITCH_LIMIT_MAX   (0.0f)
-#define BENCH_PITCH_LIMIT_MIN   (-25.0f)
+#define BENCH_PITCH_LIMIT_MIN   (-30.0f)
 #define BENCH_PITCH_LIMIT_TORQUE (8.0f)   // 越界回拉的最大力矩(N·m)
 #define BENCH_PITCH_LIMIT_K      (1.5f)    // N·m per deg
 #endif
