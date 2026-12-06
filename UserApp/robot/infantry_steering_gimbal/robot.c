@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "bsp_dwt.h"
+#include "daemon.h"
 #include "general_def.h"
 #include "robot_config.h"
 #include "vofa.h"
@@ -111,8 +112,26 @@ static void RemoteControlSet(void)
     // 小 Yaw 触发硬限位后会零力矩锁住，偏角不再减小，此时停止累加，避免大 Yaw 一直朝一侧转。
     if (robot->gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
     {
+        const float delta_yaw_deg = Delta_Yaw(robot->gimbal);
         gimbal_cmd->big_yaw -=
-            YAW_FOLLOW_SIGN * PIDCalculate(&robot->gimbal->yaw_follow, Delta_Yaw(robot->gimbal), 0.0f);
+            YAW_FOLLOW_SIGN * PIDCalculate(&robot->gimbal->yaw_follow, delta_yaw_deg, 0.0f);
+
+        // 固定幅值摩擦前馈的方向：跟随目标往哪边动，就给大 Yaw 补哪边的力矩。
+        // 目标增量 = -YAW_FOLLOW_SIGN·follow_out ∝ YAW_FOLLOW_SIGN·δ，所以方向取 δ 的符号。
+        // 用滞回避免 δ≈0 时反复换向；δ 很小说明目标已基本静止，此时不补偿，
+        // 否则保持杆位期间会一直把大 Yaw 往一侧推。
+        static int8_t friction_dir = 0;
+        const float abs_delta = fabsf(delta_yaw_deg);
+        if (abs_delta > BIG_YAW_FRICTION_DIR_ON_DEG)
+            friction_dir = (delta_yaw_deg > 0.0f) ? 1 : -1;
+        else if (abs_delta < BIG_YAW_FRICTION_DIR_OFF_DEG)
+            friction_dir = 0;
+        gimbal_cmd->big_yaw_friction_dir =
+            (YAW_FOLLOW_SIGN >= 0.0f) ? friction_dir : (int8_t)(-friction_dir);
+    }
+    else
+    {
+        gimbal_cmd->big_yaw_friction_dir = 0;
     }
 }
 
@@ -175,6 +194,20 @@ static void BoardCommSend(void)
     transmit_data.value = (int16_t)yaw_rate_100;
     board_can_comm_data.tx_buff[12] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[13] = transmit_data.bytes[1];
+
+    // 小 Yaw 相对中位的偏角 δ（0.1°）。底盘把 [8..9] 的大 Yaw 角加上它，才是"头部相对底盘"
+    // 的真实朝向：只跟大 Yaw 时，小 Yaw 偏出去的那一段底盘看不见；大 Yaw 被限位或堵转冻住时
+    // 底盘更是完全没有输入（历史上 Kp 就是因此被挂 0 的）。
+    // 小 Yaw 离线时保持 0，让底盘退回"只跟大 Yaw"的旧行为。
+    float small_yaw_delta_x10 = 0.0f;
+    if (robot->gimbal->small_yaw_motor != NULL &&
+        DaemonIsOnline(robot->gimbal->small_yaw_motor->daemon)) {
+        small_yaw_delta_x10 = Delta_Yaw(robot->gimbal) * 10.0f;
+        small_yaw_delta_x10 = fmaxf(-32767.0f, fminf(32767.0f, small_yaw_delta_x10));
+    }
+    transmit_data.value = (int16_t)small_yaw_delta_x10;
+    board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
 
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }

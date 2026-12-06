@@ -22,7 +22,9 @@
 #endif
 
 /* can instance typedef, every module registered to CAN should have this variable */
-#pragma pack(1)
+/* 注意:这里不能加 #pragma pack(1)。H7 的 FDCAN HAL 在 FDCAN_CopyMessageToRAM() 中用 LDRD
+ * 读取 txconf,要求 4 字节对齐;packed 会让静态数组后续元素(如 DJI sender_assignment[1])
+ * 中的 txconf 落在奇数地址,触发 UNALIGNED UsageFault。该结构体不是 CAN 通信报文,无需 packed。 */
 typedef struct _ {
 #ifdef STM32H723xx
   FDCAN_HandleTypeDef *can_handle;  // can句柄
@@ -41,7 +43,6 @@ typedef struct _ {
   void (*can_module_callback)(struct _ *);  // callback needs an instance to tell among registered ones
   void *id;                                 // 使用can外设的模块指针(即id指向的模块拥有此can实例,是父子关系)
 } CANInstance;
-#pragma pack()
 
 /* CAN实例初始化结构体,将此结构体指针传入注册函数 */
 typedef struct {

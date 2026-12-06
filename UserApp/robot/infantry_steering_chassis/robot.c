@@ -47,7 +47,10 @@ static void CalcOffsetAngle() {
     chassis_ctrl_cmd->offset_angle = 0.0f;
     return;
   }
-  angle = (float)rx->gimbal_yaw_angle;
+  // 头部相对底盘的真实朝向 = 大 Yaw 关节角 + 小 Yaw 相对中位的偏角 δ(0.1°)。
+  // δ 由云台板经报文 [14..15] 下发；只跟大 Yaw 时，头被小 Yaw 转出去的那一段
+  // 底盘看不到（大 Yaw 是慢跟随），跟随环输入又小又滞后，表现为 offset 有值但底盘不跟。
+  angle = (float)rx->gimbal_yaw_angle + (float)rx->small_yaw_delta_x10 * 0.1f;
   float delta = angle - YAW_ALIGN_DEG ;
   if (delta > 180.0f) {
     delta -= 360.0f;

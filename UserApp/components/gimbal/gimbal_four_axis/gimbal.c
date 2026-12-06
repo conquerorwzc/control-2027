@@ -29,6 +29,8 @@ static const float kBigYawStallTimeoutMs = 300.0f;
 static uint8_t big_yaw_guard_fault;              // 1 = 已判堵转并停机
 static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
 
+static const float kBigYawFrictionFfMaxNm = 1.0f;  // 前馈力矩安全上限，防止参数写错顶死
+
 static const uint32_t kBigPitchTransitionDurationMs = 800U;  // 两个方向共用的姿态切换时间
 
 static const float kBigPitchRecoveryInsetRad = 0.02f;  // 回位目标进入软限位，给位置环死区留余量
@@ -200,6 +202,47 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
     return AXIS_LIMIT_OK;
 }
 
+/**
+ * @brief 小 Pitch 的 IMU 反馈限位：命令域就是 IMU Pitch，对称窗口 ±limit_rad。
+ *
+ * 和 ApplyAxisLimit() 的编码器窗口串联使用，两者取交集：编码器窗口先夹一次，
+ * 这里再按 IMU 实测夹一次。硬故障判据用实测 IMU 角（不是编码器角），越过
+ * limit + margin 锁存零力矩，回到 ±limit 以内自动恢复，语义与编码器窗口一致。
+ * limit_rad <= 0 视为不限，直接放行（用于整段关闭）。
+ */
+static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float limit_rad, float margin_rad,
+                                            float imu_rad, AxisLimit_State_e *fault, float *target_rad)
+{
+    // 反馈还没就绪、参数没填或 IMU 数据非法时不做判断
+    if (limit_rad <= 0.0f || !(motor->dt > 0.0f) || !isfinite(imu_rad))
+        return AXIS_LIMIT_OK;
+
+    // 硬限位：超过软限位 margin 后锁存零力矩，回到软限位内才恢复
+    if (imu_rad > limit_rad + margin_rad || imu_rad < -limit_rad - margin_rad) {
+        if (*fault == AXIS_LIMIT_OK) {
+            ResetController(&motor->motor_controller);
+            DMMotorStop(motor);
+            LOGERROR("[gimbal] small pitch IMU limit: %.1fdeg (limit=%.1fdeg), motor stopped",
+                     imu_rad * RAD_2_DEGREE, limit_rad * RAD_2_DEGREE);
+        }
+        *fault = AXIS_LIMIT_FAULT;
+        return AXIS_LIMIT_FAULT;
+    }
+
+    if (*fault == AXIS_LIMIT_FAULT) {
+        if (imu_rad <= limit_rad && imu_rad >= -limit_rad) {
+            ResetController(&motor->motor_controller);
+            *fault = AXIS_LIMIT_OK;
+            return AXIS_LIMIT_RECOVERED;
+        }
+        return AXIS_LIMIT_FAULT;
+    }
+
+    // 软限位：直接夹指令，防止在限位外继续累积
+    *target_rad = ClampFloat(*target_rad, -limit_rad, limit_rad);
+    return AXIS_LIMIT_OK;
+}
+
 static void UpdateGimbalLimits(void)
 {
     INS_t *imu = gimbal->gimbal_IMU_data;
@@ -214,15 +257,22 @@ static void UpdateGimbalLimits(void)
     else if (state == AXIS_LIMIT_OK)
         gimbal_ctrl_cmd->yaw = target_rad * RAD_2_DEGREE;
 
-    // 小 Pitch：指令域是 IMU Pitch
+    // 小 Pitch：指令域是 IMU Pitch。先按编码器窗口夹一次，再按 IMU 反馈限位夹一次，取交集。
+    const float imu_pitch_rad = imu->PitchTotalAngle * DEGREE_2_RAD;
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
-        gimbal->small_pitch_motor->measure.total_angle, imu->PitchTotalAngle * DEGREE_2_RAD,
+        gimbal->small_pitch_motor->measure.total_angle, imu_pitch_rad,
         &gimbal->small_pitch_hard_fault, &target_rad);
-    if (state == AXIS_LIMIT_RECOVERED)
-        gimbal_ctrl_cmd->pitch = imu->PitchTotalAngle;
-    else if (state == AXIS_LIMIT_OK)
-        gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
+    if (state != AXIS_LIMIT_FAULT) {
+        if (state == AXIS_LIMIT_RECOVERED)
+            target_rad = imu_pitch_rad;  // 恢复时重同步，避免目标跳变
+        state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
+            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_deg * DEGREE_2_RAD : 0.0f,
+            gimbal->small_pitch_imu_limit_margin_deg * DEGREE_2_RAD, imu_pitch_rad,
+            &gimbal->small_pitch_hard_fault, &target_rad);
+        if (state != AXIS_LIMIT_FAULT)
+            gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
+    }
 }
 //TODO:现在如果运动到限位以外遥控器会无法让他回位，待解决
 static float InterpolateBigPitch(float start_rad, float target_rad, uint32_t duration_ms,
@@ -312,6 +362,49 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
 }
 
 /**
+ * @brief 大 Yaw 摩擦前馈：固定幅值 + 方向，在速度 PID 之后叠加力矩偏移。
+ *
+ * 方向由机器人层按跟随目标的运动方向给出（cmd->big_yaw_friction_dir），
+ * 幅值固定为 magnitude_nm，再用 slew_nm_s 限制变化率：
+ *   - 不再用 tanh(v) 或 tanh(ref) 连续调节。零速附近这类项的斜率是 Tc/eps，
+ *     相当于给速度环额外叠加约 4~12 N*m/(rad/s) 的增益（速度环 Kp 只有 0.6），
+ *     实测会把噪声放大成上电后的低速抖动。
+ *   - 目标静止（dir=0）时不输出，不会在保持遥控杆位时一直推着大 Yaw。
+ * 所有运行参数都是 instance 字段，Ozone 可在线改。
+ */
+static void UpdateBigYawFrictionFeedforward(void)
+{
+    DMMotorInstance *motor = gimbal->big_yaw_motor;
+
+    if (!gimbal->big_yaw_friction_ff_enable ||
+        gimbal->small_yaw_hard_fault != AXIS_LIMIT_OK ||
+        !DaemonIsOnline(motor->daemon) ||
+        !(motor->dt > 0.0f)) {
+        gimbal->big_yaw_friction_ff = 0.0f;
+        return;
+    }
+
+    const float target_ff =
+        (float)gimbal_ctrl_cmd->big_yaw_friction_dir * gimbal->big_yaw_friction_nm;
+
+    // 斜率限制：方向翻转和使能瞬间都是阶跃，限速后不会“弹一下”。
+    const float max_step = fmaxf(gimbal->big_yaw_friction_slew_nm_s, 0.0f) * motor->dt;
+    const float err = target_ff - gimbal->big_yaw_friction_ff;
+    if (err > max_step)
+        gimbal->big_yaw_friction_ff += max_step;
+    else if (err < -max_step)
+        gimbal->big_yaw_friction_ff -= max_step;
+    else
+        gimbal->big_yaw_friction_ff = target_ff;
+
+    if (!isfinite(gimbal->big_yaw_friction_ff))
+        gimbal->big_yaw_friction_ff = 0.0f;
+
+    gimbal->big_yaw_friction_ff =
+        ClampFloat(gimbal->big_yaw_friction_ff, -kBigYawFrictionFfMaxNm, kBigYawFrictionFfMaxNm);
+}
+
+/**
  * @brief 大 Yaw 目标保护：钳住"目标-实测"的领先量，长期顶死则停机锁存。
  * @return 1 = 正常工作，可以下发目标并使能；0 = 已判堵转，调用方应停止下发
  *
@@ -381,6 +474,7 @@ static void StopGimbal(void)
     big_yaw_guard_fault = 0U;
     big_yaw_stall_since_ms = -1.0f;
     gimbal->big_yaw_speed_ff = 0.0f;
+    gimbal->big_yaw_friction_ff = 0.0f;
 }
 
 GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
@@ -394,6 +488,18 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     gimbal->gravity_feedforward.config = gimbal_init_config->gravity_config;
     gimbal->burst_config = gimbal_init_config->burst_config;
+
+    // 大 Yaw 摩擦/突破前馈参数：从机器人层配置拷到 instance，Ozone 之后可直接改写。
+    const BigYawFrictionFeedforward_Init_Config_s *friction_config =
+        &gimbal_init_config->big_yaw_friction_config;
+    gimbal->big_yaw_friction_ff_enable = friction_config->enable;
+    gimbal->big_yaw_friction_nm = friction_config->magnitude_nm;
+    gimbal->big_yaw_friction_slew_nm_s = friction_config->slew_nm_s;
+
+    // 小 Pitch 的 IMU 反馈限位：参数从机器人层拷到 instance，Ozone 之后可直接改写。
+    gimbal->small_pitch_imu_limit_enable = gimbal_init_config->small_pitch_imu_limit.enable;
+    gimbal->small_pitch_imu_limit_deg = gimbal_init_config->small_pitch_imu_limit.limit_deg;
+    gimbal->small_pitch_imu_limit_margin_deg = gimbal_init_config->small_pitch_imu_limit.margin_deg;
 
     // IMU 闭环轴的指令域方向：编码器 total_angle 增大时，IMU 角度增大填 +1，减小填 -1。
     // 标定：POWER_OFF 后手动转动关节，同时观察编码器 total_angle 与 IMU 角度；
@@ -477,6 +583,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     // 让大 Yaw 先跟住"头部在转"这件事，位置环只修残差。
     gimbal->big_yaw_motor->motor_controller.speed_feedforward_ptr = &gimbal->big_yaw_speed_ff;
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
+
+    // 大 Yaw 摩擦/突破前馈：速度 PID 之后叠加 N*m，和 pitch 的 CURRENT_FEEDFORWARD 同一注入点。
+    gimbal->big_yaw_motor->motor_controller.current_feedforward_ptr =
+        &gimbal->big_yaw_friction_ff;
+    gimbal->big_yaw_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
     DMMotorStop(gimbal->small_yaw_motor);
@@ -628,6 +739,7 @@ void GimbalTask(void)
                                      ? 0.0f
                                      : gimbal->gimbal_IMU_data->PitchTotalAngle;
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
+        gimbal->big_yaw_friction_ff = 0.0f;
         // 丢掉旧锁存；若使能时已经在连发档，按当前姿态重新锁存一次
         gimbal->small_pitch_encoder_mode = 0;
         UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
@@ -663,6 +775,10 @@ void GimbalTask(void)
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);
     UpdateBigPitch();
+
+    // 大 Yaw 摩擦/突破前馈：必须在 DMMotorSetPIDRef() 之前刷新，
+    // 驱动会在速度 PID 之后读取 current_feedforward_ptr。
+    UpdateBigYawFrictionFeedforward();
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。
     const uint8_t big_yaw_ok = UpdateBigYawGuard();

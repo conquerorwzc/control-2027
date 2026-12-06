@@ -21,6 +21,30 @@
 // 摇杆主动跟随量，单位 deg/次/摇杆计数；demo 原值 0.0008f，先置 0，follow 跑通后再试。
 // #define YAW_FOLLOW_ROCKER_GAIN 0.0002f
 
+/* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，N*m，速度 PID 之后叠加）：
+ * 固定幅值，方向由跟随目标的运动方向给出（robot.c 按 δ 的符号 + 滞回计算）。
+ * 不再用 tanh(v) / tanh(ref) 连续补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
+ * 实测会把噪声放大成低速抖动；固定方向、固定大小没有这个问题。
+ * 日志粗估低速摩擦 0.45~0.68 N*m，速度环自身已提供一部分，先从 0.15 起。
+ * 所有运行参数在 GimbalInstance 里是 volatile，Ozone 可在线改写做 A/B。 */
+#define BIG_YAW_FRICTION_FF_ENABLE 0
+#define BIG_YAW_FRICTION_NM 0.25f
+#define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
+// 方向滞回：|δ| 超过 ON 才置方向，低于 OFF 才撤销，避免零附近来回切换。
+#define BIG_YAW_FRICTION_DIR_ON_DEG 0.12f
+#define BIG_YAW_FRICTION_DIR_OFF_DEG 0.04f
+
+/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 ±limit。
+ * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
+ *   软限位 —— 目标夹到 ±limit_deg；
+ *   硬故障 —— 实测 IMU 角超过 limit_deg + margin_deg 时零力矩锁存，回到 ±limit_deg 内自动恢复。
+ * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
+ * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
+ *       会把枪口抬高，如果竖直档需要超过 limit_deg，把限位放宽或关闭本项。 */
+#define SMALL_PITCH_IMU_LIMIT_ENABLE 1
+#define SMALL_PITCH_IMU_LIMIT_DEG 45.0f
+#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
+
 // 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
 #define BOARD_TX_ID 0x10
 #define BOARD_RX_ID 0x11
@@ -260,11 +284,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 7.0f,             // N*m/rad，速度误差积分增益
+                            .Ki = 10.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 0.2f,  // N*m，积分输出限幅
+                            .IntegralLimit = 0.1f,  // N*m，积分输出限幅
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
@@ -278,7 +302,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             // .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .DeadBand = 0.0f,              // rad，角度误差死区
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
-                            .IntegralLimit = 0.05f,         // rad/s，积分输出限幅
+                            .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit,  // 无量纲，优化功能位标志
                         },
                 },
@@ -321,6 +345,18 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
     .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
+    .big_yaw_friction_config =
+        {
+            .enable = BIG_YAW_FRICTION_FF_ENABLE,
+            .magnitude_nm = BIG_YAW_FRICTION_NM,
+            .slew_nm_s = BIG_YAW_FRICTION_SLEW_NM_S,
+        },
+    .small_pitch_imu_limit =
+        {
+            .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
+            .limit_deg = SMALL_PITCH_IMU_LIMIT_DEG,
+            .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
+        },
     .gravity_config =
         {
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
@@ -344,13 +380,13 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
         {
-            .Kp = 0.005f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
-            .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
+            .Kp = 0.002f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
+            .Ki = 0.0001f,           // (deg/次)/(deg*s)，偏角积分增益
+            .Kd = 0.0,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
             // .Kp = 0.00f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
             // .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
             // .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            .DeadBand = 0.5f,     // deg，小 Yaw 相对偏角死区
+            .DeadBand = 0.05f,     // deg，小 Yaw 相对偏角死区
             //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
             .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
             .IntegralLimit = 1.0f,  // deg/次，积分输出限幅

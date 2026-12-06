@@ -15,7 +15,10 @@ typedef struct {
     uint8_t switch_right;
     uint8_t super_cap_boost;
     int16_t gimbal_yaw_rate_x100;  // 云台头部 Yaw 角速度，单位 0.01 rad/s，供底盘跟随前馈
-    uint8_t reserved[10];
+    int16_t small_yaw_delta_x10;   // 小 Yaw 相对中位的偏角 δ，单位 0.1°；
+                                   // 与 [8..9] 的大 Yaw 角相加才是"头部相对底盘"的真实朝向。
+                                   // 旧云台固件不发这个字段时读到 0，底盘行为与原来一致。
+    uint8_t reserved[8];
 } GimbalToChassis_s;
 
 typedef struct {
