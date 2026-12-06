@@ -138,7 +138,8 @@ static void SetDjiMotorsEnabled(bool enabled)
 static void WheelTask(const RC_ctrl_t *remote)
 {
     const float max_wheel_speed_deg_s = 55536.0f;
-    const float forward = RemoteAxis(remote->rc.rocker_l1);
+    // 竖直通道按实车接线取反，使左摇杆上推对应前进。
+    const float forward = -RemoteAxis(remote->rc.rocker_l1);
     const float left = RemoteAxis(remote->rc.rocker_l_);
     const float dial = RemoteAxis(remote->rc.dial);
     // 保留拨轮的转向符号，减小中心附近的灵敏度并平滑旋转指令。
