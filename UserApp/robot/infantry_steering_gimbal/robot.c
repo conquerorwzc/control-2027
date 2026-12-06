@@ -111,7 +111,6 @@ static void RemoteControlSet(void)
     {
         gimbal_cmd->big_yaw -=
             YAW_FOLLOW_SIGN * PIDCalculate(&robot->gimbal->yaw_follow, Delta_Yaw(robot->gimbal), 0.0f);
-        gimbal_cmd->big_yaw -= YAW_FOLLOW_ROCKER_GAIN * (float)robot->rc_data[TEMP].rc.rocker_r_;
     }
 }
 

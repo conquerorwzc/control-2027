@@ -3,6 +3,8 @@
 //
 
 #include "gimbal.h"
+#include "bsp_dwt.h"
+#include "bsp_log.h"
 #include "general_def.h"
 #include "ins_task.h"
 #include <math.h>
@@ -11,6 +13,21 @@
 static GimbalInstance *gimbal; //云台实例
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd; // 声明但不初始化
 static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有关
+
+/* ---- 大 Yaw 目标保护 ----
+ * 前馈与跟随都是直接累加 big_yaw 目标，一旦电机被线束/机械挡住，目标会与实测越拉越开，
+ * 位置环就会持续以最大力矩顶死（曾经烧过电机）。这里做两层保护：
+ *   1) 领先量钳位：目标最多领先/落后实测 kBigYawTargetGapMaxDeg；
+ *   2) 堵转判据：背离超过 kBigYawStallGapDeg 且持续 kBigYawStallTimeoutMs 即停机锁存，
+ *      必须把云台重新失能再使能才会恢复。 */
+// 调试开关：0 = 关闭整套大 Yaw 保护（目标不再钳位、不再判堵转）；1 = 启用。
+// 关闭后目标会重新变成无界累加，被挡住就是满力矩堵转，测试请限时并守着电源。
+#define BIG_YAW_GUARD_ENABLE 0
+static const float kBigYawTargetGapMaxDeg = 90.0f;
+static const float kBigYawStallGapDeg = 25.0f;
+static const float kBigYawStallTimeoutMs = 300.0f;
+static uint8_t big_yaw_guard_fault;              // 1 = 已判堵转并停机
+static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
 
 static const uint32_t kBigPitchTransitionDurationMs = 800U;  // 两个方向共用的姿态切换时间
 
@@ -294,6 +311,57 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     DMMotorEnable(motor);
 }
 
+/**
+ * @brief 大 Yaw 目标保护：钳住"目标-实测"的领先量，长期顶死则停机锁存。
+ * @return 1 = 正常工作，可以下发目标并使能；0 = 已判堵转，调用方应停止下发
+ *
+ * @note 调试期间可用 BIG_YAW_GUARD_ENABLE 整段关闭；关闭后前馈/跟随的目标
+ *       会重新变成无界累加，被机械挡住就会满力矩堵转，测试要限时并守着电源。
+ */
+static uint8_t UpdateBigYawGuard(void)
+{
+#if !BIG_YAW_GUARD_ENABLE
+    return 1U;  // 保护已关闭，直接放行
+#else
+    const float measured_deg = gimbal->big_yaw_motor->measure.total_angle * RAD_2_DEGREE;
+    float gap = gimbal_ctrl_cmd->big_yaw - measured_deg;
+
+    // 1) 目标不允许无限领先，钳到实测 ±kBigYawTargetGapMaxDeg
+    if (gap > kBigYawTargetGapMaxDeg) {
+        gimbal_ctrl_cmd->big_yaw = measured_deg + kBigYawTargetGapMaxDeg;
+        gap = kBigYawTargetGapMaxDeg;
+    } else if (gap < -kBigYawTargetGapMaxDeg) {
+        gimbal_ctrl_cmd->big_yaw = measured_deg - kBigYawTargetGapMaxDeg;
+        gap = -kBigYawTargetGapMaxDeg;
+    }
+
+    // 2) 背离不大就当作正常，清计时
+    if (fabsf(gap) <= kBigYawStallGapDeg) {
+        big_yaw_stall_since_ms = -1.0f;
+        return 1U;
+    }
+
+    const float now_ms = DWT_GetTimeline_ms();
+    if (big_yaw_stall_since_ms < 0.0f) {
+        big_yaw_stall_since_ms = now_ms;   // 刚开始背离，先计时
+        return 1U;
+    }
+    if (now_ms - big_yaw_stall_since_ms < kBigYawStallTimeoutMs) {
+        return 1U;                          // 超时未到，继续观察
+    }
+
+    // 3) 持续顶死：停机锁存，等待重新使能
+    if (!big_yaw_guard_fault) {
+        big_yaw_guard_fault = 1U;
+        ResetController(&gimbal->big_yaw_motor->motor_controller);
+        DMMotorStop(gimbal->big_yaw_motor);
+        LOGERROR("[gimbal] big yaw stalled: gap=%.1fdeg, target=%.1fdeg, motor stopped", gap,
+                 gimbal_ctrl_cmd->big_yaw);
+    }
+    return 0U;
+#endif
+}
+
 static void StopGimbal(void)
 {
     ClearPitchFeedforward();
@@ -309,6 +377,10 @@ static void StopGimbal(void)
     }
     gimbal_enabled = 0;
     big_pitch_transition.state = BIG_PITCH_IDLE;
+    // 重新使能时清掉大 Yaw 堵转锁存，让保护逻辑重新计时；速度前馈归零
+    big_yaw_guard_fault = 0U;
+    big_yaw_stall_since_ms = -1.0f;
+    gimbal->big_yaw_speed_ff = 0.0f;
 }
 
 GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
@@ -400,6 +472,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     gimbal->big_yaw_motor = DMMotorInit(big_yaw_config);
     DMMotorStop(gimbal->big_yaw_motor);
+
+    // 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度直接抬高速度环目标，
+    // 让大 Yaw 先跟住"头部在转"这件事，位置环只修残差。
+    gimbal->big_yaw_motor->motor_controller.speed_feedforward_ptr = &gimbal->big_yaw_speed_ff;
+    gimbal->big_yaw_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
     DMMotorStop(gimbal->small_yaw_motor);
@@ -555,6 +632,14 @@ void GimbalTask(void)
 
     // 必须先更新前馈，再计算两轴 PID。
     UpdatePitchFeedforward();
+
+    // 大 Yaw 速度前馈：头部的 Yaw 角速度直接抬高速度环目标(rad/s)，
+    // 让小 Yaw 关节不用去吃"头部正在转"这部分转角；小 Yaw 锁限位时置 0，避免拖着走。
+    gimbal->big_yaw_speed_ff =
+        (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
+            ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2])
+            : 0.0f;
+
     
     // 小轴编码器机械限位；超过硬限位时锁存零力矩。
     UpdateGimbalLimits();
@@ -565,11 +650,15 @@ void GimbalTask(void)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);
     UpdateBigPitch();
 
-    DMMotorSetPIDRef(gimbal->big_yaw_motor, gimbal_ctrl_cmd->big_yaw * DEGREE_2_RAD);
+    // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。
+    const uint8_t big_yaw_ok = UpdateBigYawGuard();
+    if (big_yaw_ok)
+        DMMotorSetPIDRef(gimbal->big_yaw_motor, gimbal_ctrl_cmd->big_yaw * DEGREE_2_RAD);
 
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorEnable(gimbal->small_pitch_motor);
-    DMMotorEnable(gimbal->big_yaw_motor);
+    if (big_yaw_ok)
+        DMMotorEnable(gimbal->big_yaw_motor);
     if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
         DMMotorEnable(gimbal->small_yaw_motor);
 }

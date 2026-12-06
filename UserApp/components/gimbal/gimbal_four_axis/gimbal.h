@@ -10,6 +10,12 @@
 #define UP_ANGLE (0.10f)
 #define DOWN_ANGLE (1.11562538f)
 
+/* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
+ * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；
+ * SIGN 按实车标定（+1/-1），填反会让大 Yaw 反向拖着枪口走。 */
+#define YAW_SPEED_FF_RATIO 0.95f
+#define YAW_SPEED_FF_SIGN (-1.0f)
+
 /* 小 Pitch 反馈源选择（诊断开关）
  * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
  * 1 = 用大小 Pitch 编码器线性叠加折算出一份"语义等于 IMU Pitch(deg) / Gyro[0](rad/s)"的反馈，
@@ -117,6 +123,9 @@ typedef struct {
     float small_pitch_burst_feedforward;  // PID坐标，N*m
     float big_pitch_total_feedforward;    // 重力+连发，供驱动读取
     float small_pitch_total_feedforward;
+    // 大 Yaw 速度前馈：由枪口 IMU 的 Yaw 角速度换算，单位 rad/s，
+    // 通过 SPEED_FEEDFORWARD 叠加到 DM 速度环的目标上（GimbalTask 每周期刷新）。
+    float big_yaw_speed_ff;
     // 小 Pitch 反馈量：由 GimbalTask 每周期刷新，供 OTHER_FEED 指针读取。
     // 平时逐周期镜像 IMU；连发档期间由大小 Pitch 编码器线性叠加并经 offset 变换得到，语义仍等于 IMU Pitch/Gyro[0]。
     float small_pitch_fb_deg;             // 语义 = PitchTotalAngle(deg)
