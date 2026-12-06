@@ -19,7 +19,7 @@
 // 回中方向标定值，只取 +1 / -1：δ 为正时大 Yaw 应朝 +1（同号）方向转。
 #define YAW_FOLLOW_SIGN (+1.0f)
 // 摇杆主动跟随量，单位 deg/次/摇杆计数；demo 原值 0.0008f，先置 0，follow 跑通后再试。
-#define YAW_FOLLOW_ROCKER_GAIN 0.0f
+#define YAW_FOLLOW_ROCKER_GAIN 0.0002f
 
 // 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
 #define BOARD_TX_ID 0x10
@@ -341,9 +341,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
     .Yaw_Follow_PID =
         {
-            .Kp = 0.003f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.0005f,           // (deg/次)/(deg*s)，偏角积分增益
-            .Kd = 0.0002f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
+            .Kp = 0.00f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
+            .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
+            .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
             .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区
             //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
             .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
