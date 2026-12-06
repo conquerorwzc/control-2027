@@ -12,8 +12,8 @@
 #include "bsp_log.h"
 #include "cmsis_os.h"
 #include "user_lib.h"
+#include <math.h>  // tanhf(摩擦前馈)/isfinite(前馈守卫), 不随重力开关
 #if GRAB_GRAVITY_COMP_ENABLE
-#include <math.h>
 #include "arm_gravity_current.h"  // arm_model 生成品拷贝: −τ_g/J2反装/J3÷1.5 已封装在 arm_gravity_hold()
 #endif
 
@@ -28,6 +28,12 @@ static uint32_t joint_feed_ms[GRAB_MOTOR_NUM];   // feed_cnt 最近一次变化�
 #if GRAB_GRAVITY_COMP_ENABLE
 static float grab_grav_scale = GRAB_GRAVITY_COMP_SCALE;
 #endif
+#if GRAB_FRICTION_FF_ENABLE
+static float grab_fric_scale = GRAB_FRICTION_FF_SCALE;   // 摩擦前馈比例(×τc, 0.7~0.9), Ozone 在线可改
+static float grab_fric_v0 = GRAB_FRICTION_FF_V0;         // tanh 线性区宽(电机域 rad/s), Ozone 在线可改
+#endif
+static float prev_cmd[GRAB_MOTOR_NUM];                   // 上一周期 cmd_angle: 速度前馈差分基点(JointTakeover 时对齐)
+static uint32_t vel_dt_cnt;                              // 速度前馈差分 DWT 计时
 
 /* Private function prototypes -----------------------------------------------*/
 static void EnableHandshake(uint8_t idx); // 上电使能握手, 有界阻塞
@@ -36,6 +42,9 @@ static uint8_t JointIsReady(uint8_t idx); // 单轴就绪判定: 最近 GRAB_FRE
 static void JointTakeover(uint8_t idx);   // 单轴接管: 以当前角为目标并恢复输出
 #if GRAB_GRAVITY_COMP_ENABLE
 static void GravityFeedforwardUpdate(void);
+#endif
+#if GRAB_FRICTION_FF_ENABLE
+static void FrictionFeedforwardUpdate(void);
 #endif
 
 /**
@@ -132,6 +141,31 @@ static void GravityFeedforwardUpdate(void)
 }
 #endif
 
+#if GRAB_FRICTION_FF_ENABLE
+/**
+ * @brief 摩擦前馈计算(每周期): τ_ff = fric_scale·τc·tanh(v̂/v0)【电机域】.
+ *        v̂ = 上一周期速度环 ref(SetPIDRef 内角度环输出写入 speed_PID.Ref, 本函数在下发前读取,
+ *        恰为"当前运动意图"方向) —— 勿改用 measure.velocity: 卡住时读 0, 前馈恰在最需要时消失.
+ *        tanh 过零平滑: 保持段小误差附近输出连续, 不像 sign() 在带边颤振; τc 逐台配置(暖机
+ *        巡航拟合), J6/夹爪未实测=0 不补. 并入 grav_ff 总槽(dmmotor.c 在速度环 PID 之后叠加、
+ *        不过 PID 限幅, 扫描遥测 ff 通道同源). 守卫: 离线/非有限 → 仅摩擦项清零(重力不受牵连);
+ *        掉线轴整体被 JointGuard 零力矩路径覆盖, 与本函数正交.
+ */
+static void FrictionFeedforwardUpdate(void)
+{
+    for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
+    {
+        Grab_Joint_s *j = &grab->joint[i];
+        float ff = grab_fric_scale * j->fric_tc *
+                   tanhf(j->motor->motor_controller.speed_PID.Ref / grab_fric_v0);
+        if (!DaemonIsOnline(j->motor->daemon) || !isfinite(ff))
+            ff = 0.0f;
+        j->fric_ff = ff;
+        j->grav_ff += ff;  // 总前馈槽: current_feedforward_ptr 指向处, 发送线程随 final_output 下发
+    }
+}
+#endif
+
 /**
  * @brief 单轴反馈新鲜度观测(每周期调用, 且必须先于同周期的所有 JointIsReady; GrabAnchorEntry 入口也调一次).
  */
@@ -171,6 +205,7 @@ static void JointTakeover(uint8_t idx)
     DMMotorSetRef(j->motor, 0.0f);  // 清 final_output, 使能后新输出算出之前不受旧输出影响
 
     grab_ctrl_cmd->cmd_angle[idx] = MotorToJoint(idx, j->motor->measure.total_angle);  // 将当前位置作为REF，避免跳变
+    prev_cmd[idx] = grab_ctrl_cmd->cmd_angle[idx];  // 速度前馈差分基点对齐, 防接管瞬间差分尖峰
     DMMotorEnable(j->motor);  // 离线回调(DMMotorSetLostStop)/ESTOP 分支置过零力矩, 这里恢复输出
     joint_active[idx] = 1;
     ready_streak[idx] = 0;
@@ -213,6 +248,7 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
         j->q_max = config->joint[i].q_max;
         j->grav_q_offset = config->joint[i].grav_q_offset;
         j->grav_ff_scale = config->joint[i].grav_ff_scale;
+        j->fric_tc = config->joint[i].fric_tc;
         if (j->reduction == 0.0f) LOGERROR("[grab] joint[%d] reduction == 0! MotorToJoint would div-by-0", i);
         if (j->q_max <= j->q_min) LOGINFO("[grab] joint[%d] q_max<=q_min, 行程限位未启用(未标零?)", i);
 #if GRAB_GRAVITY_COMP_ENABLE
@@ -230,6 +266,10 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
             j->motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
         }
 #endif
+        /* 速度前馈槽(全关节, 与重力无关): RUN 分支每周期写 vel_ff = reduction×d(cmd)/dt,
+         * dmmotor.c 在速度环 PID 之前叠加(角度环输出+vel_ff → 速度环 ref), 消巡航 v/Kp_θ 滞后 */
+        j->motor->motor_controller.speed_feedforward_ptr = &j->vel_ff;
+        j->motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
     }
 
     grab = grab_instance;
@@ -265,11 +305,17 @@ void GrabTask()
 #if GRAB_GRAVITY_COMP_ENABLE
     GravityFeedforwardUpdate();  // q 刷新后、下发前更新前馈(先更新前馈再算 PID)
 #endif
+#if GRAB_FRICTION_FF_ENABLE
+    FrictionFeedforwardUpdate();  // 同点: 上一周期速度环 ref 定方向, 并入总前馈槽(先前馈后 PID)
+#endif
 
     switch (grab_ctrl_cmd->grab_mode)
     {
     case GRAB_RUN:
+    {
         // 逐轴门控: 就绪且已接管的轴闭环跟随 cmd_angle, 其余轴零力矩. 某轴掉线不影响其它轴
+        float dt = DWT_GetDeltaT(&vel_dt_cnt);
+        if (dt <= 0.0f) dt = 0.001f;  // 首调/计时异常兜底; ESTOP 久置后首次 dt 巨大 → v_ref≈0 天然安全
         for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
         {
             Grab_Joint_s *j = &grab->joint[i];
@@ -294,11 +340,23 @@ void GrabTask()
             }
 
             if (joint_active[i])
+            {
+                /* 速度前馈: cmd 差分→关节域 v_ref→电机域 vel_ff, dmmotor.c 速度环 PID 前叠加,
+                 * 消巡航 v/Kp_θ 跟随滞后; ref 静止时差分恒 0 自动归零;
+                 * 接管瞬间 prev_cmd 已在 JointTakeover 对齐, 无恢复尖峰 */
+                float v_ref = (grab_ctrl_cmd->cmd_angle[i] - prev_cmd[i]) / dt;  // 关节域 rad/s
+                j->vel_ff = float_constrain(JointToMotor(i, v_ref), -GRAB_VEL_FF_MAX, GRAB_VEL_FF_MAX);
                 DMMotorSetPIDRef(j->motor, JointToMotor(i, grab_ctrl_cmd->cmd_angle[i]));
+            }
             else
+            {
+                j->vel_ff = 0.0f;       // 未接管轴的前馈槽清零(虽不会被解引用, 双保险)
                 DMMotorStop(j->motor);  // 未接管: 零力矩
+            }
+            prev_cmd[i] = grab_ctrl_cmd->cmd_angle[i];  // 差分基点前移(接管/未接管轴都前移)
         }
         break;
+    }
     default:  // GRAB_ESTOP
         for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
         {
@@ -306,6 +364,7 @@ void GrabTask()
             DMMotorStop(j->motor);                  //置ESTOP位，不再输出力矩
             joint_active[i] = 0;                    // 离开 ESTOP 必须经过 GrabAnchorEntry 重新接管
             ready_streak[i] = 0;
+            j->vel_ff = 0.0f;                       // 速度前馈随停(恢复经 JointTakeover 对齐 prev_cmd, 双保险)
 #if GRAB_GRAVITY_COMP_ENABLE
             j->grav_ff = 0.0f;                      // 发送线程 stop_flag 清力矩之外的第二重保险
 #endif

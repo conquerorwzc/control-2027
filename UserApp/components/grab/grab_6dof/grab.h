@@ -21,6 +21,15 @@
 #define GRAB_GRAVITY_COMP_ENABLE 1    /* 编译期总开关: 0=不接入(默认,行为与未加时一致), 1=接入 */
 #define GRAB_GRAVITY_COMP_SCALE  1.0f /* 整体补偿程度 0.0~1.0; 台架 0.3 起步, 1.0=模型全补 */
 
+/* ===== 摩擦前馈 (2026-12-04 全扫描+12-05/06 复扫定案, τc 电机域 N·m 暖机实测值:
+   J2 0.45 / J3 0.65 / J4 0.07 / J5 0.05; J6 未测先 0; 冷机值约再高 30~50% 勿回用) =====
+ * τ_ff = SCALE·τc·tanh(v_ref/V0), v_ref 取速度环 ref 方向 —— 不取测量速度(卡住时读 0 会抖);
+ * SCALE 故意 <1 (0.7~0.9): 永远推不到突破, 最后一段由 P/积分温和补, 防过补偿漂移 */
+#define GRAB_FRICTION_FF_ENABLE 1     /* 编译期总开关: 0=关闭, 行为同未加 */
+#define GRAB_FRICTION_FF_SCALE  0.8f  /* 只发 τc 的 0.7~0.9 倍 */
+#define GRAB_FRICTION_FF_V0     0.05f /* tanh 线性区宽 (电机域 rad/s), |v_ref|=V0 时给 0.76τc */
+#define GRAB_VEL_FF_MAX         6.0f  /* 速度前馈钳位 rad/s【电机域】: 3rad/s×1.5reduction=4.5 上界, 兼防接管瞬间差分尖峰 */
+
 /**
  * @brief 两态状态机, 表示机械臂执行状态
  *        GRAB_ESTOP  急停, 电机零力矩
@@ -63,6 +72,8 @@ typedef struct
     /* --- 重力补偿(GRAB_GRAVITY_COMP_ENABLE 门控, 每关节) --- */
     float grav_q_offset;  // 关节域→模型域零位偏移 rad: q_model = q + 本值; 模型库已按新零点系重建(2026-12-01), 恒 0
     float grav_ff_scale;  // 单关节前馈比例(默认1.0, 0=该关节不补; J1建议0, 底盘水平时其τ_g≈0)
+    /* --- 摩擦前馈(GRAB_FRICTION_FF_ENABLE 门控, 每关节) --- */
+    float fric_tc;        // 电机域库仑摩擦 τc N·m (暖机巡航拟合; 未实测填 0=不补)
 } Grab_Joint_Init_s;
 
 typedef struct
@@ -83,7 +94,10 @@ typedef struct
     float grav_q_offset;  // 关节域→模型域零位偏移 rad (init 拷贝)
     float grav_ff_scale;  // 单关节前馈比例 (init 拷贝)
     float grav_sign;      // 前馈符号 σ=±1, GrabInit 推导: sign(reduction)·ARM_DIR[i], 勿手填
-    float grav_ff;        // 本周期重力前馈 N·m【电机域】, 挂 motor->current_feedforward_ptr
+    float grav_ff;        // 本周期总前馈 N·m【电机域】(重力+摩擦并入), 挂 motor->current_feedforward_ptr
+    float fric_tc;        // 电机域库仑摩擦 τc N·m (init 拷贝)
+    float fric_ff;        // 本周期摩擦前馈单项 N·m【电机域】(并入 grav_ff 前留底, 调参可视)
+    float vel_ff;         // 本周期速度前馈 rad/s【电机域】= reduction×d(cmd_angle)/dt, 挂 speed_feedforward_ptr
     /* 驱动电机实例 */
     DMMotorInstance *motor;
     /* 运行状态 */
