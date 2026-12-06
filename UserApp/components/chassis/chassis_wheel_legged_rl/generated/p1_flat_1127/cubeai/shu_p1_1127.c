@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    shu_p1_1127.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-02T22:26:59+0800
+  * @date    2026-12-06T14:32:41+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -35,14 +35,14 @@
 #define AI_NET_OBJ_INSTANCE g_shu_p1_1127
  
 #undef AI_SHU_P1_1127_MODEL_SIGNATURE
-#define AI_SHU_P1_1127_MODEL_SIGNATURE     "0x9311972bafc5476fae893778e372d136"
+#define AI_SHU_P1_1127_MODEL_SIGNATURE     "0x0b72d7341bce2f55ec64f89f52fbf4d4"
 
 #ifndef AI_TOOLS_REVISION_ID
 #define AI_TOOLS_REVISION_ID     ""
 #endif
 
 #undef AI_TOOLS_DATE_TIME
-#define AI_TOOLS_DATE_TIME   "2026-12-02T22:26:59+0800"
+#define AI_TOOLS_DATE_TIME   "2026-12-06T14:32:41+0800"
 
 #undef AI_TOOLS_COMPILE_TIME
 #define AI_TOOLS_COMPILE_TIME    __DATE__ " " __TIME__
@@ -754,7 +754,7 @@ AI_NETWORK_OBJ_DECLARE(
     1140, NULL, NULL),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_SHU_P1_1127_IN_NUM, &obs_output, &obs_history_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_SHU_P1_1127_OUT_NUM, &actions_output),
-  &_encoder_encoder_0_Gemm_output_0_layer, 0xa60ac706, NULL)
+  &_encoder_encoder_0_Gemm_output_0_layer, 0xde61dc2d, NULL)
 
 #else
 
@@ -774,7 +774,7 @@ AI_NETWORK_OBJ_DECLARE(
   ),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_SHU_P1_1127_IN_NUM, &obs_output, &obs_history_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_SHU_P1_1127_OUT_NUM, &actions_output),
-  &_encoder_encoder_0_Gemm_output_0_layer, 0xa60ac706, NULL)
+  &_encoder_encoder_0_Gemm_output_0_layer, 0xde61dc2d, NULL)
 
 #endif	/*(AI_TOOLS_API_VERSION < AI_TOOLS_API_VERSION_1_5)*/
 
@@ -931,7 +931,7 @@ ai_bool ai_shu_p1_1127_get_info(
       .params            = AI_STRUCT_INIT,
       .activations       = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0xa60ac706,
+      .signature         = 0xde61dc2d,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;
@@ -979,7 +979,7 @@ ai_bool ai_shu_p1_1127_get_report(
       .map_weights       = AI_STRUCT_INIT,
       .map_activations   = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0xa60ac706,
+      .signature         = 0xde61dc2d,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;

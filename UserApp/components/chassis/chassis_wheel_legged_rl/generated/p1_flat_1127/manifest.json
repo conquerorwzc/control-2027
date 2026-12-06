@@ -1,12 +1,10 @@
 {
-  "run": "p1_flat_1127_yaw020",
-  "checkpoint": "model_6600.pt",
-  "checkpoint_step": 6600,
-  "checkpoint_sha256": "a18d779ff1de4a9c25e455c6545fcb0fcc9396a447a2015707b87d6ed9ffc729",
-  "graph": "p1_flat_chassis.onnx",
-  "onnx_sha256": "32c374fdd8fd6f2080177193aa30cf028e580973e77613f513704ef548ecdc56",
-  "task": "p1-flat",
-  "training_git_commit": "448abf0d0b904f392d4f265098040c8a532ace87",
+  "run": "stairs_flat6600",
+  "checkpoint": "model_1800.pt",
+  "checkpoint_step": 1800,
+  "checkpoint_sha256": "bceb553f6d31950a94c942025c1931b543a90be22a5c4dea48733f3d72e37393",
+  "task": "p1-stairs",
+  "training_git_commit": "0dac9e33baf73ee32f1e2055569447b44255850a",
   "observation_version": 4,
   "inputs": {
     "obs": [
@@ -26,8 +24,10 @@
   },
   "dtype": "float32",
   "opset": 17,
-  "inference_validator": "ONNX ReferenceEvaluator vs PyTorch",
-  "comparison_cases": 128,
-  "inference_max_abs_error": 2.086162567138672E-06,
-  "deployment": "inference_only_not_hardware_validated"
+  "inference_validator": "ONNX Runtime vs PyTorch",
+  "comparison_cases": 1300,
+  "inference_max_abs_error": 1.6093254089355469e-06,
+  "deployment": "inference_only_not_hardware_validated",
+  "graph": "p1_flat_chassis.onnx",
+  "onnx_sha256": "1a1b8f6ed3213591284cde63f32d07ef5f76f5048efe1e80acbd12fccc473b1d"
 }

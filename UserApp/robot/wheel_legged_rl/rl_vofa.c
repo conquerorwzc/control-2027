@@ -1,37 +1,55 @@
 #include "rl_vofa.h"
-#include "bsp_dwt.h"
-#include "usart.h"
 #include "vofa.h"
+#include "usart.h"
+#include "cmsis_os.h"
+#include <string.h>
 
-bool RlVofaInit(void)
+static bool ready;
+static float policy[3][12]; // published together; each page begins with the same policy tick
+void RlVofaInit(void)
 {
     huart7.Init.BaudRate = 921600;
-    if (HAL_UART_Init(&huart7) != HAL_OK)
-        return false;
+    if (HAL_UART_Init(&huart7) != HAL_OK) return;
     VOFAInit(&huart7);
-    return true;
+    ready = true;
 }
-
-void RlVofaSend(const ChassisInstance *c, uint32_t control_us)
+void RlVofaPolicy(const ChassisInstance *c, uint32_t read_us)
 {
     static uint16_t seq;
-    const uint16_t tick = seq++;
-    if (huart7.gState != HAL_UART_STATE_READY)
-        return; // Do not overwrite the module's active DMA frame.
-
-    const uint32_t us = (uint32_t)DWT_GetTimeline_us();
     const PolicyState *s = &c->policy.state;
-    // 0..7: tick, timestamp high/low, whole control time (us), mode, vx, wz, height.
-    float f[26] = {tick, us >> 16, us & 0xffffu, control_us, c->chassis_ctrl_cmd.chassis_mode,
-                   s->command[0], s->command[2], s->command[3]};
-    for (unsigned i = 0; i < 6; ++i) {
-        f[8+i] = c->chassis_ctrl_cmd.motor_ref[i];
-        // Same units as reference: hip angle relative to default (rad), wheel speed (rad/s).
-        f[14+i] = i%3 == 2 ? s->velocity_rad_s[i] : s->hip_delta_rad[2*(i/3) + i%3];
+    const float *ref = c->chassis_ctrl_cmd.motor_ref;
+    const float n = ++seq;
+    float pages[3][12] = {
+        {n, c->chassis_ctrl_cmd.chassis_mode, read_us >> 16, read_us & 65535u, s->gyro_rad_s[1],
+         ref[2], ref[5], s->velocity_rad_s[2], s->velocity_rad_s[5], s->command[3], s->command[0], s->command[2]},
+        {n, ref[0], ref[1], ref[3], ref[4], s->hip_delta_rad[0], s->hip_delta_rad[1],
+         s->hip_delta_rad[2], s->hip_delta_rad[3], s->gravity_b[0], s->gravity_b[1], s->gravity_b[2]},
+        {n, c->leg[0].joint_motor[0]->measure.torque, c->leg[0].joint_motor[1]->measure.torque,
+         c->leg[1].joint_motor[0]->measure.torque, c->leg[1].joint_motor[1]->measure.torque,
+         c->leg[0].wheel_motor->measure.real_current, c->leg[1].wheel_motor->measure.real_current}
+    };
+    taskENTER_CRITICAL();
+    memcpy(policy, pages, sizeof(policy));
+    taskEXIT_CRITICAL();
+}
+void RlVofaOff(void)
+{
+    policy[0][1] = CHASSIS_POWER_OFF;
+}
+void RlVofaImu(const INS_t *imu, uint32_t sample_us)
+{
+    static uint16_t seq;
+    if (!ready) return;
+    const uint16_t n = seq++;
+    if (huart7.gState != HAL_UART_STATE_READY) return;
+    const unsigned page = n % 3u;
+    float f[21] = {n, sample_us >> 16, sample_us & 65535u};
+    memcpy(f+3, imu->Gyro, sizeof(imu->Gyro));
+    memcpy(f+6, imu->Accel, sizeof(imu->Accel));
+    memcpy(f+9, policy[page], sizeof(policy[page]));
+    if (page == 2) {
+        memcpy(f+16, imu->q, sizeof(imu->q));
+        f[20] = 6602; // format signature
     }
-    for (unsigned i = 0; i < 3; ++i) {
-        f[20+i] = s->gyro_rad_s[i];
-        f[23+i] = s->gravity_b[i];
-    }
-    VOFAJustFloatSend(f, 26);
+    VOFAJustFloatSend(f, 21);
 }

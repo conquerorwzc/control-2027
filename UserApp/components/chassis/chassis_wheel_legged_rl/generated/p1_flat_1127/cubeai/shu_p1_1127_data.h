@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    shu_p1_1127_data.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-02T22:26:59+0800
+  * @date    2026-12-06T14:32:41+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * Copyright (c) 2026 STMicroelectronics.

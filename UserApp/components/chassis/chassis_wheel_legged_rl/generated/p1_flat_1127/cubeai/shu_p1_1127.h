@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    shu_p1_1127.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-02T22:26:59+0800
+  * @date    2026-12-06T14:32:41+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -23,7 +23,7 @@
 
 /******************************************************************************/
 #define AI_SHU_P1_1127_MODEL_NAME          "shu_p1_1127"
-#define AI_SHU_P1_1127_ORIGIN_MODEL_NAME   "p1_flat_chassis"
+#define AI_SHU_P1_1127_ORIGIN_MODEL_NAME   "p1_stairs_1127_model_1800"
 
 /******************************************************************************/
 #define AI_SHU_P1_1127_ACTIVATIONS_ALIGNMENT   (4)

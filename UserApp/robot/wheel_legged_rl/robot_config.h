@@ -27,7 +27,7 @@ static Chassis_Init_Config_s chassis_init_config = {
     // 零点采用驱动反馈坐标，左髋反馈反向，右髋反馈同向。
     .leg_init_config = {
         [LEFT] = {
-            .offset_rad = {[FRONT] = 1.941244376f, [REAR] = 2.159473959f},
+            .offset_rad = {[FRONT] = 1.941625846f, [REAR] = 2.136967245f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
@@ -64,7 +64,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
             .wheel_motor_config = {
                 .motor_type = M3508,
-                .can_init_config = {.can_handle = &hcan1, .tx_id = 1u},
+                .can_init_config = {.can_handle = &hcan1, .tx_id = 4u},
                 .controller_setting_init_config = {
                     .outer_loop_type = SPEED_LOOP,
                     .close_loop_type = SPEED_LOOP,
@@ -81,7 +81,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
         },
         [RIGHT] = {
-            .offset_rad = {[FRONT] = 1.079872382f, [REAR] = 5.221578185f},
+            .offset_rad = {[FRONT] = 1.081779730f, [REAR] = 5.229208535f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
