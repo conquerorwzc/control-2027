@@ -5,6 +5,13 @@
 /* 电机台数上限; 实际初始化台数由 Grab_Param_s.motor_num 决定(缺席的台不初始化不握手) */
 #define GRAB_MOTOR_NUM 7u
 
+/* 逐轴掉线保护去抖: 未接管的轴需连续就绪该周期数才重新接管(RobotTask 1kHz, 20 -> 20ms).*/
+#define GRAB_READY_DEBOUNCE 20u
+
+/* 反馈新鲜度窗口(ms): 最近该时间内 feed_cnt 有变化(收到新反馈帧)才算就绪.
+ * 台架上若正常操控时也成对出现 "joint[x] lost" / "joint[x] back", 说明总线抖动大于该窗口, 适当放大 */
+#define GRAB_FRESH_MS 10u
+
 /* ===== 重力补偿总配置(参照 gimbal_four_axis 例程 + arm_model 当前装配构型) =====
  * 模型 C 库 = 同目录 arm_gravity_current.h (arm_model 生成品拷贝, τ_hold=−τ_g /
  * J2反装 / J3÷1.5 已封装在 arm_gravity_hold() 内), 前馈经 current_feedforward_ptr
@@ -101,14 +108,18 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config);
 /**
  * @brief 机械臂任务: 两态状态机执行 + 电机下发.
  *        首次调用完成全部电机使能握手并锚定当前位置(非 ESTOP 时); 之后每周期刷新关节反馈 q, 再按 grab_mode 分支.
+ *        RUN 分支逐轴门控: 就绪(最近 GRAB_FRESH_MS 内有新反馈帧 且 state==1)并已接管的轴闭环跟随 cmd_angle;
+ *        掉线的轴零力矩且清积分, 不影响其它轴; 轴回线并连续就绪 GRAB_READY_DEBOUNCE 个周期后,
+ *        以当前位置为目标重新接管(掉线期间对该轴推的目标被丢弃, 不会冲向旧目标).
  *        在 RobotTask 中以固定频率调用.
  */
 void GrabTask();
 
 /**
  * @brief 锚定入口(上电首次运行 / 急停恢复共用): 以当前位置为参考, 无回零动作
- *        enable(翻回 MOTOR_ENALBED, 防 ESTOP 单向门) + cmd_angle := 当前关节角(MotorToJoint 换算)
+ *        逐轴执行: enable(翻回 MOTOR_ENALBED, 防 ESTOP 单向门) + cmd_angle := 当前关节角(MotorToJoint 换算)
  *        (初始误差 0 -> 进闭环瞬间无力矩跳变) + 清积分.
- *        调用后紧挨着写 grab_mode = GRAB_RUN (调用端显式调用, 顺序不可反).
+ *        未就绪(掉线/未使能)的轴跳过并保持零力矩, 回线后由 GrabTask 原地接管.
+ *        调用后紧挨着写 grab_mode = GRAB_RUN(调用端显式调用, 顺序不可反).
  */
 void GrabAnchorEntry();

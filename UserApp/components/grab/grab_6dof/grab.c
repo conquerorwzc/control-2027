@@ -3,6 +3,7 @@
 //   robot 层 : 读遥控 -> 写 grab_ctrl_cmd -> 调 GrabTask        (不碰电机)
 //   组件层   : 读 grab_ctrl_cmd -> 使能握手/锚定/下发            (所有碰电机的代码)
 //   无回零动作: 上电/急停恢复均以锚定时刻的当前位置为参考直接保持
+//   逐轴掉线保护: 某轴掉线只停该轴, 其余轴照常可控; 轴回线时以当前位置重新接管, 丢弃掉线期间推的目标
 //
 
 /* Private includes ----------------------------------------------------------*/
@@ -19,12 +20,20 @@
 /* Private variables ---------------------------------------------------------*/
 static GrabInstance *grab;              // 组件单例, GrabInit 赋值
 static Grab_Ctrl_Cmd_s *grab_ctrl_cmd;  // 指向实例内嵌命令层; robot.c 的同名指针指向同一块内存
+/* 逐轴掉线保护状态: joint_active=1 表示该轴已就绪并已接管(受闭环控制), 0 表示零力矩. */
+static uint8_t joint_active[GRAB_MOTOR_NUM];
+static uint16_t ready_streak[GRAB_MOTOR_NUM];  // 未接管轴的连续就绪周期计数(去抖用)
+static uint32_t joint_feed_cnt[GRAB_MOTOR_NUM];  // 上次观测到的 feed_cnt
+static uint32_t joint_feed_ms[GRAB_MOTOR_NUM];   // feed_cnt 最近一次变化的时刻
 #if GRAB_GRAVITY_COMP_ENABLE
-static float grab_grav_scale = GRAB_GRAVITY_COMP_SCALE;  // 整体补偿程度, 调试器(Ozone)在线可改, 上电默认=宏值
+static float grab_grav_scale = GRAB_GRAVITY_COMP_SCALE;
 #endif
 
 /* Private function prototypes -----------------------------------------------*/
 static void EnableHandshake(uint8_t idx); // 上电使能握手, 有界阻塞
+static void JointFeedWatch(void);         // 每周期观测各轴 feed_cnt 是否变化(就绪判定的依据)
+static uint8_t JointIsReady(uint8_t idx); // 单轴就绪判定: 最近 GRAB_FRESH_MS 内有新反馈帧 且 已使能
+static void JointTakeover(uint8_t idx);   // 单轴接管: 以当前角为目标并恢复输出
 #if GRAB_GRAVITY_COMP_ENABLE
 static void GravityFeedforwardUpdate(void);
 #endif
@@ -47,11 +56,10 @@ static float MotorToJoint(uint8_t i, float theta)
 }
 
 /**
- * @brief 上电使能(首次 GrabTask 调用时每台执行一次, 有界阻塞).
- *        DMMotorInit 里那次 0xFC 可能因电机启动期(1~2s)而丢失, 这里重试直到反馈确认.
+ * @brief 上电使能握手(首次 GrabTask 调用时每台执行一次, 有界阻塞).
  * @note  必须放 GrabTask(RobotTask 内首调)而不是 RobotInit: 中断在 os_task.c:56 __enable_irq 之前全关,
  *        RobotInit 期间读不到反馈帧.
- *        三分支: state==1 确认使能 / ==0 失能但活着, 重发 / 8~E 故障锁存, 先 0xFB 清错
+ *        三分支: state==1 确认使能 / ==0 失能但活着, 继续等保活重使能 / 8~E 故障锁存, 先 0xFB 清错
  */
 static void EnableHandshake(uint8_t idx)
 {
@@ -61,8 +69,7 @@ static void EnableHandshake(uint8_t idx)
 
 
         uint32_t feed_snapshot = motor->feed_cnt;
-        DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);  // 使能帧 0xFC
-        osDelay(10);
+        osDelay(10);  // 使能帧由电机线程保活补发, 这里只等反馈
         if (motor->feed_cnt == feed_snapshot)  // 无反馈: 电机还没启动完/不在线
         {
             osDelay(100);
@@ -80,7 +87,7 @@ static void EnableHandshake(uint8_t idx)
             DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
             osDelay(10);
         }
-        // state==0: 失能但活着, 循环重发 0xFC
+        // state==0: 失能但活着, 等电机线程保活重使能
     }
     LOGERROR("[robot] motor[%d] enable handshake FAILED, go ESTOP", idx);
     grab_ctrl_cmd->grab_mode = GRAB_ESTOP;
@@ -125,21 +132,65 @@ static void GravityFeedforwardUpdate(void)
 }
 #endif
 
-void GrabAnchorEntry()
+/**
+ * @brief 单轴反馈新鲜度观测(每周期调用, 且必须先于同周期的所有 JointIsReady; GrabAnchorEntry 入口也调一次).
+ */
+static void JointFeedWatch(void)
 {
+    uint32_t now = osKernelSysTick();
     for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
     {
-        Grab_Joint_s *j = &grab->joint[i];
+        uint32_t feed = grab->joint[i].motor->feed_cnt;
+        if (feed != joint_feed_cnt[i])
+        {
+            joint_feed_cnt[i] = feed;
+            joint_feed_ms[i] = now;
+        }
+    }
+}
 
-        PIDClear(&j->motor->motor_controller.speed_PID);  // 清上次运行积分, 防 re-arm 跳变
-        PIDClear(&j->motor->motor_controller.angle_PID);
-        DMMotorSetRef(j->motor, 0.0f);       //清除控制器中参与 final_output,防止回到RUN，使能后，新输出计算前受旧输出影响
+/**
+ * @brief 单轴就绪判定: 最近 GRAB_FRESH_MS 内有新反馈帧 且 电机处于已使能态(state==1).
+ */
+static uint8_t JointIsReady(uint8_t idx)
+{
+    Grab_Joint_s *j = &grab->joint[idx];
+    return (uint8_t)((osKernelSysTick() - joint_feed_ms[idx]) <= GRAB_FRESH_MS && j->motor->measure.state == 1);
+}
 
-        DMMotorEnable(j->motor);       //由失能态进到本函数，需要重新使能
-        //将当前位置作为REF，避免跳变
-        grab_ctrl_cmd->cmd_angle[i] = MotorToJoint(i, j->motor->measure.total_angle);
+/**
+ * @brief 单轴接管(锚定入口 / 掉线回线共用): 以当前位置为目标, 清积分后恢复输出.
+ *        初始误差 0 -> 进闭环瞬间无力矩跳变; 该轴掉线期间推的目标在此被丢弃.
+ */
+static void JointTakeover(uint8_t idx)
+{
+    Grab_Joint_s *j = &grab->joint[idx];
+
+    PIDClear(&j->motor->motor_controller.speed_PID);  // 清停控期间残留的积分, 防 re-arm 跳变
+    PIDClear(&j->motor->motor_controller.angle_PID);
+    DMMotorSetRef(j->motor, 0.0f);  // 清 final_output, 使能后新输出算出之前不受旧输出影响
+
+    grab_ctrl_cmd->cmd_angle[idx] = MotorToJoint(idx, j->motor->measure.total_angle);  // 将当前位置作为REF，避免跳变
+    DMMotorEnable(j->motor);  // 离线回调(DMMotorSetLostStop)/ESTOP 分支置过零力矩, 这里恢复输出
+    joint_active[idx] = 1;
+    ready_streak[idx] = 0;
+}
+
+void GrabAnchorEntry()
+{
+    JointFeedWatch();  // 两个调用入口(上电首调/robot.c 恢复仪式)都先用本周期的新鲜度判定
+    for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
+    {
+        if (!JointIsReady(i))  // 掉线/未使能的轴不锚: 保持零力矩, 回线后由 GrabTask 原地接管
+        {
+            joint_active[i] = 0;
+            ready_streak[i] = 0;
+            DMMotorStop(grab->joint[i].motor);
+            LOGWARNING("[robot] anchor joint[%d] skipped: not ready (state=%d)", i, grab->joint[i].motor->measure.state);
+            continue;
+        }
+        JointTakeover(i);
         LOGINFO("[robot] anchor joint[%d] ref=%f", i, grab_ctrl_cmd->cmd_angle[i]);
-
     }
 }
 
@@ -155,6 +206,8 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
     {
         Grab_Joint_s *j = &grab_instance->joint[i];
         j->motor = DMMotorInit(&config->joint[i].motor_config);
+        DMMotorSetLostStop(j->motor, 1);  // 掉线时置零力矩+清积分, 回线后等 JointTakeover 重新锚定再恢复输出
+        joint_feed_ms[i] = osKernelSysTick() - GRAB_FRESH_MS - 1u;  // 还没见过反馈: 先算不新鲜, 等首帧到来
         j->reduction = config->joint[i].reduction;
         j->q_min = config->joint[i].q_min;
         j->q_max = config->joint[i].q_max;
@@ -187,7 +240,8 @@ GrabInstance *GrabInit(Grab_Init_Config_s *config)
 }
 
 /**
- * @brief 机械臂任务: 首调完成使能握手与锚定, 之后刷新关节反馈并按 grab_mode 两态执行
+ * @brief 机械臂任务: 首调完成使能握手与锚定, 之后刷新关节反馈并按 grab_mode 两态执行.
+ *        RUN 分支逐轴门控(掉线保护), 语义见 grab.h GrabTask 注释
  */
 void GrabTask()
 {
@@ -195,9 +249,11 @@ void GrabTask()
     if (first_run)
     {
         for (uint8_t i = 0; i < grab->grab_param.motor_num; i++) EnableHandshake(i);
-        if (grab_ctrl_cmd->grab_mode != GRAB_ESTOP) GrabAnchorEntry();
+        if (grab_ctrl_cmd->grab_mode != GRAB_ESTOP) GrabAnchorEntry();  // 入口自带一次新鲜度观测(握手可能阻塞数秒)
         first_run = 0;
     }
+
+    JointFeedWatch();  // 每周期先观测新鲜度, 再做任何就绪判定
 
     // 关节反馈刷新: 全组件统一在此换算一次
     for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
@@ -213,10 +269,34 @@ void GrabTask()
     switch (grab_ctrl_cmd->grab_mode)
     {
     case GRAB_RUN:
+        // 逐轴门控: 就绪且已接管的轴闭环跟随 cmd_angle, 其余轴零力矩. 某轴掉线不影响其它轴
         for (uint8_t i = 0; i < grab->grab_param.motor_num; i++)
         {
             Grab_Joint_s *j = &grab->joint[i];
-            DMMotorSetPIDRef(j->motor, JointToMotor(i, grab_ctrl_cmd->cmd_angle[i]));
+
+            if (!JointIsReady(i))
+            {
+                if (joint_active[i])  // 掉线边沿: 停控 + 清积分, 此后不再对冻结的反馈算 PID
+                {
+                    LOGWARNING("[grab] joint[%d] lost (state=%d) -> zero torque", i, j->motor->measure.state);
+                    joint_active[i] = 0;
+                    ready_streak[i] = 0;
+                    PIDClear(&j->motor->motor_controller.speed_PID);
+                    PIDClear(&j->motor->motor_controller.angle_PID);
+                    DMMotorSetRef(j->motor, 0.0f);
+                }
+            }
+            else if (!joint_active[i] && ++ready_streak[i] >= GRAB_READY_DEBOUNCE)
+            {
+                // 回线边沿: 连续就绪若干周期才接管(防接触不良反复重锚), 以当前位置为目标
+                LOGINFO("[grab] joint[%d] back (state=%d) -> re-anchor", i, j->motor->measure.state);
+                JointTakeover(i);
+            }
+
+            if (joint_active[i])
+                DMMotorSetPIDRef(j->motor, JointToMotor(i, grab_ctrl_cmd->cmd_angle[i]));
+            else
+                DMMotorStop(j->motor);  // 未接管: 零力矩
         }
         break;
     default:  // GRAB_ESTOP
@@ -224,6 +304,8 @@ void GrabTask()
         {
             Grab_Joint_s *j = &grab->joint[i];
             DMMotorStop(j->motor);                  //置ESTOP位，不再输出力矩
+            joint_active[i] = 0;                    // 离开 ESTOP 必须经过 GrabAnchorEntry 重新接管
+            ready_streak[i] = 0;
 #if GRAB_GRAVITY_COMP_ENABLE
             j->grav_ff = 0.0f;                      // 发送线程 stop_flag 清力矩之外的第二重保险
 #endif

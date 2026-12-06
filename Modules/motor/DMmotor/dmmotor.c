@@ -12,6 +12,9 @@
 static uint8_t idx;
 static DMMotorInstance* dm_motor_instance[DM_MOTOR_CNT];
 static osThreadId dm_task_handle[DM_MOTOR_CNT];
+/* 电机线程保活周期(ms): 离线(100ms 无反馈)或失能(state==0)时补发一次使能帧, 至多按此周期.
+ * 与旧版看门狗回调的重使能节奏一致, 不取更短: 断电总线上少发无效帧, 也不会瞬间绕过电机自身的保护动作 */
+#define DMMOTOR_KEEPALIVE_PERIOD_MS 100u
 /* 两个用于将uint值和float值进行映射的函数,在设定发送值和解析反馈值时使用 */
 static uint16_t float_to_uint(float x, float x_min, float x_max, uint8_t bits) {
   float span = x_max - x_min;
@@ -108,17 +111,28 @@ static void DMMotorDecode(CANInstance* motor_can) {
     measure->total_round++;
   measure->total_angle = measure->total_round * 2.0f * 12.5f + measure->position;
 
-  if (measure->state != 0) {
-    DaemonReload(motor->daemon);
-  }
+  // 任何反馈帧都算在线(含失能 state==0 与故障码 >=8), "是否已使能"由应用层看 measure.state.
+  // 旧逻辑只在 state != 0 时喂狗: 失能但活着的电机会被判离线, 离线回调反复触发
+  DaemonReload(motor->daemon);
 }
 
-// todo: 会跟控制抢，有概率控不了电机
+/**
+ * @brief 离线回调(看门狗线程调用, 掉线期间每 10ms 重复一次).
+ *        默认(stop_on_lost == 0)不做任何事:
+ *        自动重使能改由电机线程保活(DMMotorKeepAlive)完成, 默认行为不变(掉线后回线自动恢复使能).
+ *        stop_on_lost == 1(机械臂等位置机构): 置零力矩 + 清积分. 回线后保持零力矩, 等应用层
+ *        重新确定REF后再 DMMotorEnable, 防止拿断电前的旧目标闭环.
+ */
 static void DMMotorLostCallback(void* motor_ptr) {
-  DMMotorSetMode(DM_CMD_MOTOR_MODE, motor_ptr);
-  osDelay(100);
-  // DWT_Delay(0.0001f);
+  DMMotorInstance* motor = (DMMotorInstance*)motor_ptr;
+  if (!motor->stop_on_lost) return;
+  DMMotorStop(motor);
+  PIDClear(&motor->motor_controller.current_PID);
+  PIDClear(&motor->motor_controller.speed_PID);
+  PIDClear(&motor->motor_controller.angle_PID);
 }
+
+void DMMotorSetLostStop(DMMotorInstance* motor, uint8_t enable) { motor->stop_on_lost = enable ? 1 : 0; }
 
 void DMMotorCaliEncoder(DMMotorInstance* motor) {
   DMMotorSetMode(DM_CMD_ZERO_POSITION, motor);
@@ -213,14 +227,35 @@ void DMMotorSetPIDRef(DMMotorInstance* motor, float ref) {
   motor->motor_controller.final_output = pid_ref;
 }
 
+/**
+ * @brief 保活重使能(仅由电机线程调用): 离线(100ms 无反馈)或失能(state==0)时补发使能帧 0xFC,
+ *        至多每 DMMOTOR_KEEPALIVE_PERIOD_MS 一次.
+ * @param last_tick 该电机线程私有的上次保活时刻(osKernelSysTick)
+ */
+static void DMMotorKeepAlive(DMMotorInstance* motor, uint32_t* last_tick) {
+  if (motor->daemon->temp_count != 0 && motor->measure.state != 0) return;
+  uint32_t now = osKernelSysTick();
+  if ((uint32_t)(now - *last_tick) < DMMOTOR_KEEPALIVE_PERIOD_MS) return;
+  *last_tick = now;
+  DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);
+}
+
 //@Todo: 目前只实现了力控，更多位控PID等请自行添加
 __attribute__((noreturn)) void DMMotorTask(void const* argument) {
   float set;
   DMMotorInstance* motor = (DMMotorInstance*)argument;
   Motor_Control_Setting_s* setting = &motor->motor_settings;
   DM_Motor_Send_s motor_send_mailbox;
+  // 线程私有: 初值回退一个周期, 首个循环即可保活
+  uint32_t last_keepalive_tick = osKernelSysTick() - DMMOTOR_KEEPALIVE_PERIOD_MS;
 
   while (1) {
+    if (motor->daemon->temp_count == 0) {
+      DMMotorKeepAlive(motor, &last_keepalive_tick);
+      osDelay(2);
+      continue;
+    }
+
     set = motor->motor_controller.final_output;
 
     if (setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE) set *= -1;
@@ -275,6 +310,8 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
     motor->motor_can_instance->tx_buff[7] = (uint8_t)(motor_send_mailbox.torque_des);
     CANTransmit(motor->motor_can_instance, 1);
     osDelay(2);
+
+    DMMotorKeepAlive(motor, &last_keepalive_tick);  // 在线但失能(如故障后回到 state==0)时补发使能帧
   }
 }
 

@@ -68,6 +68,7 @@ typedef struct {
   Motor_Working_Type_e stop_flag;
 
   DaemonInstance* daemon;
+  uint8_t stop_on_lost;  // 1: 离线回调置零力矩+清积分, 回线后等应用层重新使能(见 DMMotorSetLostStop)
   uint32_t feed_cnt;
   float dt;
 } DMMotorInstance;
@@ -90,6 +91,8 @@ void DMMotorOuterLoop(DMMotorInstance* motor, Closeloop_Type_e closeloop_type);
 void DMMotorEnable(DMMotorInstance* motor);
 
 void DMMotorStop(DMMotorInstance* motor);
+
+void DMMotorSetLostStop(DMMotorInstance* motor, uint8_t enable);  // 离线时是否置零力矩并清积分(默认 0, 行为与旧版一致)
 
 void DMMotorCaliEncoder(DMMotorInstance* motor);
 
