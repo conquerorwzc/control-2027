@@ -279,9 +279,10 @@ static const float kLiftHomeTorqueLimitNm[4] = {2.0f, 2.0f, 2.0f, 2.0f};
 /// 齿条接近静止时，用于判定该轴触顶的正向反馈力矩阈值。
 static const float kLiftHomeContactTorqueNm[4] = {0.50f, 0.50f, 0.80f, 0.80f};
 
-// 四台侧边电机均连接 CAN3，使用转子角度位置外环和转子角速度内环。
+// 四台牵引电机均连接 CAN3，使用转子角度位置外环和转子角速度内环。
 // 位置环输出转子角速度目标（°/s），速度环输出对应 DJI 电调的电流指令。
-/// 左侧接头机构的 M2006 电机配置，电调 ID 为 1。
+// 左侧两台的电流输出和反馈成对取反，使同组电机使用统一的机构运动方向。
+/// 左侧牵引 M2006，电调 ID 为 1。
 static Motor_Init_Config_s side_left_2006_config = {
     .motor_type = M2006,
     .can_init_config = {.can_handle = &hfdcan3, .tx_id = 1},
@@ -291,12 +292,14 @@ static Motor_Init_Config_s side_left_2006_config = {
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
             .angle_feedback_source = MOTOR_FEED,
             .speed_feedback_source = MOTOR_FEED,
+            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+            .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
         },
-    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f,.MaxOut = 108000.0f},
+    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f, .MaxOut = 108000.0f},
     .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
 };
 
-/// 右侧接头机构的 M2006 电机配置，电调 ID 为 2。
+/// 右侧牵引 M2006，电调 ID 为 2。
 static Motor_Init_Config_s side_right_2006_config = {
     .motor_type = M2006,
     .can_init_config = {.can_handle = &hfdcan3, .tx_id = 2},
@@ -307,11 +310,11 @@ static Motor_Init_Config_s side_right_2006_config = {
             .angle_feedback_source = MOTOR_FEED,
             .speed_feedback_source = MOTOR_FEED,
         },
-    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f,.MaxOut = 108000.0f},
+    .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f, .MaxOut = 108000.0f},
     .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
 };
 
-/// 左侧接头机构的 M3508 电机配置，电调 ID 为 3。
+/// 左侧牵引 M3508，电调 ID 为 3。正常控制以机械后挡块为 0°。
 static Motor_Init_Config_s side_left_3508_config = {
     .motor_type = M3508,
     .can_init_config = {.can_handle = &hfdcan3, .tx_id = 3},
@@ -321,6 +324,8 @@ static Motor_Init_Config_s side_left_3508_config = {
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
             .speed_feedback_source = MOTOR_FEED,
             .angle_feedback_source = MOTOR_FEED,
+            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+            .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
         },
     .controller_param_init_config =
         {
@@ -333,13 +338,14 @@ static Motor_Init_Config_s side_left_3508_config = {
                 },
             .angle_PID =
                 {
-                    .Kp = 4.0f,
+                    .Kp = 10.0f,
+                    .Ki = 2.0f,
                     .MaxOut = 55536.0f,
                 },
         },
 };
 
-/// 右侧接头机构的 M3508 电机配置，电调 ID 为 4。
+/// 右侧牵引 M3508，电调 ID 为 4。正常控制以机械后挡块为 0°。
 static Motor_Init_Config_s side_right_3508_config = {
     .motor_type = M3508,
     .can_init_config = {.can_handle = &hfdcan3, .tx_id = 4},
@@ -361,7 +367,8 @@ static Motor_Init_Config_s side_right_3508_config = {
                 },
             .angle_PID =
                 {
-                    .Kp = 4.0f,
+                    .Kp = 10.0f,
+                    .Ki = 2.0f,
                     .MaxOut = 55536.0f,
                 },
         },

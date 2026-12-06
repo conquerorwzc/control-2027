@@ -1,6 +1,6 @@
 /**
  * @file robot.c
- * @brief 重装底盘台架应用，负责电机注册、遥控使能、麦轮运动、齿条抬升、引导轮及侧边机构控制。
+ * @brief 重装底盘台架应用，负责电机注册、遥控挡位切换、麦轮运动、齿条抬升、引导和牵引控制。
  */
 
 #include <math.h>
@@ -22,7 +22,9 @@ static DJIMotorInstance *side_left_3508;
 static DJIMotorInstance *side_right_3508;
 static DJIMotorInstance *side_left_2006;
 static DJIMotorInstance *side_right_2006;
-static volatile float side_offset_deg[4];  // 相对本次使能位置的转子角度，单位 °，顺序为左2006、右2006、左3508、右3508
+// 牵引位置指令，单位为转子角度 °。顺序为左 2006、右 2006、左 3508、右 3508。
+// 回零后相对各轴零位，3508 找挡块期间相对搜索起点。可由 Ozone 写入正常位置指令。
+static volatile float side_offset_deg[4];
 
 static DMMotorInstance *lift_lf;
 static DMMotorInstance *lift_rf;
@@ -50,7 +52,7 @@ static bool motors_enabled; // 记录四个麦轮的输出状态，在遥控使�
 static float rotate_command;
 
 /**
- * @brief 注册四个麦轮、六个引导和侧边机构电机、四个抬升电机，并初始化遥控接收。
+ * @brief 注册四个麦轮、两个引导电机、四个牵引电机和四个抬升电机，并初始化遥控接收。
  * @details 注册后停止各电机的控制输出，等待周期任务根据遥控状态开放输出。
  *          遥控接收使用 UART5 的 DBUS 接口。
  */
@@ -252,14 +254,15 @@ static bool LiftHomeTask(DMMotorInstance *const motors[4], float dt)
 /**
  * @brief 管理四路抬升回零、共用升降轨迹、前后行程限位与同步纠偏。
  * @param[in] enabled 整机是否允许抬升电机输出。
+ * @param[in] hold_position 右拨杆上档时为 true，冻结共用位置参考并继续闭环保持。
  * @param[in] lift_stick 应用死区后的右摇杆竖直输入。正值伸出齿条，负值收回，零值保持位置目标。
- * @details 四路反馈有效时先完成机械回零。回零后，四轴以上挡块为 0 mm，向下伸出为负位移。
+ * @details 右拨杆在中档且四路反馈有效时进行机械回零。回零后，各轴以上挡块为 0 mm，向下伸出为负位移。
  *          前后组从同一条位移轨迹取得各自的位置参考，伸出时分别停在前侧和后侧软限位。
  *          从全伸位置收回时，后侧先收至前侧软限位，随后四轴沿共用轨迹收回。
  *          纠偏比较每轴相对本组目标的跟踪误差，使前后目标有意保留的位移差不参与纠偏。
  *          失能或反馈不可用时停止四路力矩输出，并重置尚未完成的回零搜索。
  */
-static void LiftTask(bool enabled, float lift_stick)
+static void LiftTask(bool enabled, bool hold_position, float lift_stick)
 {
     DMMotorInstance *const motors[] = {lift_lf, lift_rf, lift_lr, lift_rr};
 
@@ -275,9 +278,11 @@ static void LiftTask(bool enabled, float lift_stick)
         all_ready = motor->measure.state == 1u && DaemonIsOnline(motor->daemon);
     }
 
-    if (!all_ready)
+    // 上档只能保持已建立的零位参考。尚未回零时，切回中档再启动搜索。
+    if (!all_ready || (hold_position && !lift_reference_ready))
     {
         lift_home_started = false;
+        all_ready = false;
     }
     else if (!lift_reference_ready)
     {
@@ -299,9 +304,13 @@ static void LiftTask(bool enabled, float lift_stick)
     // 摇杆回中时采用保持目标或 Ozone 指令，推杆时选取对应的行程端点。
     float target_mm = fmaxf(kLiftRearMinTargetMm, fminf(0.0f, lift_target_mm));
 
-    if (lift_stick > 0.0f)
+    if (hold_position)
     {
-        target_mm = kLiftRearMinTargetMm; // 上推，齿条向下伸出，车身抬高
+        target_mm = lift_ref_mm; // 冻结切档时的位置参考
+    }
+    else if (lift_stick > 0.0f)
+    {
+        target_mm = kLiftRearMinTargetMm; // 上推，齿条向下伸出并抬高车身
     }
     else if (lift_stick < 0.0f)
     {
@@ -371,10 +380,10 @@ static void LiftTask(bool enabled, float lift_stick)
 
 /**
  * @brief 记录两路引导的上电零位，并按右摇杆更新共用角度目标。
- * @param[in] enabled 遥控在线且右拨杆处于中位时为 true。
+ * @param[in] enabled 遥控在线且右拨杆处于上档或中档时为 true。
  * @param[in] guide_stick 应用死区并归一化后的右摇杆横向输入，左推为正，右推为负，回中为零。
  * @details 两路首次都有有效反馈时，分别记录当时的转子角度为各自的零位。
- *          每周期按杆量累加或减小共用角度目标，回中后继续跟踪最后的目标。
+ *          中档每周期按横向杆量推进共用角度目标。上档传入零杆量，继续跟踪切档前的目标。
  *          失能或任一路掉线时停止两路电流输出。恢复使能后沿用已记录的零位和角度目标。
  */
 static void GuideTask(bool enabled, float guide_stick)
@@ -417,59 +426,154 @@ static void GuideTask(bool enabled, float guide_stick)
 }
 
 /**
- * @brief 运行 CAN3 四台侧边电机的位置环，供 Ozone 单轴调试。
- * @param[in] enabled 遥控在线且右拨杆处于中位时为 true。
- * @details 各轴独立处理离线和失能。重新使能且已收到反馈时，记录当前转子角度并清零 Ozone 偏移。
- *          使能期间将 side_offset_deg 中对应的相对角度叠加到起点，得到多圈位置目标，单位 °。
+ * @brief 更新四台牵引电机的角度目标，并完成首次使能回零。
+ * @param[in] enabled 允许牵引电机输出时为 true。
+ * @param[in] stick_2006 横向杆量，左推为正。
+ * @param[in] stick_3508 竖向杆量，上推为正。
+ * @details 首次使能后，两台 2006 各自将当前反馈角记为零位。两台 3508 分别向后寻找机械挡块，
+ *          通过转速和电流反馈确认接触，先到位的一侧先记零。已建立的零位在本次上电期间保留。
+ *          回零完成后，右拨杆上档按杆量增减角度指令，中档保持指令并可用 Ozone 调试。
  */
-static void SideTask(bool enabled)
+static void SideTask(bool enabled, float stick_2006, float stick_3508)
 {
     DJIMotorInstance *const motors[] = {
         side_left_2006, side_right_2006, side_left_3508, side_right_3508,
     };
-    static float start_angle_deg[4];
 
-    for (unsigned int i = 0; i < sizeof(motors) / sizeof(motors[0]); ++i)
+    const float target_rate_3508_deg_s = 2700.0f; // 3508 满杆时的位置目标变化率，单位 °/s
+    const float target_rate_2006_deg_s = 900.0f;  // 2006 满杆时的位置目标变化率，单位 °/s
+    const float home_rate_deg_s = 900.0f;         // 3508 向后搜索时的位置目标变化率，单位 °/s
+    const float home_output_limit = 1500.0f;      // 回零时 C620 电流指令的原始计数幅值上限
+    const float home_timeout_s = 10.0f;           // 单侧一次回零搜索的最长时间，单位 s
+
+    static uint32_t last_tick;
+    static float zero_deg[4]; // 3508 搜索时保存起始角，确认挡块后改存实测零位角
+    static bool zero_recorded[4];
+    // 这两组计时器分别对应左、右 3508。
+    static float home_elapsed_s[2];
+    static float contact_s[2];
+
+    // 失能时也更新时间戳，增量只使用相邻两次任务调用的时间间隔。
+    const float dt = DWT_GetDeltaT(&last_tick);
+
+    for (unsigned int i = 0; i < 4; ++i)
     {
         DJIMotorInstance *motor = motors[i];
+        const bool is_3508 = i >= 2;
 
-        if (!enabled || !DaemonIsOnline(motor->daemon))
+        // 在线且收过完整反馈帧后，才可用该轴反馈记零或闭环控制。
+        if (!enabled || !DaemonIsOnline(motor->daemon) ||
+            motor->motor_can_instance->rx_len != 8u)
         {
+            // 失能或反馈中断时清除未完成的搜索计时，下次允许输出时从当前位置重新开始。
+            if (is_3508 && !zero_recorded[i])
+            {
+                home_elapsed_s[i - 2] = 0.0f;
+                contact_s[i - 2] = 0.0f;
+            }
+
             DJIMotorStop(motor);
             continue;
         }
 
+        PIDInstance *angle_pid = &motor->motor_controller.angle_PID;
+        PIDInstance *speed_pid = &motor->motor_controller.speed_PID;
+
         if (motor->stop_flag == MOTOR_STOP)
         {
-            // 收过反馈后才用当前角度作为使能起点，并清除上一次使能留下的偏移指令。
-            if (motor->motor_can_instance->rx_len != 8u)
-                continue;
+            // 重新允许输出前清除两级 PID 的历史状态。
+            PIDClear(angle_pid);
+            PIDClear(speed_pid);
 
-            start_angle_deg[i] = motor->measure.total_angle;
+            if (!zero_recorded[i])
+            {
+                // 2006 直接将当前位置记零。3508 先用当前位置作为搜索起点。
+                zero_deg[i] = motor->measure.total_angle;
+                side_offset_deg[i] = 0.0f;
+                zero_recorded[i] = !is_3508;
+            }
+        }
+
+        // 进入这里的只有尚未找到后挡块的 3508。
+        if (!zero_recorded[i])
+        {
+            const unsigned int home_index = i - 2;
+
+            if (home_elapsed_s[home_index] >= home_timeout_s)
+            {
+                DJIMotorStop(motor);
+                continue;
+            }
+
+            home_elapsed_s[home_index] += dt;
+
+            // 转速幅值低于 60 °/s 且反馈电流幅值高于 300 原始计数时累计接触时间。
+            // 任一条件断开即清零，要求两个条件连续满足 80 ms。
+            const bool at_stop = fabsf(motor->measure.speed_aps) < 60.0f &&
+                                 fabsf((float)motor->measure.real_current) > 300.0f;
+            contact_s[home_index] = at_stop ? contact_s[home_index] + dt : 0.0f;
+
+            if (contact_s[home_index] < 0.08f)
+            {
+                // 逐周期向负角度推进位置目标，驱动 3508 向后找挡块。
+                side_offset_deg[i] -= home_rate_deg_s * dt;
+
+                // 位置参考接口会立即计算两级 PID，只在本次回零计算中降低速度环输出上限。
+                const float normal_max_out = speed_pid->MaxOut;
+                speed_pid->MaxOut = fminf(normal_max_out, home_output_limit);
+                DJIMotorSetPIDRef(motor, zero_deg[i] + side_offset_deg[i]);
+                speed_pid->MaxOut = normal_max_out;
+                DJIMotorEnable(motor);
+                continue;
+            }
+
+            zero_deg[i] = motor->measure.total_angle;
+            side_offset_deg[i] = 0.0f;
+            zero_recorded[i] = true;
+
+            // 清掉找挡块期间的积分，当周期将目标切换到实测零位。
+            PIDClear(angle_pid);
+            PIDClear(speed_pid);
+            DJIMotorSetPIDRef(motor, zero_deg[i]);
+            continue;
+        }
+
+        const float stick = is_3508 ? stick_3508 : stick_2006;
+        if (stick != 0.0f)
+        {
+            // 杆量乘满杆变化率和周期时长，得到本周期应增减的转子角度。
+            const float rate_deg_s = is_3508 ? target_rate_3508_deg_s : target_rate_2006_deg_s;
+            side_offset_deg[i] += stick * rate_deg_s * dt;
+        }
+
+        // 3508 的零位就是后挡块，下推时目标最多退回 0°。
+        if (is_3508 && side_offset_deg[i] < 0.0f)
+        {
             side_offset_deg[i] = 0.0f;
         }
 
-        DJIMotorSetPIDRef(motor, start_angle_deg[i] + side_offset_deg[i]);
+        DJIMotorSetPIDRef(motor, zero_deg[i] + side_offset_deg[i]);
         DJIMotorEnable(motor);
     }
 }
 
 /**
- * @brief 周期处理遥控使能，并调度麦轮、四路抬升、引导轮和侧边机构控制。
- * @details 遥控在线且右拨杆处于中位时允许输出。左摇杆和拨轮控制麦轮，
- *          右摇杆竖直控制抬升，横向控制引导轮，侧边机构使用 Ozone 的角度偏移。
- *          撤销使能时停止电机输出并清除旋转滤波状态，引导轮仍可在反馈齐全时建立上电零位。
- *          恢复使能时各任务先更新控制目标，再允许对应电机输出。
+ * @brief 根据右拨杆选择右摇杆的控制对象。
+ * @details 上档用右摇杆竖轴控制 3508、横轴控制 2006。已回零的抬升机构和引导轮维持位置参考。
+ *          中档用右摇杆竖轴控制抬升、横轴控制引导，牵引保持位置目标。上档和中档均保留麦轮控制。
+ *          右拨杆下档、拨杆状态无效或遥控离线时，停止各电机输出并清除麦轮的自转滤波值。
  */
 void RobotTask(void)
 {
     const RC_ctrl_t *remote = &remote_data[TEMP];
+    const bool traction_mode = switch_is_up(remote->rc.switch_right);
+    const bool lift_guide_mode = switch_is_mid(remote->rc.switch_right);
 
-    if (!RemoteControlIsOnline() || !switch_is_mid(remote->rc.switch_right))
+    if (!RemoteControlIsOnline() || (!traction_mode && !lift_guide_mode))
     {
-        LiftTask(false, 0.0f);
+        LiftTask(false, false, 0.0f);
         GuideTask(false, 0.0f);
-        SideTask(false);
+        SideTask(false, 0.0f, 0.0f);
 
         if (motors_enabled)
         {
@@ -481,10 +585,24 @@ void RobotTask(void)
         return;
     }
 
+    // 将右摇杆统一为上推为正、左推为正，供两种工作挡位使用。
+    const float vertical = RemoteAxis(remote->rc.rocker_r1);
+    const float horizontal = -RemoteAxis(remote->rc.rocker_r_);
+
     WheelTask(remote);
-    LiftTask(true, RemoteAxis(remote->rc.rocker_r1));
-    GuideTask(true, -RemoteAxis(remote->rc.rocker_r_));
-    SideTask(true);
+
+    if (traction_mode)
+    {
+        LiftTask(true, true, 0.0f);
+        GuideTask(true, 0.0f);
+        SideTask(true, horizontal, vertical);
+    }
+    else
+    {
+        LiftTask(true, false, vertical);
+        GuideTask(true, horizontal);
+        SideTask(true, 0.0f, 0.0f);
+    }
 
     if (!motors_enabled)
     {
