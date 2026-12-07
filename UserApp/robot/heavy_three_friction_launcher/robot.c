@@ -444,19 +444,51 @@ static void BenchUpdateDebug(void) {
   bench_dbg.yaw_target = gimbal_ctrl_cmd->yaw;
   bench_dbg.pitch_target = gimbal_ctrl_cmd->pitch;
 
-  /* 拨盘: 达妙 DM-J4310, 量纲都是达妙自己的(rad / rad/s / N·m), 不用再乘任何系数 */
-  bench_dbg.loader_angle = loader->measure.total_angle;
-  bench_dbg.loader_target = loader_target_rad;
-  bench_dbg.loader_err = loader_target_rad - loader->measure.total_angle;
-  bench_dbg.loader_speed = loader->measure.velocity;
-  bench_dbg.loader_torque = loader->measure.torque;  // 反馈力矩
-  bench_dbg.loader_out = loader->motor_controller.final_output;  // 本帧下发力矩
-  bench_dbg.loader_state = loader->measure.state;    // 达妙状态字: 1=使能, >=8 才是报错
-  bench_dbg.loader_t_mos = (uint8_t)loader->measure.T_Mos;
-  bench_dbg.loader_t_rotor = (uint8_t)loader->measure.T_Rotor;
-  bench_dbg.loader_trim_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-  bench_dbg.loader_trim_target = loader_trim_target_rad;
-  bench_dbg.loader_trim_active = loader_trim_active;
+  /* 拨盘调试: 按实际使用的电机取数 (USE_DM_LOADER=1 达妙, =0 3508), 未初始化时清零 */
+#if USE_DM_LOADER
+  if (loader != NULL) {
+    bench_dbg.loader_angle = loader->measure.total_angle;
+    bench_dbg.loader_target = loader_target_rad;
+    bench_dbg.loader_err = loader_target_rad - loader->measure.total_angle;
+    bench_dbg.loader_speed = loader->measure.velocity;
+    bench_dbg.loader_torque = loader->measure.torque;
+    bench_dbg.loader_out = loader->motor_controller.final_output;
+    bench_dbg.loader_state = loader->measure.state;
+    bench_dbg.loader_t_mos = (uint8_t)loader->measure.T_Mos;
+    bench_dbg.loader_t_rotor = (uint8_t)loader->measure.T_Rotor;
+    bench_dbg.loader_trim_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
+    bench_dbg.loader_trim_target = loader_trim_target_rad;
+    bench_dbg.loader_trim_active = loader_trim_active;
+  } else
+#endif
+  {
+    DJIMotorInstance *ld = (robot->shoot != NULL) ? robot->shoot->loader_motor : NULL;
+    if (ld != NULL) {
+      /* 3508: 角度/转速为 度、度/秒; 电流原始值 ±16384 ↔ ±3A, 再乘 Kt 约 0.18 N·m/A */
+      bench_dbg.loader_angle = ld->measure.total_angle;
+      bench_dbg.loader_target = ld->motor_controller.angle_PID.Ref;
+      bench_dbg.loader_err = ld->motor_controller.angle_PID.Ref - ld->measure.total_angle;
+      bench_dbg.loader_speed = ld->measure.speed_aps;
+      bench_dbg.loader_torque = (float)ld->measure.real_current * (3.0f / 16384.0f) * 0.18f;
+      bench_dbg.loader_out = ld->motor_controller.final_output;
+      bench_dbg.loader_state = 1;
+      bench_dbg.loader_t_mos = 0;
+      bench_dbg.loader_t_rotor = ld->measure.temperature;
+    } else {
+      bench_dbg.loader_angle = 0.0f;
+      bench_dbg.loader_target = 0.0f;
+      bench_dbg.loader_err = 0.0f;
+      bench_dbg.loader_speed = 0.0f;
+      bench_dbg.loader_torque = 0.0f;
+      bench_dbg.loader_out = 0.0f;
+      bench_dbg.loader_state = 0;
+      bench_dbg.loader_t_mos = 0;
+      bench_dbg.loader_t_rotor = 0;
+    }
+    bench_dbg.loader_trim_norm = 0.0f;
+    bench_dbg.loader_trim_target = 0.0f;
+    bench_dbg.loader_trim_active = 0;
+  }
 
   /* 裁判系统 0x0207: 原始弹速 + 在线标志
    * 用 CmdID 判断而不是 robot_id: 台架上主控可能没配机器人 ID(读出来是 0),
