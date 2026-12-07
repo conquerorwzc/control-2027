@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    gimbal.h
 * @author  NeoZeng
@@ -37,8 +37,8 @@ static float last_yaw_cmd = 0.0f;
 
 /* 台架 pitch 硬限位: 目标夹紧 + 越界时强制回中, 保证机械角不越界 */
 #if defined(BENCH_PITCH_LIMIT)
-#define BENCH_PITCH_LIMIT_MAX   (0.0f)
-#define BENCH_PITCH_LIMIT_MIN   (-30.0f)
+#define BENCH_PITCH_LIMIT_MAX   (-145.0f)  /* 新装法: 水平 -180, 最下 -145 */
+#define BENCH_PITCH_LIMIT_MIN   (-180.0f)
 #define BENCH_PITCH_LIMIT_TORQUE (8.0f)   // 越界回拉的最大力矩(N·m)
 #define BENCH_PITCH_LIMIT_K      (1.5f)    // N·m per deg
 #endif
@@ -58,7 +58,8 @@ static float GetPitchGravityFeedforward(void) {
   float k = wref / 0.05f;
   if (k > 1.0f) k = 1.0f;
   if (k < -1.0f) k = -1.0f;
-  return g + f * k;
+  /* C 板换了安装方向: 新角 = -180 - 旧角, 力矩与速度符号都反了, 前馈整体取反 */
+  return -(g + f * k);
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   return pitch_feedforward_scale * arm_cos_f32(pitch_rad);

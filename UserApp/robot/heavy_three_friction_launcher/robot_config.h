@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
@@ -19,8 +19,8 @@
 #endif
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE 0.0f
-#define PITCH_MIN_ANGLE -30.0f
+#define PITCH_MAX_ANGLE -145.0f  /* 新装法: 最下 -145 */
+#define PITCH_MIN_ANGLE -180.0f  /* 新装法: 水平 -180 */
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
 
@@ -175,9 +175,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 0.5f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
+                            .Kp = -0.5f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
                             .Ki = 0.0f,
-                            .Kd = 0.04f,
+                            .Kd = -0.04f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 1.0f,
@@ -185,8 +185,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Kp = 1.0f,
-                            .Ki = 0.3f,  // N·m per (rad/s)/s
+                            .Kp = -1.0f,
+                            .Ki = -0.3f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                             .IntegralLimit = 1.0f,  // N·m
@@ -229,7 +229,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           {                                          \
               .speed_PID =                           \
                   {                                  \
-                      .Kp = 2.0f,                    \
+                      .Kp = 2.5f,                    \
                       .Ki = 0.0f,                    \
                       .Kd = 0.03f,                   \
                       .Improve = PID_Integral_Limit, \
@@ -272,7 +272,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                   },                                                   \
               .speed_PID =                                             \
                   {                                                    \
-                      .Kp = 1.8f,                                      \
+                      .Kp = 2.2f,                                      \
                       .Ki = 0.0f,                                      \
                       .Kd = 0.0f,                                      \
                       .Improve = PID_Integral_Limit | PID_ErrorHandle, \
@@ -349,7 +349,7 @@ static Shoot_Init_Config_s shoot_init_config = {
             .num_per_circle = 6,                           // 拨盘一圈装载量
             .loader_direction = 1,                        // 拨盘旋转方向
             .friction_num = 3,                             // 摩擦轮数量
-            .friction_speed = 25000.0f,                    // 摩擦轮目标转速(速度环量纲是°/s: 25000°/s ≈ 4167rpm)
+            .friction_speed = 28300.0f,                    // 摩擦轮目标转速(速度环量纲是°/s: 25000°/s ≈ 4167rpm)
             // 摩擦轮转速限幅: shoot.c 的 LimitFrictionSpeedAbs 会把目标夹在 [min, max] 之间,
             .friction_speed_min = 20000.0f,                // 下限(°/s)
             .friction_speed_max = 40000.0f,                // 上限(°/s), 别超过电调能到的最高转速
