@@ -345,7 +345,7 @@ static Shoot_Init_Config_s shoot_init_config = {
     .shoot_param =
         {
             .one_bullet_delta_angle = 60.0f,               // 一发弹丸拨盘转动的角度(度)
-            .reduction_ratio_loader = 3591.0f / 187.0f, // M3508 + C620 减速比 19.2:1
+            .reduction_ratio_loader = 100.0f,           // 拨盘减速比 100:1
             .num_per_circle = 6,                           // 拨盘一圈装载量
             .loader_direction = 1,                        // 拨盘旋转方向
             .friction_num = 3,                             // 摩擦轮数量
