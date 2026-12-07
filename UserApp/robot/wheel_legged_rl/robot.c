@@ -19,9 +19,9 @@ static void RemoteControlSet(void)
     float leg_length_m;
     switch (rc->rc.switch_left)
     {
-        case RC_SW_DOWN: leg_length_m = 0.20f; break;
+        case RC_SW_DOWN: leg_length_m = 0.19f; break;
         case RC_SW_MID:  leg_length_m = 0.25f; break;
-        case RC_SW_UP:   leg_length_m = 0.30f; break;
+        case RC_SW_UP:   leg_length_m = 0.33f; break;
         default:
             chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
             return;

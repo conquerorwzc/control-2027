@@ -31,7 +31,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
-                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x01u, .rx_id = 0x11u},
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x03u, .rx_id = 0x13u},
                     .controller_param_init_config = {
                         .angle_PID = {.Kp = 20.8f, .MaxOut = 100.0f},  // 52 / 2.5
                         .speed_PID = {.Kp = 2.5f, .MaxOut = 40.0f},
@@ -47,7 +47,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                 },
                 [REAR] = {
                     .motor_type = J8009P,
-                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x02u, .rx_id = 0x12u},
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x04u, .rx_id = 0x14u},
                     .controller_param_init_config = {
                         .angle_PID = {.Kp = 20.8f, .MaxOut = 100.0f},  // 52 / 2.5
                         .speed_PID = {.Kp = 2.5f, .MaxOut = 40.0f},
@@ -64,7 +64,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
             .wheel_motor_config = {
                 .motor_type = M3508,
-                .can_init_config = {.can_handle = &hcan1, .tx_id = 4u},
+                .can_init_config = {.can_handle = &hcan1, .tx_id = 1u},
                 .controller_setting_init_config = {
                     .outer_loop_type = SPEED_LOOP,
                     .close_loop_type = SPEED_LOOP,
