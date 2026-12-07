@@ -265,14 +265,14 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           {                                                            \
               .angle_PID =                                             \
                   {                                                    \
-                      .Kp = 30.0f,                                     \
+                      .Kp = 35.0f,                                     \
                       .Ki = 0.0f,                                      \
                       .Kd = 0.008f,                                    \
                       .MaxOut = 40000.0f,                              \
                   },                                                   \
               .speed_PID =                                             \
                   {                                                    \
-                      .Kp = 2.5f,                                      \
+                      .Kp = 1.8f,                                      \
                       .Ki = 0.0f,                                      \
                       .Kd = 0.0f,                                      \
                       .Improve = PID_Integral_Limit | PID_ErrorHandle, \

@@ -134,13 +134,21 @@ static void RemoteControlSet(void) {
    * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
    * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
    * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段) */
+  /* 拨杆映射(与 hero_rabbit 一致): 上=停火, 中=单发, 下=连发
+   * 之前这里漏了 load_mode, 拨盘永远停在 LOAD_STOP, 所以不转 */
   if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+    shoot_ctrl_cmd->load_mode = LOAD_STOP;
+    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+  } else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
+    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
+    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
+    shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;      /* 中档: 单发 */
   } else {
     shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
+    shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;     /* 下档: 连发 */
   }
 
   /* 拨盘交给下面的达妙 4310 控制, shoot 这一路永远停 */
