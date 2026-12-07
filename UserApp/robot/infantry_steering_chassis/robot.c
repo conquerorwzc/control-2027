@@ -45,6 +45,7 @@ static void CalcOffsetAngle() {
     //没有双板就不设置
   if (!CANCommIsOnline(can_comm_instance)) {
     chassis_ctrl_cmd->offset_angle = 0.0f;
+    chassis_ctrl_cmd->follow_offset_angle = 0.0f;
     return;
   }
   // 头部相对底盘的真实朝向 = 大 Yaw 关节角 + 小 Yaw 相对中位的偏角 δ(0.1°)。
@@ -59,6 +60,11 @@ static void CalcOffsetAngle() {
   }
   // 双板反馈是云台相对底盘的角度，底盘解算使用底盘相对云台的角度。
   chassis_ctrl_cmd->offset_angle = -delta;
+  // 锁大 Yaw 时只让小 Yaw 回到中位；正常模式保持大小 Yaw 合成角跟随。
+  // offset_angle 仍保留真实头部朝向，仅用于平移坐标转换。
+  chassis_ctrl_cmd->follow_offset_angle = rx->big_yaw_lock_enable
+      ? -(float)rx->small_yaw_delta_x10 * 0.1f
+      : chassis_ctrl_cmd->offset_angle;
 }
 
 /**

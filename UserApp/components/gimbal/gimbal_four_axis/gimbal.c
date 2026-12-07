@@ -14,6 +14,7 @@ static GimbalInstance *gimbal; //云台实例
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd; // 声明但不初始化
 static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有关
 
+
 /* ---- 大 Yaw 目标保护 ----
  * 前馈与跟随都是直接累加 big_yaw 目标，一旦电机被线束/机械挡住，目标会与实测越拉越开，
  * 位置环就会持续以最大力矩顶死（曾经烧过电机）。这里做两层保护：
@@ -28,6 +29,7 @@ static const float kBigYawStallGapDeg = 25.0f;
 static const float kBigYawStallTimeoutMs = 300.0f;
 static uint8_t big_yaw_guard_fault;              // 1 = 已判堵转并停机
 static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
+static float big_yaw_hold_rad;  // 本次使能时记录的大 Yaw 保持角度，单位 rad
 
 static const float kBigYawFrictionFfMaxNm = 1.0f;  // 前馈力矩安全上限，防止参数写错顶死
 
@@ -413,6 +415,7 @@ static void UpdateBigYawFrictionFeedforward(void)
  */
 static uint8_t UpdateBigYawGuard(void)
 {
+#if !BIG_YAW_LOCK_ENABLE
 #if !BIG_YAW_GUARD_ENABLE
     return 1U;  // 保护已关闭，直接放行
 #else
@@ -452,6 +455,22 @@ static uint8_t UpdateBigYawGuard(void)
                  gimbal_ctrl_cmd->big_yaw);
     }
     return 0U;
+#endif
+#else
+    // 固定模式始终检查过大偏差，不受原跟随保护开关影响，也绝不移动锁定目标。
+    // 仅检查本次使能后的偏差；失能期间的位置调整会在下次使能时重新锁存。
+    if (big_yaw_guard_fault)
+        return 0U;
+
+    const float gap = big_yaw_hold_rad - gimbal->big_yaw_motor->measure.total_angle;
+    if (!isfinite(gap) || fabsf(gap) > kBigYawStallGapDeg * DEGREE_2_RAD) {
+        big_yaw_guard_fault = 1U;
+        ResetController(&gimbal->big_yaw_motor->motor_controller);
+        DMMotorStop(gimbal->big_yaw_motor);
+        LOGERROR("[gimbal] big yaw hold error: gap=%.1fdeg, motor stopped", gap * RAD_2_DEGREE);
+        return 0U;
+    }
+    return 1U;
 #endif
 }
 
@@ -579,6 +598,7 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_motor = DMMotorInit(big_yaw_config);
     DMMotorStop(gimbal->big_yaw_motor);
 
+#if !BIG_YAW_LOCK_ENABLE
     // 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度直接抬高速度环目标，
     // 让大 Yaw 先跟住"头部在转"这件事，位置环只修残差。
     gimbal->big_yaw_motor->motor_controller.speed_feedforward_ptr = &gimbal->big_yaw_speed_ff;
@@ -588,6 +608,13 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_motor->motor_controller.current_feedforward_ptr =
         &gimbal->big_yaw_friction_ff;
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
+#else
+    // 固定模式保留编码器角度/速度闭环，但不接入任何大 Yaw 运动前馈。
+    gimbal->big_yaw_motor->motor_settings.feedforward_flag &=
+        ~(SPEED_FEEDFORWARD | CURRENT_FEEDFORWARD);
+    gimbal->big_yaw_speed_ff = 0.0f;
+    gimbal->big_yaw_friction_ff = 0.0f;
+#endif
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
     DMMotorStop(gimbal->small_yaw_motor);
@@ -738,7 +765,13 @@ void GimbalTask(void)
         gimbal_ctrl_cmd->pitch = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
                                      ? 0.0f
                                      : gimbal->gimbal_IMU_data->PitchTotalAngle;
+#if !BIG_YAW_LOCK_ENABLE
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
+#else
+        // 只在使能边沿记录一次；之后推离当前位置时仍会回到本次保持目标。
+        big_yaw_hold_rad = gimbal->big_yaw_motor->measure.total_angle;
+        gimbal_ctrl_cmd->big_yaw = big_yaw_hold_rad * RAD_2_DEGREE;
+#endif
         gimbal->big_yaw_friction_ff = 0.0f;
         // 丢掉旧锁存；若使能时已经在连发档，按当前姿态重新锁存一次
         gimbal->small_pitch_encoder_mode = 0;
@@ -756,12 +789,16 @@ void GimbalTask(void)
     // 必须先更新前馈，再计算两轴 PID。
     UpdatePitchFeedforward();
 
+#if !BIG_YAW_LOCK_ENABLE
     // 大 Yaw 速度前馈：头部的 Yaw 角速度直接抬高速度环目标(rad/s)，
     // 让小 Yaw 关节不用去吃"头部正在转"这部分转角；小 Yaw 锁限位时置 0，避免拖着走。
     gimbal->big_yaw_speed_ff =
         (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
             ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2])
             : 0.0f;
+#else
+    gimbal->big_yaw_speed_ff = 0.0f;
+#endif
 
     
     // 平放档/折下过程：枪口 IMU 俯仰锁 0，遥控俯仰不生效（限位仍在后面做最后夹紧）。
@@ -778,12 +815,22 @@ void GimbalTask(void)
 
     // 大 Yaw 摩擦/突破前馈：必须在 DMMotorSetPIDRef() 之前刷新，
     // 驱动会在速度 PID 之后读取 current_feedforward_ptr。
+#if !BIG_YAW_LOCK_ENABLE
     UpdateBigYawFrictionFeedforward();
+#else
+    gimbal_ctrl_cmd->big_yaw_friction_dir = 0;
+    gimbal->big_yaw_friction_ff = 0.0f;
+#endif
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。
     const uint8_t big_yaw_ok = UpdateBigYawGuard();
-    if (big_yaw_ok)
+    if (big_yaw_ok) {
+#if !BIG_YAW_LOCK_ENABLE
         DMMotorSetPIDRef(gimbal->big_yaw_motor, gimbal_ctrl_cmd->big_yaw * DEGREE_2_RAD);
+#else
+        DMMotorSetPIDRef(gimbal->big_yaw_motor, big_yaw_hold_rad);
+#endif
+    }
 
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorEnable(gimbal->small_pitch_motor);

@@ -631,7 +631,7 @@ static void SendSuperCapCommand(void) {
 /** @brief 带滞回的 yaw 跟随：误差超过 5° 启用，小于 2° 关闭。 */
 static void ApplyFollowControl(float target_angle) {
     const float angle_error =
-        NormalizeAngle180(chassis_ctrl_cmd->offset_angle - target_angle);
+        NormalizeAngle180(chassis_ctrl_cmd->follow_offset_angle - target_angle);
 
     if (fabsf(angle_error) > FOLLOW_START_DEADBAND) {
         follow_enabled = 1U;

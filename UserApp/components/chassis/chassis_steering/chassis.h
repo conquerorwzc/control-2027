@@ -58,6 +58,7 @@ typedef struct
     float wz; // 偏航角速度指令，跟随 PID 会在此基础上叠加反馈
     Chassis_Mode_e chassis_mode;
     float offset_angle; // 底盘相对云台的偏角，顺时针为正，单位：度
+    float follow_offset_angle; // 旋转跟随使用的偏角，单位：度；独立于平移坐标转换
     int chassis_speed_buff;
     uint16_t max_power;  // 经过超电策略处理后的底盘功率预算
     uint8_t SuperCapBoost; // bit0：超电加速请求，bit1：UI 重新初始化触发

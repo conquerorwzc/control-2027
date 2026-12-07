@@ -107,6 +107,7 @@ static void RemoteControlSet(void)
     if (gimbal_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL)
         gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
 
+#if !BIG_YAW_LOCK_ENABLE
     // 双 Yaw 联动（移植自 sentry_gimbal_demo）：小 Yaw 偏角驱动大 Yaw 回中。
     // PIDCalculate(measure=δ, ref=0) 的输出为 -Kp·δ，配合 -= 即 big_yaw += Kp·δ（YAW_FOLLOW_SIGN=+1 时）。
     // 小 Yaw 触发硬限位后会零力矩锁住，偏角不再减小，此时停止累加，避免大 Yaw 一直朝一侧转。
@@ -133,6 +134,10 @@ static void RemoteControlSet(void)
     {
         gimbal_cmd->big_yaw_friction_dir = 0;
     }
+#else
+    // 固定目标由 GimbalTask 管理，禁止小 Yaw 偏角继续累加大 Yaw 目标。
+    gimbal_cmd->big_yaw_friction_dir = 0;
+#endif
 }
 
 /**
@@ -208,6 +213,8 @@ static void BoardCommSend(void)
     transmit_data.value = (int16_t)small_yaw_delta_x10;
     board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
+
+    board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE;
 
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }
