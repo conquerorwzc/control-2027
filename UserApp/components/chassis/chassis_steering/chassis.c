@@ -81,6 +81,10 @@ static float rudder_angle_ref[WHEEL_COUNT];
 static float omega_x[WHEEL_COUNT];
 static float omega_y[WHEEL_COUNT];
 static uint8_t follow_enabled;
+/* 跟随正面选择：只在切入 FOLLOW 的那一拍判一次，两选一（0° 或 180°）。
+ * 小陀螺行驶期间保持不变，避免车头来回翻面。 */
+static float follow_face_deg;
+static Chassis_Mode_e last_chassis_mode = CHASSIS_POWER_OFF;
 
 uint16_t chassis_power_limit = CHASSIS_DEFAULT_NO_REFEREE_POWER; // 当前生效功率上限(W)
 static uint16_t chassis_set_power_limit = CHASSIS_DEFAULT_NO_REFEREE_POWER; // 配置的兜底值
@@ -644,15 +648,22 @@ static void ApplyFollowControl(float target_angle) {
     }
 }
 
+/** @brief 切入 FOLLOW 时选一次正面：取离当前偏角更近的一面（0° 或 180°）。
+ *         两面对称，|offset| ≤ 90° 用现在标定的正面，否则用反面，车体最多转 90°。 */
+static void SelectFollowFace(void) {
+    const float offset = NormalizeAngle180(chassis_ctrl_cmd->offset_angle);
+    follow_face_deg = (fabsf(offset) <= 90.0f) ? 0.0f : 180.0f;
+}
+
 /** @brief 在运动学解算前处理底盘高层模式。 */
 static void ApplyChassisMode(void) {
     switch (chassis_ctrl_cmd->chassis_mode) {
     case CHASSIS_FOLLOW:
-        ApplyFollowControl(0.0f);
+        ApplyFollowControl(follow_face_deg);
         break;
 
     case CHASSIS_FOLLOW_DIAGONAL:
-        ApplyFollowControl(45.0f);
+        ApplyFollowControl(follow_face_deg + 45.0f);
         break;
 
     case CHASSIS_ROTATE:
@@ -725,9 +736,9 @@ static void ChassisReport(void) {
 
     const uint8_t rudder_ready = RuddersReady();
     // wheel/rudder 为在线掩码：bit0..3 = LF/LB/RB/RF，0x0F 表示四个都在线。
-    LOGINFO("[chassis] mode=%d cmd=(%d,%d,%d) v=(%d,%d) off=%d pwr=%dW boost=%d ready=%d wheel=0x%02X rudder=0x%02X",
-            (int)chassis_ctrl_cmd->chassis_mode, (int)chassis_ctrl_cmd->vx, (int)chassis_ctrl_cmd->vy,
-            (int)chassis_ctrl_cmd->wz, (int)chassis_vx, (int)chassis_vy,
+    LOGINFO("[chassis] mode=%d face=%d cmd=(%d,%d,%d) v=(%d,%d) off=%d pwr=%dW boost=%d ready=%d wheel=0x%02X rudder=0x%02X",
+            (int)chassis_ctrl_cmd->chassis_mode, (int)follow_face_deg, (int)chassis_ctrl_cmd->vx,
+            (int)chassis_ctrl_cmd->vy, (int)chassis_ctrl_cmd->wz, (int)chassis_vx, (int)chassis_vy,
             (int)chassis_ctrl_cmd->offset_angle, (int)chassis_power_limit,
             (int)(chassis_ctrl_cmd->SuperCapBoost & 1U), (int)rudder_ready, (unsigned)wheel_online,
             (unsigned)rudder_online);
@@ -852,6 +863,13 @@ void ChassisTask(void) {
     chassis_ctrl_cmd->max_power = chassis_power_limit;
 
     const Chassis_Mode_e mode = chassis_ctrl_cmd->chassis_mode;
+    // 只在切入 FOLLOW 的那一拍重新选正面；ROTATE/FREE 期间保持，避免车头来回翻。
+    if (mode != last_chassis_mode) {
+        if (mode == CHASSIS_FOLLOW || mode == CHASSIS_FOLLOW_DIAGONAL) {
+            SelectFollowFace();
+        }
+        last_chassis_mode = mode;
+    }
     const uint8_t calibrating = mode == CHASSIS_RUDDER_CALIB;
     const uint8_t enable_rudders = mode != CHASSIS_POWER_OFF && !calibrating && RuddersReady();
     if (enable_rudders) {

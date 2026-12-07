@@ -203,7 +203,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             // 下发），即"头部相对底盘"的真实朝向。原先只送大 Yaw 关节角且基本不变，误差恒定
             // 会让底盘持续自转，所以 Kp 一度被挂 0；合成角接上后再按"能跟住且不抖"整定。
             .Kp = 150.0f,
-            .Ki = 0.0f,
+            .Ki = 10.0f,
             .Kd = 0.0f,
             .IntegralLimit = 1000.0f,
             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
