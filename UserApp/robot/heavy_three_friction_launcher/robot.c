@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    robot.c
 * @brief   heavy_three_friction_launcher —— 云台 + 三摩擦轮发射机构台架
@@ -47,6 +47,7 @@
 static DMMotorInstance *loader;      // 拨盘电机实例
 static float loader_target_rad;      // 角度环目标(电机累计角, rad)
 static uint8_t loader_busy;          // 1 = 上一发还没走到位
+static float   loader_start_angle = 0.0f;   /* 触发瞬间的电机总角 */
 static uint32_t loader_step_ms;      // 上一次增加目标的时间戳(连发节拍 / 调试用)
 static uint8_t loader_mode;          // Bench_Loader_Mode_e, 只给 bench_dbg 看
 
@@ -55,6 +56,8 @@ static uint8_t loader_trim_active;    // 1 = 正在接管拨盘角度目标
 static float loader_trim_origin_rad;  // 本次推杆起点的角度(rad)
 static float loader_trim_target_rad;  // 微调目标(rad)
 static uint32_t loader_trim_last_ms;  // 上一次更新时间戳(算目标变化率)
+
+#define LOADER_STEP_DONE_DEG   5000.0f   /* 走满这么多电机角视为这一发完成 */
 
 static RobotInstance *robot;
 
@@ -97,6 +100,7 @@ static float BenchStickNorm(int16_t raw, float deadband) {
  *        每帧把 shoot 的 load_mode 拉回 LOAD_STOP, 让 shoot_standard 只当摩擦轮控制器用
  *        (它内部那只 3508 loader_motor 是占位, 不能给它发角度目标)。
  */
+static void BenchMarkShot(void);
 static void RemoteControlSet(void) {
   /* 上电后还没拿到过在线遥控: 一切保持停机, 不累加云台角、不动电机 */
   if (!bench_rc_ready) return;
@@ -134,21 +138,58 @@ static void RemoteControlSet(void) {
    * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
    * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
    * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段) */
-  /* 拨杆映射(与 hero_rabbit 一致): 上=停火, 中=单发, 下=连发
-   * 之前这里漏了 load_mode, 拨盘永远停在 LOAD_STOP, 所以不转 */
+  /* 摩擦轮开关(上档停, 中/下档转) */
   if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
-  } else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;      /* 中档: 单发 */
   } else {
     shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;     /* 下档: 连发 */
+  }
+
+  /* ---------------- 拨盘: 每帧先置 LOAD_STOP, 再按档位放行 ----------------
+   * 否则上一帧的单发指令会一直留在命令结构体里, 变成自动连发 */
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;
+
+  int16_t stick = rc_data[TEMP].rc.rocker_l1;
+  uint8_t stick_down = (stick <= STICK_DOWN_THRESHOLD);
+  uint8_t stick_up   = (stick >= STICK_UP_THRESHOLD);
+
+  /* 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成, 没走完不放行新触发 */
+  if (loader_busy) {
+    float delta = fabsf(shoot_inst->loader_motor->measure.total_angle - loader_start_angle);
+    if (delta >= LOADER_STEP_DONE_DEG) loader_busy = 0;
+  }
+
+  if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
+    /* 上档 = 停火: 保持 LOAD_STOP, 同时清掉到位阻塞(卡弹时人工复位) */
+    loader_busy = 0;
+  } else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
+    /* 中档 = 单发: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
+    if (stick_down && stick_armed && !loader_busy) {
+      shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
+      BenchMarkShot();
+      stick_armed = 0;
+    }
+  } else {
+    /* 下档 = 连发: 按住向下持续给连发, 节拍由 shoot.c 的 dead_time 控制 */
+    if (stick_down && !loader_busy) {
+      shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
+      BenchMarkShot();
+    }
+  }
+
+  /* 左摇杆上推 = 退一发(非停火档), 和单发共用回中锁 */
+  if (!switch_is_up(rc_data[TEMP].rc.switch_left) && stick_up && stick_armed && !loader_busy) {
+    shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
+    BenchMarkShot();
+    stick_armed = 0;
+  }
+
+  /* 摇杆回中 -> 解锁下一次触发 */
+  if (stick > STICK_RELEASE_THRESHOLD && stick < STICK_UP_RELEASE_THRESHOLD) {
+    stick_armed = 1;
   }
 
   /* 拨盘交给下面的达妙 4310 控制, shoot 这一路永远停 */
@@ -344,6 +385,15 @@ static void EmergencyHandler(void) {
       last_state = 1;
     }
   }
+}
+
+/**
+ * @brief 标记"已放行一发", 记录起始角度, 用于到位门限
+ */
+static void BenchMarkShot(void) {
+  if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
+  loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
+  loader_busy = 1;
 }
 
 void RobotInit() {
