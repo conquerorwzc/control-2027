@@ -254,6 +254,10 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           },                                         \
   })
 
+/* 拨盘电机选择: 1 = 达妙 DM(台架调试用, robot.c 的 BenchLoaderTask 驱动)
+ *               0 = 原 DJI M3508 + C620, 由 shoot_standard 组件正常控制 */
+#define USE_DM_LOADER 0
+
 // ===============拨盘===============
 #define LOADER_MOTOR_CONFIG(handle, id, direction)                     \
   ((Motor_Init_Config_s){                                              \
@@ -341,7 +345,7 @@ static Shoot_Init_Config_s shoot_init_config = {
     .shoot_param =
         {
             .one_bullet_delta_angle = 60.0f,               // 一发弹丸拨盘转动的角度(度)
-            .reduction_ratio_loader = 100.0f,              // 已不参与实际控制(拨盘换 4310 后由 robot.c 直接驱动), 占位电机沿用原值
+            .reduction_ratio_loader = 3591.0f / 187.0f, // M3508 + C620 减速比 19.2:1
             .num_per_circle = 6,                           // 拨盘一圈装载量
             .loader_direction = 1,                        // 拨盘旋转方向
             .friction_num = 3,                             // 摩擦轮数量
@@ -368,5 +372,5 @@ static Shoot_Init_Config_s shoot_init_config = {
      * 占位项挂 CAN1 id 4(0x200 组帧第 4 字节), 台架上没有这只电机, 收不到反馈 -> 守护进程
      * 判离线, 输出恒为 0, 对总线和另外三只摩擦轮没有影响.
      * robot.c 每帧都把 load_mode 拉回 LOAD_STOP, 保证不会给占位电机下发角度目标. */
-    .loader_motor_config = LOADER_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_NORMAL),
+    .loader_motor_config = LOADER_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_NORMAL),   // 3508 拨盘, CAN id 4
 };

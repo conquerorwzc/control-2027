@@ -144,7 +144,9 @@ static void RemoteControlSet(void) {
   }
 
   /* 拨盘交给下面的达妙 4310 控制, shoot 这一路永远停 */
-  shoot_ctrl_cmd->load_mode = LOAD_STOP;
+#if USE_DM_LOADER
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
+#endif
 }
 
 /**
@@ -154,6 +156,7 @@ static void RemoteControlSet(void) {
  *        偏移是相对量, 每次推杆都从当前实际角重新取起点, 所以反复推不会越积越远
  */
 static void BenchLoaderTrim(uint32_t now, float angle) {
+  if (loader == NULL) return;
   float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
   /* 微调行程/爬升率都以"拨盘角度"给, 乘传动比换成电机角(rad) */
   float limit = LOADER_TRIM_MAX_OFFSET_DEG * DM_LOADER_REDUCTION * DEGREE_2_RAD;
@@ -210,6 +213,7 @@ static void BenchLoaderTrim(uint32_t now, float angle) {
  *        拨盘真正的输出由这里覆盖(占位电机和 4310 是两个完全不同的实例)。
  */
 static void BenchLoaderTask(void) {
+  if (loader == NULL) return;
   uint32_t now = DWT_GetTimeline_ms();
   float angle = loader->measure.total_angle;
   uint8_t sw = rc_data[TEMP].rc.switch_left;
@@ -239,7 +243,9 @@ static void BenchLoaderTask(void) {
      * 拨盘停在原地(角度环误差 0), 左右推杆才微调。
      * 停火档同时当作卡弹的人工复位: 清掉到位阻塞, 切回单发/连发可以直接打。 */
     loader_busy = 0;
+#if USE_DM_LOADER
     BenchLoaderTrim(now, angle);
+#endif
     loader_mode = (loader_trim_active || BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND) != 0.0f)
                       ? BENCH_LOADER_TRIM
                       : BENCH_LOADER_IDLE;
@@ -310,7 +316,9 @@ static void EmergencyHandler(void) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
+  #if USE_DM_LOADER
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
+#endif
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
     loader_busy = 0;
     /* 掉线期间可能有人手动掰过云台, 重新上线时用当前 IMU 角重新初始化目标角,
@@ -352,7 +360,9 @@ void RobotInit() {
   /* ---------------- 拨盘: 达妙 DM-J4310 ----------------
    * 注册在这里, os_task.c 里紧接着 RobotInit() 调用的 DMMotorTaskInit() 才会给它建发送任务。
    * 初始化后目标 = 当前角度, 上电不会动; 遥控在线之前由 BenchLoaderTask() 卸力。 */
+#if USE_DM_LOADER
   loader = DMMotorInit(&dm_loader_motor_config);
+#endif
   loader_target_rad = loader->measure.total_angle;
   loader_trim_target_rad = loader_target_rad;
 
@@ -373,7 +383,9 @@ void RobotInit() {
    * 避免刚上电、DBUS 还没数据时就先给电机下指令 */
   shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
   shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-  shoot_ctrl_cmd->load_mode = LOAD_STOP;
+#if USE_DM_LOADER
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
+#endif
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
 
   /* 拨盘微调的计时基准, 避免上电瞬间就触发一次周期重设 */
@@ -482,7 +494,9 @@ void RobotTask() {
   RobotCMDTask();
   GimbalTask();          // 云台: IMU 反馈, 目标角已经在 RemoteControlSet 里累加好
   ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
+#if USE_DM_LOADER
   BenchLoaderTask();     // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
+#endif
   BenchUpdateDebug();
 }
 
