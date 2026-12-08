@@ -102,7 +102,7 @@ typedef struct
     PIDInstance angle_PID;
 
     float pid_ref;      // 将会作为每个环的输入和输出顺次通过串级闭环
-    float final_output; // pid计算最后的输出，或者说最内环pid计算的输出
+    volatile float final_output; // 控制侧写入，电机发送任务读取
 } Motor_Controller_s;
 
 /* 电机类型枚举 */
@@ -121,6 +121,31 @@ typedef enum
     J4310M,
     J6216P,
     J6248P,
+    J3507,
+    J4310_48V,
+    J4340_48V,
+    J6006,
+    J8006,
+    J8009,
+    J10010L,
+    J10010,
+    H3510,
+    G6220,
+    JH11,
+    J4310P,
+    J4340P,
+    J6216L,
+    J8520P,
+    J10422P,
+    JH14,
+    JH17,
+    JH20,
+    H55,
+    H65,
+    G8518,
+    D5730,
+    S2325,
+    S3519,
 } Motor_Type_e;
 
 /**
