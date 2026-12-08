@@ -119,8 +119,8 @@ static void RemoteControlSet(void) {
   }
 
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-  gimbal_ctrl_cmd->yaw += -YAW_STICK_STEP_DEG * (float)rc_data[TEMP].rc.rocker_r_;
-  gimbal_ctrl_cmd->pitch += PITCH_STICK_STEP_DEG * (float)rc_data[TEMP].rc.rocker_r1;
+  gimbal_ctrl_cmd->yaw += (-0.004f) * (float)rc_data[TEMP].rc.rocker_r_;
+  gimbal_ctrl_cmd->pitch += (-0.00008f)   * (float)rc_data[TEMP].rc.rocker_r1;
 
   if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
     gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
@@ -558,121 +558,6 @@ void RobotInit() {
   gimbal_target_init = 0;
 }
 
-/**
- * @brief 调试快照: 每帧刷新 bench_dbg, Ozone / watch 里看这一个结构就够
- */
-static void BenchUpdateDebug(void) {
-  DJIMotorInstance *yaw = robot->gimbal->yaw_motor;
-  DJIMotorInstance *pitch = robot->gimbal->pitch_motor;
-
-  bench_dbg.rc_online = RemoteControlIsOnline();
-  bench_dbg.sw_left = rc_data[TEMP].rc.switch_left;
-  bench_dbg.sw_right = rc_data[TEMP].rc.switch_right;
-  bench_dbg.rocker_l1 = rc_data[TEMP].rc.rocker_l1;
-  bench_dbg.rocker_l_ = rc_data[TEMP].rc.rocker_l_;
-  bench_dbg.rocker_r_ = rc_data[TEMP].rc.rocker_r_;
-  bench_dbg.rocker_r1 = rc_data[TEMP].rc.rocker_r1;
-  bench_dbg.dial = rc_data[TEMP].rc.dial;
-  bench_dbg.stick_armed = stick_armed;
-  bench_dbg.loader_mode = loader_mode;
-  bench_dbg.loader_busy = loader_busy;
-
-  /* 云台: 反馈已经切回 IMU, 这里直接给 IMU 的绝对角和陀螺(°/s), 目标角也放出来好对比 */
-  bench_dbg.yaw_angle = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
-  bench_dbg.pitch_angle = robot->gimbal->gimbal_IMU_data->Pitch;
-  bench_dbg.yaw_speed = robot->gimbal->gimbal_IMU_data->Gyro[2] * RAD_2_DEGREE;
-  bench_dbg.pitch_speed = robot->gimbal->gimbal_IMU_data->Gyro[0] * RAD_2_DEGREE;
-  /* 云台输出: yaw 是 GM6020(电流原始值 -> N·m); pitch 可能是 GM6020 也可能是达妙 */
-  bench_dbg.yaw_torque = (float)yaw->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
-  if (robot->gimbal->pitch_dm_motor != NULL) {
-    /* 达妙: 反馈力矩已经是 N·m, 输出也是 N·m */
-    bench_dbg.pitch_torque = robot->gimbal->pitch_dm_motor->measure.torque;
-    bench_dbg.pitch_out = robot->gimbal->pitch_dm_motor->motor_controller.final_output;
-  } else if (pitch != NULL) {
-    /* GM6020: 反馈电流 ±16384 ↔ ±3A, 再乘 0.741 N·m/A, 满量程 ±2.22 N·m */
-    bench_dbg.pitch_torque = (float)pitch->measure.real_current * GM6020_CURRENT_2_AMP * GM6020_TORQUE_CONST;
-    bench_dbg.pitch_out = pitch->motor_controller.final_output;
-  } else {
-    bench_dbg.pitch_torque = 0.0f;
-    bench_dbg.pitch_out = 0.0f;
-  }
-  bench_dbg.yaw_target = gimbal_ctrl_cmd->yaw;
-  bench_dbg.pitch_target = gimbal_ctrl_cmd->pitch;
-
-  /* 拨盘调试: 按实际使用的电机取数 (USE_DM_LOADER=1 达妙, =0 3508), 未初始化时清零 */
-#if USE_DM_LOADER
-  if (loader != NULL) {
-    bench_dbg.loader_angle = loader->measure.total_angle;
-    bench_dbg.loader_target = loader_target_rad;
-    bench_dbg.loader_err = loader_target_rad - loader->measure.total_angle;
-    bench_dbg.loader_speed = loader->measure.velocity;
-    bench_dbg.loader_torque = loader->measure.torque;
-    bench_dbg.loader_out = loader->motor_controller.final_output;
-    bench_dbg.loader_state = loader->measure.state;
-    bench_dbg.loader_t_mos = (uint8_t)loader->measure.T_Mos;
-    bench_dbg.loader_t_rotor = (uint8_t)loader->measure.T_Rotor;
-    bench_dbg.loader_trim_norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-    bench_dbg.loader_trim_target = loader_trim_target_rad;
-    bench_dbg.loader_trim_active = loader_trim_active;
-  } else
-#endif
-  {
-    DJIMotorInstance *ld = (robot->shoot != NULL) ? robot->shoot->loader_motor : NULL;
-    if (ld != NULL) {
-      /* 3508: 角度/转速为 度、度/秒; 电流原始值 ±16384 ↔ ±3A, 再乘 Kt 约 0.18 N·m/A */
-      bench_dbg.loader_angle = ld->measure.total_angle;
-      bench_dbg.loader_target = ld->motor_controller.angle_PID.Ref;
-      bench_dbg.loader_err = ld->motor_controller.angle_PID.Ref - ld->measure.total_angle;
-      bench_dbg.loader_speed = ld->measure.speed_aps;
-      bench_dbg.loader_torque = (float)ld->measure.real_current * (3.0f / 16384.0f) * 0.18f;
-      bench_dbg.loader_out = ld->motor_controller.final_output;
-      bench_dbg.loader_state = 1;
-      bench_dbg.loader_t_mos = 0;
-      bench_dbg.loader_t_rotor = ld->measure.temperature;
-    } else {
-      bench_dbg.loader_angle = 0.0f;
-      bench_dbg.loader_target = 0.0f;
-      bench_dbg.loader_err = 0.0f;
-      bench_dbg.loader_speed = 0.0f;
-      bench_dbg.loader_torque = 0.0f;
-      bench_dbg.loader_out = 0.0f;
-      bench_dbg.loader_state = 0;
-      bench_dbg.loader_t_mos = 0;
-      bench_dbg.loader_t_rotor = 0;
-    }
-    bench_dbg.loader_trim_norm = 0.0f;
-    bench_dbg.loader_trim_target = 0.0f;
-    bench_dbg.loader_trim_active = 0;
-  }
-
-  /* 裁判系统 0x0207: 原始弹速 + 在线标志
-   * 用 CmdID 判断而不是 robot_id: 台架上主控可能没配机器人 ID(读出来是 0),
-   * 但只要有帧进来 CmdID 就会被刷新, 这样不会误判成"离线" */
-  bench_dbg.referee_online = (robot->referee_data->CmdID != 0) ? 1 : 0;
-  bench_dbg.bullet_speed = robot->referee_data->ShootData.initial_speed;
-  /* 裁判只在发弹后刷新弹速, 没发弹时是 0, 所以另外存一个"最近一次有效值" */
-  if (bench_dbg.bullet_speed > 0.1f) {
-    bench_dbg.bullet_speed_hold = bench_dbg.bullet_speed;
-  }
-
-  for (int i = 0; i < FRICTION_NUM; i++) {
-    bench_dbg.fric_ref[i] = shoot_inst->friction_motor[i]->motor_controller.pid_ref;
-    bench_dbg.fric_out[i] = shoot_inst->friction_motor[i]->motor_controller.final_output;
-    bench_dbg.fric_stop[i] = (shoot_inst->friction_motor[i]->stop_flag == MOTOR_STOP) ? 1 : 0;
-    bench_dbg.fric_speed[i] = shoot_inst->friction_motor[i]->measure.speed_aps;
-    bench_dbg.fric_current[i] = shoot_inst->friction_motor[i]->measure.real_current;
-    bench_dbg.fric_temp[i] = shoot_inst->friction_motor[i]->measure.temperature;
-
-    /* 轮面线速度 = |°/s| * (π/180) * R / i, 目标侧用同样换算方便对比 */
-    bench_dbg.fric_v[i] =
-        fabsf(bench_dbg.fric_speed[i]) / FRICTION_GEAR_RATIO * BENCH_DEG2RAD * FRICTION_WHEEL_RADIUS_M;
-    bench_dbg.fric_v_ref[i] =
-        fabsf(bench_dbg.fric_ref[i]) / FRICTION_GEAR_RATIO * BENCH_DEG2RAD * FRICTION_WHEEL_RADIUS_M;
-    /* 跟踪比: |实际| / |目标|, 目标为 0(停火)时置 0 避免除零 */
-    bench_dbg.fric_track[i] =
-        (fabsf(bench_dbg.fric_ref[i]) > 1.0f) ? fabsf(bench_dbg.fric_speed[i]) / fabsf(bench_dbg.fric_ref[i]) : 0.0f;
-  }
-}
 
 /* 台架控制指令: 只处理遥控映射、急停, 不涉及底盘 */
 static void RobotCMDTask(void) {
@@ -683,7 +568,7 @@ static void RobotCMDTask(void) {
   /* 把裁判测到的弹速喂给发射模块. 现在 bullet_speed_mode = DISABLE_BULLET_SPEED,
    * 这个值只用于观察; 以后要做弹速闭环, 把它改成 ENABLE_BULLET_SPEED 即可,
    * 但注意裁判弹速要发弹之后才有数, 上电第一发之前是 0 */
-  shoot_ctrl_cmd->initial_speed = bench_dbg.bullet_speed_hold;
+  shoot_ctrl_cmd->initial_speed = 0.0f;   /* 弹速闭环未启用(调试快照已删除) */
 }
 
 void RobotTask() {
@@ -704,7 +589,6 @@ void RobotTask() {
 #if USE_DM_LOADER
   BenchLoaderTask();     // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
 #endif
-  BenchUpdateDebug();
 }
 
 RobotInstance *getRobot() {
