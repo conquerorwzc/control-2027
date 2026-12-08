@@ -18,7 +18,7 @@ typedef struct {
     int16_t small_yaw_delta_x10;   // 小 Yaw 相对中位的偏角 δ，单位 0.1°；
                                    // 与 [8..9] 的大 Yaw 角相加才是"头部相对底盘"的真实朝向。
                                    // 旧云台固件不发这个字段时读到 0，底盘行为与原来一致。
-    uint8_t big_yaw_lock_enable;  // [16]：1 = 锁大 Yaw，底盘仅跟随小 Yaw 中位；0 = 正常跟随
+    uint8_t big_yaw_lock_enable;  // [16]：1 = 锁大 Yaw，底盘正面跟随当前枪口；0 = 正常跟随
     uint8_t reserved[7];
 } GimbalToChassis_s;
 

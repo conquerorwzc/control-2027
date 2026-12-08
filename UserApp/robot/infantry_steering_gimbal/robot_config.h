@@ -393,6 +393,29 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Improve =
                 PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,  // 无量纲，优化功能位标志
         },
+    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用，不影响正常联动参数。
+    // 初值与原大 Yaw 串级环一致，锁定硬度与阻尼在此单独整定。
+    .big_yaw_lock_angle_PID =
+        {
+            .Kp = 20.0f,                    // 1/s，角度误差(rad)到目标速度(rad/s)
+            .Ki = 0.0f,                     // 1/s^2，角度误差积分增益
+            .Kd = 0.0f,                     // 无量纲，角度误差微分增益
+            .DeadBand = 0.0f,               // rad，角度误差死区
+            .MaxOut = 25.0f,                // rad/s，目标速度限幅
+            .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
+            .Improve = PID_Integral_Limit,
+        },
+    .big_yaw_lock_speed_PID =
+        {
+            .Kp = 0.6f,                     // N*m/(rad/s)，速度误差到力矩的比例增益
+            .Ki = 10.0f,                    // N*m/rad，速度误差积分增益
+            .Kd = 0.0f,                     // N*m/(rad/s^2)，速度误差微分增益
+            .DeadBand = 0.0f,               // rad/s，速度误差死区
+            .MaxOut = 7.0f,                 // N*m，输出力矩限幅
+            .IntegralLimit = 0.1f,          // N*m，积分输出限幅
+            .Output_LPF_RC = 0.002f,        // s，输出低通滤波时间常数
+            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
+        },
 };
 #endif
 

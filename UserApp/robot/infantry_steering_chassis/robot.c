@@ -45,12 +45,12 @@ static void CalcOffsetAngle() {
     //没有双板就不设置
   if (!CANCommIsOnline(can_comm_instance)) {
     chassis_ctrl_cmd->offset_angle = 0.0f;
-    chassis_ctrl_cmd->follow_offset_angle = 0.0f;
+    chassis_ctrl_cmd->big_yaw_lock_enable = 0U;
     return;
   }
-  // 头部相对底盘的真实朝向 = 大 Yaw 关节角 + 小 Yaw 相对中位的偏角 δ(0.1°)。
-  // δ 由云台板经报文 [14..15] 下发；只跟大 Yaw 时，头被小 Yaw 转出去的那一段
-  // 底盘看不到（大 Yaw 是慢跟随），跟随环输入又小又滞后，表现为 offset 有值但底盘不跟。
+  chassis_ctrl_cmd->big_yaw_lock_enable = rx->big_yaw_lock_enable;
+  // 两种模式均以小 Yaw 当前枪口朝向为正向：大 Yaw 关节角 + 小 Yaw 相对中位偏角。
+  // 锁大 Yaw 仅固定大 Yaw 电机，不把底盘的平移/跟随方向固定在小 Yaw 中位。
   angle = (float)rx->gimbal_yaw_angle + (float)rx->small_yaw_delta_x10 * 0.1f;
   float delta = angle - YAW_ALIGN_DEG ;
   if (delta > 180.0f) {
@@ -58,13 +58,8 @@ static void CalcOffsetAngle() {
   } else if (delta <= -180.0f) {
     delta += 360.0f;
   }
-  // 双板反馈是云台相对底盘的角度，底盘解算使用底盘相对云台的角度。
+  // 转换为底盘相对所选平移正向的偏角。
   chassis_ctrl_cmd->offset_angle = -delta;
-  // 锁大 Yaw 时只让小 Yaw 回到中位；正常模式保持大小 Yaw 合成角跟随。
-  // offset_angle 仍保留真实头部朝向，仅用于平移坐标转换。
-  chassis_ctrl_cmd->follow_offset_angle = rx->big_yaw_lock_enable
-      ? -(float)rx->small_yaw_delta_x10 * 0.1f
-      : chassis_ctrl_cmd->offset_angle;
 }
 
 /**
