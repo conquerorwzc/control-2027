@@ -75,11 +75,11 @@ static uint8_t gimbal_target_init = 0;  // 首次拿到在线遥控时, 用当�
 //=======摇杆归一化=======
 static float BenchStickNorm(int16_t raw, float deadband) {
   float v = (float)raw;
-
+    
   if (fabsf(v) <= deadband)
       return 0.0f;
 
-  float mag = (fabsf(v) - deadband) / (BENCH_STICK_FULL_SCALE - deadband);
+  float mag = (fabsf(v) - deadband) / (660.0f - deadband);
   if (mag > 1.0f) mag = 1.0f;
 
   return (v > 0.0f) ? mag : -mag;
@@ -446,11 +446,12 @@ void RobotInit() {
   robot->rc_data = (void *)RemoteControlInit(&huart3);
   rc_data = (RC_ctrl_t *)robot->rc_data;
 
-  /* ---------------- 裁判系统: 只取 0x0207 弹速 ----------------
-   * 串口见 robot_config.h 的 BENCH_REFEREE_UART, 默认 USART6(115200 8N1).
-   * 注意: RefereeInit 内部注册串口回调 + 守护进程, 收不到数据不会阻塞主流程,
-   * 只是 ShootData 一直是 0, 所以弹速要配合裁判在线标志一起看 */
-  robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
+  /* ---------------- 裁判系统: 已关闭 ----------------
+   * 台架不需要热量/弹速/血量等数据, 原来的 0x0207 弹速读取也随调试快照一起删了,
+   * 这里不再初始化 USART6, 省掉一个串口 + 守护进程 + 中断解析.
+   * 需要恢复时把下面一行取消注释即可(串口宏仍在 robot_config.h 里) */
+  robot->referee_data = NULL;
+  // robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
 
   /* ---------------- 云台 + 发射（初始化） ----------------
    * 云台反馈固定走 C 板 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
