@@ -60,7 +60,10 @@ static float GetPitchGravityFeedforward(void) {
   if (k < -1.0f) k = -1.0f;
   /* C 板换了安装方向: 新角 = -180 - 旧角, sin(旧)=sin(新), 所以重力项不变;
    * 只有摩擦项要反号(速度环输出的符号跟着坐标系翻了): tau = g - f*k */
-  return g - f * k;
+  float ff = g - f * k;
+  /* 上升段(k<0, 物理向上)前馈再多给 0.2 N·m, 补偿上行阻力 */
+  if (k < 0.0f) ff += 0.2f;
+  return ff;
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   return pitch_feedforward_scale * arm_cos_f32(pitch_rad);
