@@ -68,24 +68,15 @@
 #define PITCH_STICK_STEP_DEG (-0.00008f)  // 纵轴: 满杆 660 → 每帧 -0.396°(C板换向后取负)
 
 /*==================== 摇杆归一化 ====================
- * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
- * BenchStickNorm() 归一化后输出 -1~1: 死区内为 0, 死区外把
- * [deadband, 660] 重新线性映射到 (0, 1], 保证推到底正好 ±1 */
+ * DBUS 摇杆原始量程 ±660, 上面的死区宏也是原始量纲.
+ * 死区内视为 0, 死区外把 [deadband, 660] 重新线性映射到 (0, 1] */
+#define BENCH_STICK_FULL_SCALE 660.0f
 #define BENCH_STICK_FULL_SCALE 660.0f
 
 /*==================== 左摇杆向上: 退一发 ====================
  * 与发弹阈值对称: 上推 +300 触发, 回落 |x| < 150 才允许下一次 */
 #define STICK_UP_THRESHOLD 300
 #define STICK_UP_RELEASE_THRESHOLD 150
-
-/*==================== 左摇杆左右: 拨盘角度微调 ====================
- * 位置式: 摇杆偏转量映射成角度偏移, 按住时拨盘按比例挪, 松手停在当前偏移。
- * 每推一次都以当前实际角重新取起点, 所以反复推不会越积越远。
- * 单位统一用"拨盘输出轴角度", robot.c 里再乘减速比 LOADER_TRIM_REDUCTION 换成电机角。
- * 行程与发弹的 60° 无关, 只是微调这一轴自己的行程上限。 */
-#define LOADER_TRIM_DEADBAND       60.0f   // 左摇杆水平原始死区(±660 量纲)
-#define LOADER_TRIM_MAX_OFFSET_DEG 60.0f   // 满杆行程(拨盘 度), 嫌范围大就调小, 如 12° = 1/5 发
-#define LOADER_TRIM_SLEW_DPS       60.0f   // 目标角爬升率(拨盘 度/秒), 越小越慢越柔
 
 /*==================== 右拨杆 ====================
  * 现在云台是 IMU 反馈 + 摇杆直接累加目标角(原来台架的写法), 右拨杆不参与云台控制;
@@ -291,7 +282,7 @@ static Shoot_Init_Config_s shoot_init_config = {
      * shoot_standard 的 ShootInit() 会初始化它, ShootTask() 按 load_mode 驱动:
      *   上档 LOAD_STOP / 中档 LOAD_1_BULLET / 下档 LOAD_BURSTFIRE.
      * 一发 = 输出轴 60° × 减速比 100 = 6000° 电机角(见下面 shoot_param).
-     * 停火档由 robot.c 的 LoaderAngleTrimTask() 接管做角度微调. */
+     * 停火档不驱动拨盘(LOAD_STOP), 保持原地. */
 
     .loader_motor_config = LOADER_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_NORMAL),   // 3508 拨盘, CAN id 4
 };

@@ -41,11 +41,8 @@
 
 #include <math.h>
 
-/* 拨盘(4310)状态 —— 全部用达妙量纲: 角度 rad, 转速 rad/s, 力矩 N·m */
 static uint8_t loader_busy;          // 1 = 上一发还没走到位
 static float   loader_start_angle = 0.0f;   /* 触发瞬间的电机总角 */
-
-/* 拨盘手动微调(停火档左摇杆左右)状态 */
 
 #define LOADER_STEP_DONE_DEG   5000.0f   /* 走满这么多电机角视为这一发完成 */
 
@@ -65,28 +62,21 @@ static uint8_t bench_rc_ready = 0;
 
 static uint8_t gimbal_target_init = 0;  // 首次拿到在线遥控时, 用当前 IMU 角把目标初始化一次
 
-//=======摇杆归一化=======
-static float BenchStickNorm(int16_t raw, float deadband) {
-  float v = (float)raw;
-    
-  if (fabsf(v) <= deadband)
-      return 0.0f;
-
-  float mag = (fabsf(v) - deadband) / (660.0f - deadband);
-  if (mag > 1.0f) mag = 1.0f;
-
-  return (v > 0.0f) ? mag : -mag;
-}
-
 /**
  * @brief 遥控映射: 云台 + 三只摩擦轮
  *        云台: 右摇杆 -> 目标角累加(IMU 绝对角反馈)
  *        发射: 左拨杆 上=停火, 中=单发, 下=连发
  *
  *        拨盘就是 shoot 内部那只 3508(CAN1 id 4), 由 shoot_standard 按 load_mode 驱动,
- *        停火档(上档)另外由 LoaderAngleTrimTask() 接管做角度微调。
  */
-static void BenchMarkShot(void);
+/**
+ * @brief 标记"已放行一发", 记录起始角度, 用于到位门限
+ */
+static void BenchMarkShot(void) {
+    if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
+    loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
+    loader_busy = 1;
+}
 static void RemoteControlSet(void) {
   /* 上电后还没拿到过在线遥控: 一切保持停机, 不累加云台角、不动电机 */
   if (!bench_rc_ready) return;
@@ -213,24 +203,6 @@ static void EmergencyHandler(void) {
   }
 }
 
-/**
- * @brief 标记"已放行一发", 记录起始角度, 用于到位门限
- */
-static void BenchMarkShot(void) {
-  if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
-  loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
-  loader_busy = 1;
-}
-
-/* ---------------- 拨盘: 堵转自动退一发 + 停火档角度微调 ---------------- */
-#define LOADER_TRIM_REDUCTION   100.0f   /* 拨盘减速比 */
-#define LOADER_TRIM_DONE_ERR    200.0f   /* 微调到位判定(电机角, 度) */
-
-static uint8_t  lt_active = 0;      /* 1 = 正在接管拨盘角度环 */
-static float    lt_target = 0.0f;   /* 接管期间下发的角度目标(电机角, 度) */
-static float    lt_origin = 0.0f;   /* 本次推杆起点的角度 */
-static uint32_t lt_last_ms = 0;     /* 上次更新时间戳 */
-static uint8_t  lt_was_up = 0;      /* 上一帧左拨杆是否在停火档 */
 
 /**
  * @brief 拨盘堵转处理: 速度环被置 BLOCKED 就倒转一发并清标志
@@ -247,85 +219,6 @@ static void LoaderBlockedHandler(void) {
   }
 }
 
-/**
- * @brief 停火档: 左摇杆左右微调拨盘角度
- *        停火档 ShootTask 已经把拨盘 DJIMotorStop, 这里重新使能并覆盖成角度环绝对目标
- */
-static void LoaderAngleTrimTask(void) {
-  if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
-  DJIMotorInstance *loader = shoot_inst->loader_motor;
-  uint32_t now = DWT_GetTimeline_ms();
-
-  uint8_t sw_up = switch_is_up(rc_data[TEMP].rc.switch_left);
-
-  /* 上电保护 / 离线: 放手 */
-  if (!bench_rc_ready) {
-    lt_active = 0;
-    lt_last_ms = now;
-    lt_was_up = sw_up;
-    return;
-  }
-
-  /* 停火档 -> 单发/连发档: 偏移清零, 当前实际角作为新基准 */
-  if (lt_was_up && !sw_up) {
-    lt_origin = loader->measure.total_angle;
-    lt_target = lt_origin;
-    lt_active = 0;
-    lt_last_ms = now;
-  }
-  lt_was_up = sw_up;
-
-  /* 不在停火档: 交给 shoot.c */
-  if (!sw_up) {
-    lt_active = 0;
-    lt_last_ms = now;
-    return;
-  }
-
-  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-
-  /* 空闲(没推杆, 且上次偏移已走完): 不碰拨盘 */
-  if (norm == 0.0f && !lt_active) {
-    lt_last_ms = now;
-    return;
-  }
-
-  /* 刚推杆: 以当前实际角度为起点 */
-  if (norm != 0.0f && !lt_active) {
-    lt_origin = loader->measure.total_angle;
-    lt_target = lt_origin;
-    lt_active = 1;
-    lt_last_ms = now;
-  }
-
-  float dt = (float)(now - lt_last_ms) / 1000.0f;
-  lt_last_ms = now;
-  if (dt > 0.1f) dt = 0.1f;
-
-  float limit = LOADER_TRIM_MAX_OFFSET_DEG * LOADER_TRIM_REDUCTION;
-  float desired = (norm != 0.0f) ? (lt_origin + norm * limit) : lt_target;
-
-  /* 目标变化率限幅 */
-  float step = LOADER_TRIM_SLEW_DPS * LOADER_TRIM_REDUCTION * dt;
-  float delta = desired - lt_target;
-  if (delta > step) delta = step;
-  if (delta < -step) delta = -step;
-  lt_target += delta;
-
-  if (lt_target > lt_origin + limit) lt_target = lt_origin + limit;
-  if (lt_target < lt_origin - limit) lt_target = lt_origin - limit;
-
-  /* 松手且偏移走完: 结束微调 */
-  if (norm == 0.0f && fabsf(loader->measure.total_angle - lt_target) < LOADER_TRIM_DONE_ERR) {
-    lt_active = 0;
-    lt_last_ms = now;
-    return;
-  }
-
-  DJIMotorEnable(loader);
-  DJIMotorOuterLoop(loader, ANGLE_LOOP);
-  DJIMotorSetPIDRef(loader, lt_target);
-}
 
 void RobotInit() {
   robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
@@ -397,8 +290,7 @@ void RobotTask() {
 
   RobotCMDTask();
   GimbalTask();          // 云台: IMU 反馈, 目标角已经在 RemoteControlSet 里累加好
-  ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
-  LoaderAngleTrimTask(); // 必须在 ShootTask 之后: 覆盖拨盘的 LOAD_STOP 目标
+  ShootTask();           // 三只摩擦轮 + 3508 拨盘(按 load_mode 走)
 }
 
 RobotInstance *getRobot() {
