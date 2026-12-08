@@ -137,6 +137,23 @@ void GimbalTask() {
     }
   }
 
+#if defined(BENCH_PITCH_LIMIT)
+  /* 限位回拉放在模式判断之前: 未使能/遥控离线/上电瞬间只要越界, 也要能拉回来.
+   * 之前这段只在 GIMBAL_ON 分支里, POWER_OFF 时电机零力矩, 越界就永远拉不回来 */
+  if (pitch_is_dm) {
+    float pnow = gimbal->gimbal_IMU_data->Pitch;
+    if (pnow > BENCH_PITCH_LIMIT_MAX || pnow < BENCH_PITCH_LIMIT_MIN) {
+      DMMotorEnable(gimbal->pitch_dm_motor);
+      float tgt = (pnow > BENCH_PITCH_LIMIT_MAX) ? BENCH_PITCH_LIMIT_MAX : BENCH_PITCH_LIMIT_MIN;
+      float tq = (tgt - pnow) * BENCH_PITCH_LIMIT_K;
+      if (tq > BENCH_PITCH_LIMIT_TORQUE) tq = BENCH_PITCH_LIMIT_TORQUE;
+      if (tq < -BENCH_PITCH_LIMIT_TORQUE) tq = -BENCH_PITCH_LIMIT_TORQUE;
+      gimbal->pitch_dm_motor->motor_controller.final_output = tq;
+      return;   /* 越界期间只做回拉, 不跑 PID */
+    }
+  }
+#endif
+
   // 根据控制模式进行电机反馈切换和过渡,视觉模式在robot_cmd模块就已经设置好,gimbal只看yaw_ref和pitch_ref
   if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
     // 停止
