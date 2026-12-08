@@ -2,20 +2,23 @@
  * @file robot_config.h
  * @brief dart 发射架全部硬件接线、机械参数与控制参数
  *
- * 执行器(默认全部挂 hcan1):
+ * 执行器(CAN 电机默认全部挂 hcan1; 舵机为 PWM 通道):
  *   - yaw:   M2006 x1, 角度环串级 PID(components/gimbal/gimbal_dart)
  *   - belt:  M3508 x2, 对置驱动同步带挡块, 共模/差模解耦 + 速度前馈(shoot_dart)
  *   - screw: M3508 x1, 扳机丝杆位置(决定拉簧拉伸量 = 射力, 可调)
  *   - servo: PWM 舵机 x1, 扳机发射动作(卡位角扣住 / 释放角放开), 50Hz 占空比 -> 角度
+ *   - loader: PWM 舵机 x3, 装填机构(TIM1 CH2/3/4, 与扳机舵机共用 50Hz 时基), 开环角度控制
  *
  * 坐标约定(均为转子侧, 编码器在减速箱前):
  *   - 同步带: 0 = 释放方向硬限位(校准得到), 正方向 = 储能方向;
  *     行程换算: 带轮周长 ~105.62mm, 减速比 19 -> 转子角度 ≈ 行程(mm) * 64.76
- *   - 丝杆:   0 = 开机位置(不自动校零), 数值越大射力越大
+ *   - 丝杆:   0 = 零位(射力最小端硬限位, 上电校准顶到), 数值越大射力越大
  *   - yaw:    0 = 开机位置
  *
- * @warning 上电使能会自动执行同步带零位校准(低速顶释放方向硬限位)。若上次断电时发射平台仍被
- *          扳机锁住且拉簧处于储能状态, 上电前务必确认已卸压(已发射完/平台未被卡住)。
+ * @warning 上电使能会自动执行零位校准: 同步带顶释放方向硬限位 -> 丝杆顶射力最小端硬限位 -> 丝杆回中位。
+ *          丝杆校准会移动整个扳机: 上电前务必确认已卸压(已发射完/平台未被扳机锁住、拉簧放松),
+ *          否则带载顶扳机可能误释放平台。
+ *          DART_LOADER_ONLY=1 时其他机构不初始化, 不会自动校准, 只有装填舵机输出默认角。
  */
 #pragma once
 
@@ -27,6 +30,19 @@
 #if (defined(ONE_BOARD) && defined(CHASSIS_BOARD)) || (defined(ONE_BOARD) && defined(GIMBAL_BOARD)) || \
     (defined(CHASSIS_BOARD) && defined(GIMBAL_BOARD))
 #error "只能定义一个板型宏: ONE_BOARD / CHASSIS_BOARD / GIMBAL_BOARD"
+#endif
+
+/* ================= 当前装配阶段: 只调试装填舵机 =================
+ * 1 = 只初始化并输出装填舵机(TIM1 CH2/3/4), 同步带/丝杆/扳机舵机/yaw 全部不初始化、不运行:
+ *     上电不会自动校准、电机不出力矩, 适合装舵盘/校准装填机构位置;
+ * 0 = 恢复全功能(装填舵机与原有机构一起工作)。
+ * 装填舵机上电即输出 DART_LOADER_INIT_DEG(135°), 装配/校准完成后改回 0。
+ * 也可在编译命令里临时覆盖: -DDART_LOADER_ONLY=0 */
+#ifndef DART_LOADER_ONLY
+#define DART_LOADER_ONLY 1
+#endif
+#if DART_LOADER_ONLY
+#pragma message("[dart] DART_LOADER_ONLY=1: only 3 loading servos (TIM1 CH2/3/4) are enabled")
 #endif
 
 /* ================= 硬件接线(CAN ID / 串口) ================= */
@@ -53,9 +69,10 @@
 #define DART_BELT_R_REVERSE MOTOR_DIRECTION_NORMAL
 #define DART_SCREW_REVERSE MOTOR_DIRECTION_NORMAL
 
-/* ================= 零位校准(只做同步带) =================
+/* ================= 零位校准(同步带 + 扳机丝杆) =================
  * 上电使能后自动执行: 双带以低力矩顶释放方向硬限位(堵转判据=速度阈值, 两侧都堵转才算到)
- * -> 各记两侧编码器零点 -> 回撤到释放位置。全程严格限流, 完成后才允许储能/发射。 */
+ * -> 各记两侧编码器零点 -> 回撤到释放位置 -> 丝杆低限流高速顶射力最小端硬限位并二次确认
+ * -> 丝杆回到射力中位(参数见 DART_SCREW_CALI_*)。全程严格限流, 完成后才允许储能/发射。 */
 #define DART_BELT_CALI_SPEED_DPS 1500.0f           // 顶硬限位速度 (deg/s)
 #define DART_BELT_CALI_DIRECTION (-1.0f)           // 释放方向符号(零点取这一端); 实机相反改 +1.0f
 #define DART_BELT_CALI_MAX_OUT 3000.0f             // 校准严格限流 (M3508 满量程 16384)
@@ -166,17 +183,40 @@
 
 /* ================= 扳机丝杆(射力) =================
  * 扳机整体装在丝杆上, 丝杆位置决定卡住平台时拉簧的拉伸量 -> 射力。
- * 零点 = 开机位置(不做自动校零), 因此射力位置只在上电后相对可重复。 */
-#define DART_SCREW_POS_MIN_DEG 10.0f        // 射力位置下限 (deg, 相对开机位置)
-#define DART_SCREW_POS_MAX_DEG 90.0f        // 射力位置上限 (deg, 须 < 丝杆可走行程)
+ * 零点 = 上电校准顶到的机械限位(射力最小端), 因此 DART_SCREW_POS_* 都是**相对零位**的角度,
+ * 跨上电绝对可重复; 校准完成后自动回到 DART_SCREW_POS_MID_DEG(射力中位)。
+ * @warning 上电校准会移动整个扳机: 上电前必须确认已卸压(平台未被扳机锁住、拉簧放松)。 */
+#define DART_SCREW_POS_MIN_DEG 10.0f        // 射力位置下限 (deg, 相对零位; 必须 >0, 不压在零位限位上)
+#define DART_SCREW_POS_MAX_DEG 90.0f        // 射力位置上限 (deg, 相对零位; 须 < 零位到另一端限位的可用行程)
+                                           // ★占位值: 用调试档点动测出可用行程后填实测值
+#define DART_SCREW_POS_MID_DEG ((DART_SCREW_POS_MIN_DEG + DART_SCREW_POS_MAX_DEG) * 0.5f)  // 校准后自动回到的射力中位
 #define DART_SCREW_POS_TOL_DEG 20.0f        // 到位容差 (deg)
 #define DART_SCREW_MAX_OUT 6000.0f          // 正常工作电流限幅
 #define DART_SCREW_INTEGRAL_LIMIT 2000.0f   // 正常工作积分限幅
-#define DART_SCREW_CALI_MAX_OUT 3000.0f     // 校准完成前(同步带未校准)的限流
-#define DART_SCREW_CALI_INTEGRAL_LIMIT 800.0f // 校准完成前的积分限幅
 #define DART_SCREW_MAX_SPEED_DPS 30000.0f   // 序列内位置环输出限幅 = 最大速度
 #define DART_SCREW_ADJ_DPS 30000.0f         // 正常档右摇杆竖直满杆射力微调速度 (deg/s)
 #define DART_SCREW_SETTLE_TIMEOUT_MS 2000   // 储能前丝杆就位超时 (ms)
+
+/* ---- 丝杆上电零位校准(接在同步带校准之后, 同一流程内自动执行) ----
+ * 低限流 + 高速顶向零位(射力最小端)机械限位, 速度阈值判堵转; 堵转后回退一小段再顶一次,
+ * 两次堵转位置一致才认零点(排除卡滞/异物造成的假堵转); 确认后位置环回到射力中位。
+ * 全程扳机舵机保持卡位角不动, 同步带保持释放位。 */
+#define DART_SCREW_CALI_DIRECTION (-1.0f)      // 顶零位的方向符号(零点取这一端); 实机相反改 +1.0f
+#define DART_SCREW_CALI_SPEED_DPS 20000.0f     // 顶零位给进速度 (deg/s, 高速; 实际速度被低限流钳制)
+#define DART_SCREW_CALI_MAX_OUT 2000.0f        // 校准限流 (M3508 满量程 16384): 低限流撞限位不伤机构
+#define DART_SCREW_CALI_INTEGRAL_LIMIT 800.0f  // 校准积分限幅
+#define DART_SCREW_CALI_STALL_SPEED_DPS 300.0f // 堵转判据: 实测速度阈值 (deg/s), 须低于限流下的实际给进速度
+#define DART_SCREW_CALI_STALL_MS 200           // 堵转判据: 持续时间 (ms)
+#define DART_SCREW_CALI_MOVE_SPEED_DPS 800.0f  // 运动确认(速度判据): 先见到这个速度才允许判堵转
+#define DART_SCREW_CALI_MOVE_DIST_DEG 30.0f    // 运动确认(位移判据): 累计给进超过它也算确认运动
+#define DART_SCREW_CALI_NOMOVE_TIMEOUT_MS 800  // 起步后一直不动 -> 视为"本来就在限位上", 转回退确认
+#define DART_SCREW_CALI_VERIFY_BACKOFF_DEG 200.0f  // 二次确认: 从候选零点回退的距离 (deg, 须明显大于 POS_TOL)
+#define DART_SCREW_CALI_VERIFY_TOL_DEG 50.0f   // 二次确认: 两次堵转位置差在此范围内才认零点 (deg)
+#define DART_SCREW_CALI_VERIFY_RETRY_MAX 2     // 候选零点被推翻(假堵转)时最多再确认几次
+#define DART_SCREW_CALI_BACKOFF_SPEED_DPS 3000.0f  // 回退确认时的位置环限速 (deg/s)
+#define DART_SCREW_CALI_MID_SPEED_DPS 6000.0f  // 回到射力中位的限速 (deg/s)
+#define DART_SCREW_CALI_TIMEOUT_MS 8000        // 校准单步超时 (ms)
+#define DART_SCREW_CALI_MAX_TRAVEL_DEG 0.0f    // 给进行程上限 (deg); 0=不限制。★测出行程后建议填"行程+余量"
 
 /* ================= 扳机舵机(PWM 发射动作) =================
  * 50Hz PWM, 角度线性映射到脉宽; 换定时器/通道只改下面两行(定时器需在 CubeMX 配好 PWM)。 */
@@ -192,6 +232,60 @@
 #define DART_SERVO_ADJ_DPS 60.0f               // 调试档舵机角度增量速度 (deg/s)
 #define DART_SERVO_SETTLE_MS 1000              // 舵机动作等待时间 (ms, 开环无反馈)
 #define DART_FIRE_DWELL_MS 300                 // 发射时释放角额外保持时间 (ms)
+
+/* ================= 装填舵机(3x PWM) =================
+ * 三个装填舵机挂 TIM1_CH2/CH3/CH4, 与扳机舵机 TIM1_CH1 共用同一个 50Hz 时基:
+ * 同 TIM 多通道要求 PSC/ARR 完全一致(bsp_pwm 已支持), 所以这里只配角度映射,
+ * 通道顺序即 loader.h 的 DartLoaderServo_e。
+ * 上电姿态见 DART_LOAD_SAFE_POSE_ENABLE(占位参数下等于三路 135°, 方便结构安装时对舵盘);
+ * 角度映射与扳机舵机相同(500~2500us -> 0~270°), 换舵机型号只改脉宽/行程。
+ * @warning CH2/CH3 是水平对置的剪叉升降: 只有两侧同为 135° 时平台才水平, 其余高度必须一侧加、
+ *          另一侧减同一角度, 绝不能给两侧同一角度做升降(详见 DART_LOAD_LIFT_* 与 loader.h)。 */
+#define DART_LOADER_PWM_TIM (&htim1)                                              // 装填舵机 PWM 定时器
+#define DART_LOADER_PWM_CHANNELS {TIM_CHANNEL_2, TIM_CHANNEL_3, TIM_CHANNEL_4}    // 三个装填舵机通道
+#define DART_LOADER_PWM_PERIOD_S (0.02f)                                          // 50Hz (s), 与扳机舵机一致
+#define DART_LOADER_PULSE_MIN_US 500.0f                                           // 角度下限对应脉宽 (us)
+#define DART_LOADER_PULSE_MAX_US 2500.0f                                          // 角度上限对应脉宽 (us)
+#define DART_LOADER_ANGLE_MIN_DEG 0.0f                                            // 舵机机械角度下限 (deg)
+#define DART_LOADER_ANGLE_MAX_DEG 270.0f                                          // 舵机机械角度上限 (deg)
+#define DART_LOADER_INIT_DEG 135.0f                                               // 装配对位角(对舵盘用, deg)
+
+/* ---- 剪叉升降(水平对置): 唯一状态量是"相对 135° 水平位的偏移量 delta" ----
+ * 两侧角度由 delta 镜像推出: CH2 = CENTER + TRIM_0 + DIR_0 * delta; CH3 = CENTER + TRIM_1 + DIR_1 * delta
+ * 对置机构: 只有两侧同为 135° 时过渡台才水平, 其余高度必须一侧加、另一侧减同一角度。
+ * 斜坡作用在 delta 上、同一周期同时写两侧 -> 指令层永远保持平台水平。
+ * ★下面 DIR / TRIM / UP_DELTA / DOWN_DELTA / DELTA_MAX 都是占位值, 必须实机标定后填写。 */
+#define DART_LOAD_LIFT_CENTER_DEG 135.0f      // 平台水平位(两侧同角, 舵盘安装位)
+#define DART_LOAD_LIFT_DIR_0 (+1.0f)          // ★待标定: delta 增大时 CH2 的转向
+#define DART_LOAD_LIFT_DIR_1 (-1.0f)          // ★待标定: delta 增大时 CH3 的转向(对置另一侧)
+#define DART_LOAD_LIFT_TRIM_0_DEG 0.0f        // ★待标定: CH2 不对称修正(等量镜像仍不水平时填)
+#define DART_LOAD_LIFT_TRIM_1_DEG 0.0f        // ★待标定: CH3 不对称修正
+#define DART_LOAD_LIFT_UP_DELTA_DEG 0.0f      // ★待标定: 储存轨道高度对应的 delta
+#define DART_LOAD_LIFT_DOWN_DELTA_DEG 0.0f    // ★待标定: 发射轨道高度对应的 delta
+#define DART_LOAD_LIFT_DELTA_MAX_DEG 0.0f     // ★待标定: |delta| 机械上限; 0 = 未标定(只按舵机 0~270° 兜底)
+#define DART_LOAD_LIFT_RATE_DPS 60.0f         // delta 斜坡速率 (deg/s): 斜坡必须作用在 delta 上两侧才同步
+#define DART_LOAD_LIFT_SETTLE_MS 300          // 升降到位稳定时间 (ms, 开环舵机自身滞后)
+#define DART_LOAD_LIFT_EPS_DEG 0.5f           // delta 到位判据 (deg)
+
+/* ---- 储存轨道挡块(TIM1_CH4, 与升降相互独立) ---- */
+#define DART_LOAD_STOPPER_LOCK_DEG 135.0f     // ★待标定: 锁止角(挡住再下一发)
+#define DART_LOAD_STOPPER_OPEN_DEG 135.0f     // ★待标定: 放行角(只放一发)
+#define DART_LOAD_STOPPER_RATE_DPS 300.0f     // 挡块斜坡速率 (deg/s, 放行后要迅速回锁)
+#define DART_LOAD_STOPPER_SETTLE_MS 150       // 挡块到位稳定时间 (ms)
+#define DART_LOAD_STOPPER_EPS_DEG 0.5f        // 挡块到位判据 (deg)
+
+/* ---- 上电姿态 ----
+ * 1 = 安全姿态(过渡台在储存轨道高度 UP + 挡块锁止 LOCK);
+ * 0 = 装配对位(三路同一角度 DART_LOADER_INIT_DEG, 升降/挡块斜坡都不走)。
+ * 占位参数下(UP_DELTA=0, LOCK=135°)两者输出完全一致, 都是 135°。 */
+#define DART_LOAD_SAFE_POSE_ENABLE 1
+
+/* ---- robot.c 调试钩子 ----
+ * 1 = 保留 x/y 两个调试变量, 每周期直接给剪叉两舵机设角度(手动接管, 冻结镜像斜坡, 平台可能倾斜);
+ * 0 = 关闭, 升降交回镜像控制。标定完镜像关系后请改成 0。 */
+#ifndef DART_LOADER_DEBUG_JOG
+#define DART_LOADER_DEBUG_JOG 1
+#endif
 
 /* ================= yaw(云台) =================
  * components/gimbal/gimbal_dart: 摇杆给角速度, 积分成角度目标后角度环跟踪 */

@@ -3,8 +3,9 @@
  * @brief 轻量 PWM BSP: 固定/可变频率占空比输出
  *
  * 按当前仓库实际使用裁剪:
- *   - 一个 TIM 只注册一个 PWM 通道(蜂鸣器 TIM4/TIM12、舵机 TIM1 均独占);
- *   - 不使用 DMA, 不动态分配, 不支持同一 TIM 多通道共享;
+ *   - 同一 TIM 允许多个通道(如 TIM1 上扳机舵机 + 三个装填舵机), 但同组通道共享 PSC/ARR;
+ *     只有频率/计数完全一致的通道才允许登记到同一 TIM;
+ *   - 不使用 DMA, 不动态分配; 实例由 PWM_DEVICE_CNT 个静态槽位管理;
  *   - 支持 F4/H7 的 16 位计数器、PWM1 模式;
  *   - 频率单位 mHz, 占空比单位 0~1000‰, 便于蜂鸣器直接换频.
  *
@@ -59,7 +60,7 @@ typedef enum {
   PWM_OK = 0,              // 成功
   PWM_INVALID_ARGUMENT,   // 参数/范围非法
   PWM_NOT_READY,          // 未注册或 slot 失效
-  PWM_BUSY,               // 定时器已被占用/无空槽
+  PWM_BUSY,               // 定时器资源冲突(同通道/同 TIM 频率/计数不一致)/无空槽
   PWM_OUTPUT_LATCHED,     // 已锁存, 普通更新被拒绝
   PWM_UNSUPPORTED,        // 不支持的 MCU/定时器
   PWM_HAL_ERROR,          // HAL 启动失败
@@ -88,6 +89,8 @@ PWMResult_e PWMSetOutput(PWMInstance *instance, uint32_t frequency_millihz, uint
 /**
  * @brief 锁存固定输出(用于 panic), 锁存后 PWMSetOutput 不再覆盖, 直到硬件复位
  * @note 锁存会立即写一次输出, 并把 latched 置位; 主要用于 BuzzerPanicTone().
+ * @note 多通道共享时基时锁存只保护本通道, 同 TIM 其它通道换频仍会改变 ARR;
+ *       panic 用的蜂鸣器定时器必须保持独占, 不要在其上登记其它通道.
  */
 PWMResult_e PWMLatchOutput(PWMInstance *instance, uint32_t frequency_millihz, uint16_t duty_permille);
 

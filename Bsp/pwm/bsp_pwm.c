@@ -1,10 +1,11 @@
 /**
  * @file bsp_pwm.c
- * @brief 轻量 PWM BSP 实现: 单通道/单定时器, 支持固定与可变频率输出
+ * @brief 轻量 PWM BSP 实现: 支持单通道与同 TIM 多通道(共享时基), 固定/可变频率输出
  *
  * 设计取舍(相对旧版 700+ 行通用 PWM 驱动):
- *   - 只保留当前蜂鸣器(TIM4_CH3 / TIM12_CH2)和舵机(TIM1_CH1)用到的能力;
- *   - 一个 TIM 只允许一个通道, 去掉共享定时器/多通道仲裁;
+ *   - 只保留当前蜂鸣器(TIM4_CH3 / TIM12_CH2)和舵机(TIM1)用到的能力;
+ *   - 同一 TIM 允许多个通道, 但它们共享 PSC/ARR: 只允许登记频率/计数完全一致的通道;
+ *     一个通道换频会同步改变该 TIM 所有通道的 ARR, 多通道只用于同组舵机这类同频输出;
  *   - 去掉 DMA、注册回滚、状态查询、prepare/apply 两段式帧;
  *   - 更新频率/占空比时不重置 CNT, 避免蜂鸣器换音时产生额外相位跳变.
  *
@@ -136,6 +137,23 @@ static void PWMWriteTiming(PWMInstance *instance, uint32_t prescaler, uint32_t a
   instance->auto_reload = auto_reload;
 }
 
+/* 同一 TIM 的通道共享 PSC/ARR: 一个通道换频后, 把该 TIM 其它通道的 CCR 按各自占空比重算,
+ * 避免共享 ARR 变化时其它通道的实际占空比被动改变. 调用方需持有 PWMLock. */
+static void PWMApplySharedTiming(PWMInstance *source, uint32_t prescaler, uint32_t auto_reload) {
+  uint32_t counts = auto_reload + 1;
+  for (uint32_t index = 0; index < PWM_DEVICE_CNT; index++) {
+    PWMInstance *instance = &slots[index].instance;
+    if (!slots[index].used || instance == source) continue;
+    if (instance->htim->Instance != source->htim->Instance) continue;
+    uint16_t duty_permille = (uint16_t)(instance->dutyratio * 1000.0f + 0.5f);
+    if (duty_permille > 1000) duty_permille = 1000;
+    __HAL_TIM_SET_COMPARE(instance->htim, instance->channel, PWMCompareValue(counts, duty_permille));
+    instance->prescaler = prescaler;
+    instance->auto_reload = auto_reload;
+    instance->period = (float)((double)counts * (prescaler + 1) / instance->tclk);
+  }
+}
+
 /* 调用方需持有 PWMLock.
  * 0 Hz 表示静音: 只把 CCR 清 0, 保留 ARR, 这样恢复发声时不需要重新算周期. */
 static PWMResult_e PWMApplyLocked(PWMInstance *instance, uint32_t frequency_millihz, uint16_t duty_permille) {
@@ -157,14 +175,16 @@ static PWMResult_e PWMApplyLocked(PWMInstance *instance, uint32_t frequency_mill
   PWMWriteTiming(instance, instance->prescaler, auto_reload, compare, 0);
   instance->period = (float)((double)counts * (instance->prescaler + 1) / instance->tclk);
   instance->dutyratio = (float)duty_permille / 1000.0f;
+  PWMApplySharedTiming(instance, instance->prescaler, auto_reload);
   return PWM_OK;
 }
 
 /* ---------------- 注册 ---------------- */
 
 /* 注册公共实现:
- *   - 先校验通道/counts/占空比, 再检查该 TIM 是否已被占用(一 TIM 一通道);
- *   - 从静态槽位取空位, 写入实例后配置 PSC/ARR/CCR, 最后 HAL 启动;
+ *   - 先校验通道/counts/占空比, 再检查该 TIM 上是否已有通道:
+ *     同一通道不能重复登记; 已有通道时新通道必须沿用同一 PSC/ARR(共享时基);
+ *   - 从静态槽位取空位, 首通道配置 PSC/ARR, 后续通道只写各自 CCR;
  *   - HAL 启动失败时释放槽位, 但不会回滚已经写入的寄存器(调用方很少重试).
  * 调用方负责把 counts(ARR+1) 按自己的周期/频率算好. */
 static PWMResult_e PWMInstall(TIM_HandleTypeDef *htim, uint32_t channel, uint32_t prescaler, uint32_t counts,
@@ -181,11 +201,19 @@ static PWMResult_e PWMInstall(TIM_HandleTypeDef *htim, uint32_t channel, uint32_
   if (timer_clock / (prescaler + 1) == 0) return PWM_INVALID_ARGUMENT;
 
   uint32_t mask = PWMLock();
+  PWMInstance *same_timer = NULL;
   for (uint32_t index = 0; index < PWM_DEVICE_CNT; index++) {
-    if (slots[index].used && slots[index].instance.htim->Instance == htim->Instance) {
+    PWMInstance *registered = &slots[index].instance;
+    if (!slots[index].used || registered->htim->Instance != htim->Instance) continue;
+    if (registered->channel == channel) {
       PWMUnlock(mask);
-      return PWM_BUSY;  // 一个 TIM 只允许一个 PWM 实例
+      return PWM_BUSY;  // 同一通道重复注册
     }
+    if (same_timer == NULL) same_timer = registered;
+  }
+  if (same_timer != NULL && (same_timer->prescaler != prescaler || same_timer->auto_reload != counts - 1)) {
+    PWMUnlock(mask);
+    return PWM_BUSY;  // 同一 TIM 的通道必须共享 PSC/ARR
   }
 
   PWMSlot_s *slot = NULL;
@@ -215,7 +243,12 @@ static PWMResult_e PWMInstall(TIM_HandleTypeDef *htim, uint32_t channel, uint32_
   output->latched = 0;
 
   uint32_t compare = PWMCompareValue(counts, duty_permille);
-  PWMWriteTiming(output, prescaler, counts - 1, compare, 1);
+  if (same_timer == NULL) {
+    PWMWriteTiming(output, prescaler, counts - 1, compare, 1);
+  } else {
+    // 该 TIM 的时基已由首通道配置好: 只写本通道 CCR, 不重置 CNT/ARR
+    __HAL_TIM_SET_COMPARE(htim, channel, compare);
+  }
   if (HAL_TIM_PWM_Start(htim, channel) != HAL_OK) {
     slot->used = 0;
     PWMUnlock(mask);
@@ -349,6 +382,7 @@ void PWMSetPeriod(PWMInstance *pwm, float period) {
       uint32_t compare = PWMCompareValue(counts, duty);
       PWMWriteTiming(instance, instance->prescaler, counts - 1, compare, 0);
       instance->period = period;
+      PWMApplySharedTiming(instance, instance->prescaler, counts - 1);
     }
   }
   PWMUnlock(mask);

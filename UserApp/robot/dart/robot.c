@@ -4,8 +4,12 @@
  *
  * 执行层按机构拆分:
  *   - shoot  (components/shoot/shoot_dart):  同步带/扳机丝杆/扳机舵机状态机;
- *   - gimbal (components/gimbal/gimbal_dart): 发射架 yaw。
+ *   - gimbal (components/gimbal/gimbal_dart): 发射架 yaw;
+ *   - loader (components/loader/loader_dart): 装填机构, 3x PWM 舵机。
  * 本文件只做遥控器解析、安全逻辑与命令分发, 具体闭环在各组件内。
+ *
+ * 当前装配阶段 DART_LOADER_ONLY=1: 只初始化装填舵机(上电输出 135°),
+ * 其他机构不注册/不运行; 改回 0 即恢复原有全功能。
  *
  * 操作映射见 robot_config.h 底部说明。
  */
@@ -15,6 +19,7 @@
 #include "bsp_log.h"
 #include "dart_buzzer.h"
 #include "gimbal.h"
+#include "loader.h"
 #include "main.h"
 #include "robot_config.h"
 #include "shoot.h"
@@ -26,6 +31,13 @@
 #endif
 
 static RobotInstance* robot = NULL;
+static LoaderDartInstance* loader = NULL;
+/* 调试用装填舵机 1 的目标角(deg): 调试器直接改写 x, 下一周期 RobotTask 就会生效。
+ * volatile 防止编译器把"只读变量"优化成常量; 调完请删掉这段调试代码,
+ * 让装填舵机回到 LoaderDartInit() 的 DART_LOADER_INIT_DEG(135°) 默认角。 */
+float x = DART_LOADER_INIT_DEG;
+float y = DART_LOADER_INIT_DEG;
+#if !DART_LOADER_ONLY
 static ShootDartInstance* shoot = NULL;
 static GimbalDartInstance* gimbal = NULL;
 static RC_ctrl_t* rc_data = NULL;
@@ -34,7 +46,9 @@ static bool was_debug_mode = false; // 用于进入调试档边沿提示
 static uint8_t sw_left_last = RC_SW_OFF;  // 左开关上一帧(任务侧边沿检测)
 /* @note 边沿必须在任务侧自己记: rc 模块的 TEMP/LAST 在串口回调里解析完立即互相拷贝,
  * 任务侧读到的 TEMP==LAST, 用它做开关边沿检测永远不触发(踩过: 一键储能无声无息) */
+#endif
 
+#if !DART_LOADER_ONLY
 /* 摇杆/拨轮归一化 [-1, 1], 带死区 */
 static float StickToNorm(int16_t stick) {
   if (fabsf((float)stick) <= (float)DART_RC_DEADZONE) return 0.0f;
@@ -134,6 +148,8 @@ static void SafetyUpdate(void) {
   // 这样故障期间不会被本函数反复重新使能, 只有离开 FAULT(重新校准)后 yaw 才自动恢复
   GimbalDartSetEnable(gimbal, enable && shoot->state != DART_STATE_FAULT);
   robot->robot_mode = enable ? ROBOT_POWER_ON : ROBOT_EMERGENCY_STOP;
+  // 失能/急停: 升降就地冻结(过渡台可能有飞镖), 挡块回锁止; 装填舵机 PWM 保持输出 -> 不掉台
+  if (!enable) LoaderDartSetSafeHold(loader);
 
   // 失联/恢复边沿提示(持续指示由 dart_buzzer 维护)
   if (online != rc_was_online) {
@@ -199,28 +215,53 @@ static void RCCommandUpdate(void) {
     }
   }
 }
+#endif /* !DART_LOADER_ONLY */
 
 void RobotInit(void) {
   robot = (RobotInstance*)zmalloc(sizeof(RobotInstance));
+  robot->robot_mode = ROBOT_POWER_ON;
 
+#if DART_LOADER_ONLY
+  // 装配阶段: 只初始化装填舵机(上电即输出 DART_LOADER_INIT_DEG);
+  // 同步带/丝杆/扳机舵机/yaw 一律不注册, 上电不会自动校准、电机不出力矩
+  loader = LoaderDartInit();
+  robot->loader = loader;
+  LOGINFO("[dart] loader-only mode: 3 loading servos at %d deg, other mechanisms disabled",
+          (int)DART_LOADER_INIT_DEG);
+#else
   rc_data = RemoteControlInit(DART_RC_UART);
   robot->rc_data = rc_data;
 
   gimbal = GimbalDartInit();
   shoot = ShootDartInit();
+  loader = LoaderDartInit();
   robot->gimbal = gimbal;
   robot->shoot = shoot;
+  robot->loader = loader;
 
-  robot->robot_mode = ROBOT_POWER_ON;
 #if DEBUG_STREAM_ENABLE
   DebugStreamInit(&huart1);  // 调试数据流: USART1(PA9/PB7, 921600) -> Lissio, 帧格式见 bsp_debug.h
   DebugStreamText("[dart] debug stream up, %d channels", DEBUG_CHANNEL_CNT);  // 文本行示例(夹在数值帧间)
 #endif
   LOGINFO("[dart] robot init done");
+#endif /* DART_LOADER_ONLY */
 }
 
 void RobotTask(void) {
-  if (robot == NULL || shoot == NULL || gimbal == NULL || rc_data == NULL) return;
+  if (robot == NULL) return;
+
+#if DART_LOADER_DEBUG_JOG
+  // 调试用: 调试器改 x/y 后, 下一周期把剪叉两舵机拉到该角度(内部会钳到 0~270°)。
+  // @warning 这是"手动接管": 会冻结镜像升降斜坡, 两侧角度互相独立 -> 平台可能倾斜。
+  //          标定镜像关系时应成对设置 x = 135 + d、y = 135 - d; 标定完把 DART_LOADER_DEBUG_JOG 改成 0。
+  LoaderDartSetAngle(loader, DART_LOADER_SERVO_1, x);
+  LoaderDartSetAngle(loader, DART_LOADER_SERVO_2, y);
+#endif
+  LoaderDartTask(loader);  // 推进镜像升降/挡块斜坡与到位判定(手动接管的那一路不会被覆盖)
+#if DART_LOADER_ONLY
+  // 装填舵机开环保持: 上电姿态由 LoaderDartInit() 输出, 周期任务只推进斜坡与到位计时(见上面)。
+#else
+  if (shoot == NULL || gimbal == NULL || rc_data == NULL || loader == NULL) return;
 
   DartBuzzerService();  // 校准 BGM 分段补队(组曲长, 须周期调用)
   SafetyUpdate();  // 失能/急停优先于一切控制
@@ -230,6 +271,7 @@ void RobotTask(void) {
   // 故障保持时 shoot 不断同步带/丝杆力矩(见 EnterFault 注释), 但 yaw 无弹簧负载 -> 断力矩
   if (shoot->state == DART_STATE_FAULT) {
     GimbalDartStop(gimbal);
+    LoaderDartSetSafeHold(loader);  // 装填机构同样安全保持: 升降就地冻结 + 挡块回锁止
   } else {
     GimbalDartTask(gimbal);
   }
@@ -237,4 +279,5 @@ void RobotTask(void) {
 #if DEBUG_STREAM_ENABLE
   DebugTelemetryUpdate();  // 调试数据流示例: 快照本周期信号发往 Lissio (非阻塞, 忙则丢帧)
 #endif
+#endif /* DART_LOADER_ONLY */
 }

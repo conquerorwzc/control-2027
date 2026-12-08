@@ -7,8 +7,12 @@
  *   - 扳机丝杆(M3508): 扳机整体位置, 决定卡住平台时拉簧的拉伸量(射力, 可调);
  *   - 扳机舵机(PWM 50Hz, 开环): 卡位角扣住发射平台 / 释放角放开发射。
  *
- * 流程: 上电使能 -> 自动校准(同步带顶释放方向硬限位记零点 -> 回撤到释放位)
+ * 流程: 上电使能 -> 自动校准(同步带顶释放方向硬限位记零点 -> 回撤到释放位
+ *                       -> 丝杆低限流高速顶射力最小端硬限位记零点 -> 丝杆回射力中位)
  *       -> 储能(丝杆到射力位 -> 双带拉平台 -> 回撤到释放位) -> 发射(舵机释放 -> 回卡位)。
+ *
+ * 丝杆零点(zero_offset)由校准得到, 之后 screw.pos_deg 是"相对零位的射力位置"(越大射力越大),
+ * 跨上电绝对可重复; 零点无效时丝杆只做速度环抱死, 禁止位置闭环(目标无意义)。
  *
  * 蜂鸣器提示由本模块直接调用 dart_buzzer; 遥控失联/调试档/使能沿等机器人级提示由 robot.c 调用。
  *
@@ -40,11 +44,24 @@ typedef enum {
   DART_CMD_FIRE,      // 发射
 } Dart_Cmd_e;
 
-/* 校准子步骤(只做同步带: 顶限位记零点 -> 回撤到释放位) */
+/* 校准子步骤: 同步带(顶限位记零点 -> 回撤到释放位) -> 丝杆(顶零位 -> 回退确认 -> 再顶确认 -> 回中位) */
 typedef enum {
   CALI_STEP_BELT_DRIVE_TO_STOP = 0,
   CALI_STEP_BELT_BACKOFF,
+  CALI_STEP_SCREW_DRIVE_TO_STOP,  // 低限流高速顶零位(射力最小端硬限位), 记候选零点
+  CALI_STEP_SCREW_VERIFY_BACKOFF, // 从候选零点回退一小段(准备二次确认)
+  CALI_STEP_SCREW_VERIFY_DRIVE,   // 再顶一次: 两次堵转位置一致才认零点
+  CALI_STEP_SCREW_TO_MID,         // 位置环回到射力中位, 到位即校准完成
 } Dart_Cali_Step_e;
+
+/* 丝杆校准"顶零位"给进步的结果(只判状态, 状态机由调用方推进) */
+typedef enum {
+  SCREW_DRIVE_MOVING = 0,  // 还在给进
+  SCREW_DRIVE_STALLED,     // 堵转(可作为候选零点)
+  SCREW_DRIVE_NO_MOTION,   // 起步后一直不动(可能本来就在限位上, 也可能卡死)
+  SCREW_DRIVE_OVER_TRAVEL, // 给进行程超出行程上限
+  SCREW_DRIVE_TIMEOUT,     // 单步超时
+} Screw_Drive_Result_e;
 
 /* 储能子步骤 */
 typedef enum {
@@ -97,10 +114,19 @@ typedef struct {
   uint32_t sync_log_ms;       // 同步状态日志限频
 } DartBelt_t;
 
-/* 扳机丝杆(M3508): 扳机整体位置 -> 拉簧拉伸量 = 射力 */
+/* 扳机丝杆(M3508): 扳机整体位置 -> 拉簧拉伸量 = 射力
+ * 坐标: pos_deg = 距零位(射力最小端硬限位)的距离, 数值越大射力越大;
+ *       零位由上电校准顶限位得到(zero_offset), 校准后 pos_deg 跨上电绝对可重复。 */
 typedef struct {
-  DJIMotorInstance* motor; // M3508
-  float pos_deg;           // 射力位置(相对开机位置)
+  DJIMotorInstance* motor;   // M3508
+  float pos_deg;             // 射力位置(相对零位, 越大射力越大)
+  float zero_offset;         // 零位(射力最小端硬限位)处的 total_angle
+  bool zero_valid;           // 零点是否有效(无效时只允许速度环抱死, 禁止位置闭环)
+  StallDetector_s stall;     // 校准堵转检测器(速度阈值判据)
+  bool moved;                // 给进"运动确认": 见过足够速度/位移才允许判堵转
+  float travel_start;        // 本步给进起点 total_angle(算行程与超程保护)
+  float cand_zero;           // 第一次堵转记录的候选零点(二次确认用)
+  uint32_t warn_ms;          // 告警日志限频
 } DartScrew_t;
 
 /* 扳机舵机(PWM, 开环): 卡位角扣住平台 / 释放角放开 */
@@ -109,11 +135,12 @@ typedef struct {
   float angle_deg;  // 当前目标角
 } DartServo_t;
 
-/* 校准流程(只做同步带) */
+/* 校准流程(同步带 + 丝杆) */
 typedef struct {
   Dart_Cali_Step_e step; // 当前子步骤
   uint32_t start_ms;     // 顶限位步起始时刻(超时判据)
   uint32_t log_ms;       // 进度日志限频
+  uint8_t verify_retry;  // 丝杆候选零点被推翻(假堵转)的重试次数
 } DartCali_t;
 
 /* 储能流程 */
@@ -159,7 +186,7 @@ typedef struct {
   uint32_t last_ms;            // 上次任务时刻(用于计算 dt)
   float task_dt_s;             // 实测任务周期(所有滤波器用它)
   bool enabled;                // 遥控器使能(失能即全部停机)
-  bool is_calibrated;          // 本次上电同步带校准已完成(校准前力矩被严格限制)
+  bool is_calibrated;          // 本次上电校准已完成(同步带零点 + 丝杆零点都有效; 校准前力矩被严格限制)
   bool recovery_retract;       // 储能被中止后, 重新使能须先回撤挡块
 } ShootDartInstance;
 

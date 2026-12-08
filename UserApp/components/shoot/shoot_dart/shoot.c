@@ -283,10 +283,33 @@ static bool BeltPositionReached(ShootDartInstance* inst, float pos_deg, float to
   return true;
 }
 
-/* 扳机丝杆位置环输出: 目标 = 射力位置(相对开机位置) */
+/* 丝杆逻辑位置(距零位, 越大射力越大) -> 电机 total_angle 目标
+ * 顶零位的方向是 DART_SCREW_CALI_DIRECTION, 所以"远离零位(射力增大)"是它的反方向 */
+static float ScrewTargetAngle(const ShootDartInstance* inst, float pos_deg) {
+  return inst->screw.zero_offset - DART_SCREW_CALI_DIRECTION * pos_deg;
+}
+
+/* 丝杆当前逻辑位置(距零位, 越大射力越大); 零点无效时无意义 */
+static float ScrewPosDeg(const ShootDartInstance* inst) {
+  return (inst->screw.zero_offset - inst->screw.motor->measure.total_angle) / DART_SCREW_CALI_DIRECTION;
+}
+
+/* 丝杆是否到达逻辑位置(相对零位) */
+static bool ScrewPositionReached(const ShootDartInstance* inst, float pos_deg) {
+  if (!inst->screw.zero_valid) return false;
+  return fabsf(ScrewTargetAngle(inst, pos_deg) - inst->screw.motor->measure.total_angle) < DART_SCREW_POS_TOL_DEG;
+}
+
+/* 扳机丝杆位置环输出: 目标 = 射力位置(相对零位)
+ * @note 零点无效(未校准/校准中止)时位置目标没有意义, 只能速度环抱死当前位置 -> 丝杆不动 */
 static void ApplyScrewPosition(ShootDartInstance* inst) {
+  if (!inst->screw.zero_valid) {
+    DJIMotorOuterLoop(inst->screw.motor, SPEED_LOOP);
+    DJIMotorSetPIDRef(inst->screw.motor, 0.0f);
+    return;
+  }
   DJIMotorOuterLoop(inst->screw.motor, ANGLE_LOOP);
-  DJIMotorSetPIDRef(inst->screw.motor, inst->screw.pos_deg);
+  DJIMotorSetPIDRef(inst->screw.motor, ScrewTargetAngle(inst, inst->screw.pos_deg));
 }
 
 /* 故障: 保持当前位置(不断力矩)
@@ -307,13 +330,16 @@ static void EnterFault(ShootDartInstance* inst) {
   DartBuzzerFault();
 }
 
-/* 开始一次零位校准(只做同步带) */
+/* 开始一次零位校准(同步带 + 扳机丝杆) */
 static void StartCalibration(ShootDartInstance* inst, uint32_t now) {
+  bool from_fault = (inst->state == DART_STATE_FAULT);
   inst->is_calibrated = false;
   inst->belt.zero_valid = false;
+  inst->screw.zero_valid = false;  // 丝杆零点一并作废: 校准完成前禁止位置闭环
   inst->recovery_retract = false;
   inst->cali.step = CALI_STEP_BELT_DRIVE_TO_STOP;
   inst->cali.start_ms = now;
+  inst->cali.verify_retry = 0;
   ResetStallState(inst);
   ClearBeltControl(inst);
   PIDClear(&inst->screw.motor->motor_controller.speed_PID);
@@ -324,10 +350,52 @@ static void StartCalibration(ShootDartInstance* inst, uint32_t now) {
   DartBuzzerFaultCleared();
   DartBuzzerCaliStart();
   DartBuzzerCaliBgmStart();
-  LOGINFO("[dart] start zero calibration (belt only)");
+  LOGINFO("[dart] start zero calibration (belt + screw)");
+  if (from_fault) {
+    // 故障后重新校准同样会移动整个扳机: 操作手必须先确认已卸压
+    LOGWARNING("[dart] recalibrating from FAULT: ensure the platform is NOT locked by the trigger (spring unloaded) "
+               "before proceeding - screw calibration moves the whole trigger");
+  }
 }
 
 /* ==================== 状态处理 ==================== */
+
+/* 进入丝杆校准的"顶零位"给进步: 复位运动确认/堵转记录/行程起点并清 PID */
+static void ScrewCaliBeginDrive(ShootDartInstance* inst) {
+  inst->screw.moved = false;
+  inst->screw.stall.tracking = false;
+  inst->screw.stall.start_ms = 0;
+  inst->screw.travel_start = inst->screw.motor->measure.total_angle;
+  PIDClear(&inst->screw.motor->motor_controller.speed_PID);
+  PIDClear(&inst->screw.motor->motor_controller.angle_PID);
+}
+
+/* 丝杆低限流高速顶零位(首发与二次确认两个给进步共用): 只判状态, 不推进状态机
+ * @note 运动确认: 低限流下电机可能根本转不起来(实测速度天然≈0), 若不先确认"确实动过"就判堵转,
+ *       会把零点记在开机位置 -> 必须先见到足够速度/位移才允许判堵转。 */
+static Screw_Drive_Result_e ScrewDriveToZero(ShootDartInstance* inst, uint32_t now) {
+  DJIMotorInstance* motor = inst->screw.motor;
+  DJIMotorOuterLoop(motor, SPEED_LOOP);
+  DJIMotorSetPIDRef(motor, DART_SCREW_CALI_DIRECTION * DART_SCREW_CALI_SPEED_DPS);
+
+  float travel = fabsf(motor->measure.total_angle - inst->screw.travel_start);
+  uint32_t elapsed_ms = now - inst->step_start_ms;
+
+  if (!inst->screw.moved) {
+    if (fabsf(motor->measure.speed_aps) > DART_SCREW_CALI_MOVE_SPEED_DPS || travel > DART_SCREW_CALI_MOVE_DIST_DEG) {
+      inst->screw.moved = true;  // 确认动过, 之后才允许判堵转
+    } else if (elapsed_ms > DART_SCREW_CALI_NOMOVE_TIMEOUT_MS) {
+      return SCREW_DRIVE_NO_MOTION;  // 一直没动: 可能本来就在限位上, 也可能卡死, 由调用方区分
+    }
+  }
+  if (DART_SCREW_CALI_MAX_TRAVEL_DEG > 0.0f && travel > DART_SCREW_CALI_MAX_TRAVEL_DEG) return SCREW_DRIVE_OVER_TRAVEL;
+  if (inst->screw.moved &&
+      CheckStall(&inst->screw.stall, motor, now, DART_SCREW_CALI_STALL_SPEED_DPS, DART_SCREW_CALI_STALL_MS)) {
+    return SCREW_DRIVE_STALLED;
+  }
+  if (elapsed_ms > DART_SCREW_CALI_TIMEOUT_MS) return SCREW_DRIVE_TIMEOUT;
+  return SCREW_DRIVE_MOVING;
+}
 
 static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
   switch (inst->cali.step) {
@@ -364,15 +432,15 @@ static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
       // 超时按"回撤距离/回撤限速 + 4s 余量"算(不能用顶限位步的超时, 否则必误报)
       uint32_t budget_ms = (uint32_t)(DART_BELT_CALI_BACKOFF_DEG / DART_BELT_CALI_BACKOFF_SPEED_DPS * 1000.0f) + 4000u;
       if (BeltPositionReached(inst, DART_BELT_HOME_DEG, DART_BELT_POS_TOL_DEG)) {
+        // 同步带零点完成(挡块已在释放位), 接着校准扳机丝杆零点
         ResetStallState(inst);
-        PIDClear(&inst->screw.motor->motor_controller.speed_PID);
-        PIDClear(&inst->screw.motor->motor_controller.angle_PID);
-        inst->is_calibrated = true;
-        inst->state = DART_STATE_IDLE;
-        inst->cali.step = CALI_STEP_BELT_DRIVE_TO_STOP;
-        DartBuzzerCaliDone();
-        LOGINFO("[dart] calibration done (belt only): is_calibrated=1, zero_valid=%d",
-                inst->belt.zero_valid ? 1 : 0);
+        ScrewCaliBeginDrive(inst);
+        inst->cali.step = CALI_STEP_SCREW_DRIVE_TO_STOP;
+        inst->step_start_ms = now;
+        inst->cali.log_ms = now;
+        LOGINFO("[dart] belt zero done, start screw zero calibration (dir %s, feed %d deg/s, limit %d)",
+                DART_SCREW_CALI_DIRECTION < 0.0f ? "-" : "+", (int)DART_SCREW_CALI_SPEED_DPS,
+                (int)DART_SCREW_CALI_MAX_OUT);
       } else {
         if (now - inst->cali.log_ms >= 1000u) {  // 1Hz 打印回撤进度
           inst->cali.log_ms = now;
@@ -390,6 +458,127 @@ static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
       break;
     }
 
+    case CALI_STEP_SCREW_DRIVE_TO_STOP: {
+      SetBeltPosition(inst, DART_BELT_HOME_DEG, DART_BELT_HOME_SPEED_DPS, BELT_MOVE_HOME);  // 带保持释放位
+      Screw_Drive_Result_e res = ScrewDriveToZero(inst, now);
+      if (res == SCREW_DRIVE_MOVING) {
+        if (now - inst->cali.log_ms >= 1000u) {  // 1Hz 打印给进状态: 用于标定"限流下的实际给进速度"与堵转阈值
+          inst->cali.log_ms = now;
+          LOGINFO("[dart] screw cali feed: travel %d deg, speed %d dps, cur %d, moved %d",
+                  (int)fabsf(inst->screw.motor->measure.total_angle - inst->screw.travel_start),
+                  (int)inst->screw.motor->measure.speed_aps, (int)inst->screw.motor->measure.real_current,
+                  inst->screw.moved ? 1 : 0);
+        }
+        break;
+      }
+      if (res == SCREW_DRIVE_STALLED || res == SCREW_DRIVE_NO_MOTION) {
+        // 候选零点: 堵转, 或起步后一直不动(可能本来就在零位限位上); 一律回退后二次确认, 不直接认零点
+        inst->screw.cand_zero = inst->screw.motor->measure.total_angle;
+        inst->cali.step = CALI_STEP_SCREW_VERIFY_BACKOFF;
+        inst->step_start_ms = now;
+        inst->cali.log_ms = now;
+        LOGINFO("[dart] screw zero candidate %d (%s), back off %d deg to verify", (int)inst->screw.cand_zero,
+                res == SCREW_DRIVE_STALLED ? "stalled" : "no motion, already at limit?",
+                (int)DART_SCREW_CALI_VERIFY_BACKOFF_DEG);
+        break;
+      }
+      LOGERROR("[dart] fault: screw calibration %s (travel %d deg, speed %d dps, check direction / travel / limit)",
+               res == SCREW_DRIVE_OVER_TRAVEL ? "over travel" : "stall timeout",
+               (int)fabsf(inst->screw.motor->measure.total_angle - inst->screw.travel_start),
+               (int)inst->screw.motor->measure.speed_aps);
+      EnterFault(inst);
+      break;
+    }
+
+    case CALI_STEP_SCREW_VERIFY_BACKOFF: {
+      SetBeltPosition(inst, DART_BELT_HOME_DEG, DART_BELT_HOME_SPEED_DPS, BELT_MOVE_HOME);
+      // 从候选零点沿"远离零位"方向回退(位置环, 限速由任务按本步统一设置)
+      float target = inst->screw.cand_zero - DART_SCREW_CALI_DIRECTION * DART_SCREW_CALI_VERIFY_BACKOFF_DEG;
+      DJIMotorOuterLoop(inst->screw.motor, ANGLE_LOOP);
+      DJIMotorSetPIDRef(inst->screw.motor, target);
+      if (fabsf(target - inst->screw.motor->measure.total_angle) < DART_SCREW_POS_TOL_DEG) {
+        ScrewCaliBeginDrive(inst);
+        inst->cali.step = CALI_STEP_SCREW_VERIFY_DRIVE;
+        inst->step_start_ms = now;
+        inst->cali.log_ms = now;
+      } else if (now - inst->step_start_ms > DART_SCREW_CALI_TIMEOUT_MS) {
+        LOGERROR("[dart] fault: screw verify backoff timeout (cand %d, cur %d)", (int)inst->screw.cand_zero,
+                 (int)inst->screw.motor->measure.total_angle);
+        EnterFault(inst);
+      }
+      break;
+    }
+
+    case CALI_STEP_SCREW_VERIFY_DRIVE: {
+      SetBeltPosition(inst, DART_BELT_HOME_DEG, DART_BELT_HOME_SPEED_DPS, BELT_MOVE_HOME);
+      Screw_Drive_Result_e res = ScrewDriveToZero(inst, now);
+      if (res == SCREW_DRIVE_MOVING) {
+        if (now - inst->cali.log_ms >= 1000u) {
+          inst->cali.log_ms = now;
+          LOGINFO("[dart] screw verify feed: travel %d deg, speed %d dps, cur %d, moved %d",
+                  (int)fabsf(inst->screw.motor->measure.total_angle - inst->screw.travel_start),
+                  (int)inst->screw.motor->measure.speed_aps, (int)inst->screw.motor->measure.real_current,
+                  inst->screw.moved ? 1 : 0);
+        }
+        break;
+      }
+      if (res != SCREW_DRIVE_STALLED) {
+        // 刚回退成功却顶不动/超时/超行程: 机构卡死或方向/行程配置有问题, 不能把当前位置当零点
+        LOGERROR("[dart] fault: screw verify feed failed (result %d), check DART_SCREW_CALI_DIRECTION / travel / jam",
+                 (int)res);
+        EnterFault(inst);
+        break;
+      }
+      float zero_now = inst->screw.motor->measure.total_angle;
+      float diff = fabsf(zero_now - inst->screw.cand_zero);
+      if (diff <= DART_SCREW_CALI_VERIFY_TOL_DEG) {
+        // 两次堵转位置一致 -> 零点确认; 之后位置环回射力中位
+        inst->screw.zero_offset = zero_now;
+        inst->screw.zero_valid = true;
+        inst->screw.pos_deg = DART_SCREW_POS_MID_DEG;
+        PIDClear(&inst->screw.motor->motor_controller.speed_PID);
+        PIDClear(&inst->screw.motor->motor_controller.angle_PID);
+        inst->cali.step = CALI_STEP_SCREW_TO_MID;
+        inst->step_start_ms = now;
+        LOGINFO("[dart] screw zero confirmed %d (cand %d, diff %d deg), move to mid %d deg", (int)zero_now,
+                (int)inst->screw.cand_zero, (int)diff, (int)inst->screw.pos_deg);
+      } else if (inst->cali.verify_retry < DART_SCREW_CALI_VERIFY_RETRY_MAX) {
+        // 两次堵转位置不一致: 第一次是假堵转(卡滞/异物), 以这次为新候选再确认一次
+        LOGWARNING("[dart] screw stall mismatch (cand %d vs %d, diff %d deg): first stall was false, re-verify %d/%d",
+                   (int)inst->screw.cand_zero, (int)zero_now, (int)diff, (int)(inst->cali.verify_retry + 1),
+                   (int)DART_SCREW_CALI_VERIFY_RETRY_MAX);
+        inst->cali.verify_retry++;
+        inst->screw.cand_zero = zero_now;
+        inst->cali.step = CALI_STEP_SCREW_VERIFY_BACKOFF;
+        inst->step_start_ms = now;
+      } else {
+        LOGERROR("[dart] fault: screw zero not reproducible after %d retries (cand %d vs %d)", (int)inst->cali.verify_retry,
+                 (int)inst->screw.cand_zero, (int)zero_now);
+        EnterFault(inst);
+      }
+      break;
+    }
+
+    case CALI_STEP_SCREW_TO_MID: {
+      SetBeltPosition(inst, DART_BELT_HOME_DEG, DART_BELT_HOME_SPEED_DPS, BELT_MOVE_HOME);
+      ApplyScrewPosition(inst);  // 位置环回射力中位(零点已有效)
+      if (ScrewPositionReached(inst, inst->screw.pos_deg)) {
+        inst->is_calibrated = true;  // 同步带零点 + 丝杆零点都有效
+        inst->state = DART_STATE_IDLE;
+        inst->cali.step = CALI_STEP_BELT_DRIVE_TO_STOP;
+        inst->cali.verify_retry = 0;
+        DartBuzzerCaliDone();
+        LOGINFO("[dart] calibration done (belt + screw): screw zero %d, force pos %d/%d deg, is_calibrated=1",
+                (int)inst->screw.zero_offset, (int)ScrewPosDeg(inst), (int)inst->screw.pos_deg);
+      } else if (now - inst->step_start_ms > DART_SCREW_CALI_TIMEOUT_MS) {
+        LOGERROR("[dart] fault: screw not reaching mid position (tgt %d, cur %d deg), check DART_SCREW_CALI_DIRECTION "
+                 "/ DART_SCREW_POS_MAX_DEG",
+                 (int)inst->screw.pos_deg, (int)ScrewPosDeg(inst));
+        EnterFault(inst);
+      }
+      break;
+    }
+
     default:
       inst->cali.step = CALI_STEP_BELT_DRIVE_TO_STOP;
       break;
@@ -401,14 +590,13 @@ static void HandleCharging(ShootDartInstance* inst, uint32_t now) {
     case CHARGE_STEP_PREP_SCREW: {
       // 拉伸量由丝杆位置(射力)决定, 必须先就位再拉拽
       SetBeltPosition(inst, DART_BELT_HOME_DEG, DART_BELT_HOME_SPEED_DPS, BELT_MOVE_HOME);
-      float screw_err = inst->screw.pos_deg - inst->screw.motor->measure.total_angle;
-      if (fabsf(screw_err) < DART_SCREW_POS_TOL_DEG) {
+      if (ScrewPositionReached(inst, inst->screw.pos_deg)) {
         ResetStallState(inst);
         inst->charge.step = CHARGE_STEP_DRIVE;
         inst->step_start_ms = now;
       } else if (now - inst->step_start_ms > DART_SCREW_SETTLE_TIMEOUT_MS) {
         LOGERROR("[dart] fault: screw not in position before charge (tgt %d, cur %d, tol %d)",
-                 (int)inst->screw.pos_deg, (int)inst->screw.motor->measure.total_angle, (int)DART_SCREW_POS_TOL_DEG);
+                 (int)inst->screw.pos_deg, (int)ScrewPosDeg(inst), (int)DART_SCREW_POS_TOL_DEG);
         EnterFault(inst);
       }
       break;
@@ -721,9 +909,11 @@ ShootDartInstance* ShootDartInit(void) {
   inst->servo.pwm = PWMRegister(&servo_conf);
   inst->servo.angle_deg = DART_SERVO_CATCH_DEG;
 
-  // 丝杆不参与自动校准: 零点 = 开机位置, 因此 DART_SCREW_POS_* 是相对上电位置的角度
-  // 上电目标 = 0(保持开机位置不动), 射力由操作手调整
-  inst->screw.pos_deg = 0.0f;
+  // 丝杆零点由上电校准顶限位得到: 校准前 zero_valid=false(速度环抱死, 丝杆不动),
+  // 校准完成后自动回到射力中位, 之后 pos_deg 是"相对零位的射力位置"
+  inst->screw.zero_offset = 0.0f;
+  inst->screw.zero_valid = false;
+  inst->screw.pos_deg = DART_SCREW_POS_MID_DEG;
 
   // 共模位置环(pi 输出 = 速度给定)。Iout 不参与(纯 P), DeadBand = 0
   PID_Init_Config_s belt_common_cfg = {
@@ -771,6 +961,7 @@ void ShootDartSetEnable(ShootDartInstance* inst, bool enable, bool auto_cali) {
         inst->state = DART_STATE_IDLE;
         inst->is_calibrated = false;
         inst->belt.zero_valid = false;
+        inst->screw.zero_valid = false;  // 校准中途失能: 丝杆零点同样作废, 重新使能须重新校准
         break;
       case DART_STATE_CHARGING:
         inst->state = DART_STATE_IDLE;
@@ -797,6 +988,15 @@ void ShootDartSetCommand(ShootDartInstance* inst, Dart_Cmd_e cmd) { inst->pendin
 void ShootDartAdjustScrewPos(ShootDartInstance* inst, float delta_deg) {
   // 仅 IDLE 生效: READY 时平台被扳机锁住、拉簧带载, 动丝杆=带载推棘爪, 有误释放/卡滞风险
   if (inst->state != DART_STATE_IDLE) return;
+  // 零点无效(未校准/校准被中止)时射力位置没有意义, 拒绝调节
+  uint32_t now = (uint32_t)DWT_GetTimeline_ms();
+  if (!inst->screw.zero_valid) {
+    if (now - inst->screw.warn_ms > 1000u) {
+      inst->screw.warn_ms = now;
+      LOGWARNING("[dart] screw force adjust ignored: screw zero not calibrated");
+    }
+    return;
+  }
   inst->screw.pos_deg += delta_deg;
   VAL_LIMIT(inst->screw.pos_deg, DART_SCREW_POS_MIN_DEG, DART_SCREW_POS_MAX_DEG);
 }
@@ -838,6 +1038,16 @@ void ShootDartTask(ShootDartInstance* inst) {
       inst->is_calibrated ? DART_SCREW_MAX_OUT : DART_SCREW_CALI_MAX_OUT;
   inst->screw.motor->motor_controller.speed_PID.IntegralLimit =
       inst->is_calibrated ? DART_SCREW_INTEGRAL_LIMIT : DART_SCREW_CALI_INTEGRAL_LIMIT;
+  // 丝杆位置环输出限幅 = 最大速度; 丝杆校准的回退/回中位两步用各自更低的限速(每周期覆盖, 无需手动恢复)
+  float screw_v_max = DART_SCREW_MAX_SPEED_DPS;
+  if (inst->state == DART_STATE_CALIBRATING) {
+    if (inst->cali.step == CALI_STEP_SCREW_VERIFY_BACKOFF) {
+      screw_v_max = DART_SCREW_CALI_BACKOFF_SPEED_DPS;
+    } else if (inst->cali.step == CALI_STEP_SCREW_TO_MID) {
+      screw_v_max = DART_SCREW_CALI_MID_SPEED_DPS;
+    }
+  }
+  inst->screw.motor->motor_controller.angle_PID.MaxOut = screw_v_max;
 
   HandleCommand(inst, now);
 
@@ -853,6 +1063,7 @@ void ShootDartTask(ShootDartInstance* inst) {
     if (inst->state == DART_STATE_CALIBRATING) {
       inst->is_calibrated = false;
       inst->belt.zero_valid = false;
+      inst->screw.zero_valid = false;  // 校准被调试档中止: 丝杆零点同样作废
       DartBuzzerCaliBgmStop();
       LOGWARNING("[dart] auto calibration aborted: debug mode (manual move only, commands rejected)");
     } else {
