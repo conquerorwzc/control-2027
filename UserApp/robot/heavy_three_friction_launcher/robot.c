@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    robot.c
 * @brief   heavy_three_friction_launcher —— 云台 + 三摩擦轮发射机构台架
@@ -564,10 +564,10 @@ void RobotTask() {
   /* pitch 达妙电机: 必经路径上的使能保活.
    * 放在最前面, 不受 bench_arm / 云台模式影响; 失能就每 500ms 补发 0xFC,
    * 保证上电顺序怎么变(板子先上电/电机后上电)都能激活 */
-  if (robot != NULL && robot->gimbal != NULL && robot->gimbal->pitch_dm_motor != NULL) {
+  if (robot != NULL && robot->gimbal != NULL && robot->gimbal->pitch_motor != NULL) {
     static uint32_t pitch_en_cnt = 0;
-    if (robot->gimbal->pitch_dm_motor->measure.state != 1u && (++pitch_en_cnt % 500u) == 0u) {
-      DMMotorReEnable(robot->gimbal->pitch_dm_motor);
+    if (robot->gimbal->pitch_motor->measure.state != 1u && (++pitch_en_cnt % 500u) == 0u) {
+      DMMotorReEnable(robot->gimbal->pitch_motor);
     }
   }
 

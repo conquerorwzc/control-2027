@@ -27,8 +27,7 @@ typedef struct {
 typedef struct {
   Gimbal_Ctrl_Cmd_s gimbal_ctrl_cmd;
   DJIMotorInstance *yaw_motor;
-  DJIMotorInstance *pitch_motor;      // GM6020 版 pitch 电机(用达妙时该指针为 NULL)
-  DMMotorInstance *pitch_dm_motor;    // 达妙版 pitch 电机(J4310, 用 DJI 电机时为 NULL)
+  DMMotorInstance *pitch_motor;       // pitch 轴固定用达妙电机(DM-J4340, 力矩 N·m)
   INS_t* gimbal_IMU_data;  // 云台IMU数据
 } GimbalInstance;
 /**

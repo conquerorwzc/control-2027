@@ -52,7 +52,7 @@ static float GetPitchGravityFeedforward(void) {
    *   tau_ff = g + f * sat(w_ref / 0.05)
    */
   float th = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
-  float wref = gimbal->pitch_dm_motor->motor_controller.speed_PID.Ref;
+  float wref = gimbal->pitch_motor->motor_controller.speed_PID.Ref;
   float g = -2.937f * arm_sin_f32(th) + 0.662f;
   float f = -0.513f * arm_sin_f32(th) + 0.976f;
   float k = wref / 0.05f;
@@ -110,45 +110,34 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
       &gimbal_ctrl_cmd->chassis_rotate_wz;
   gimbal_instance->yaw_motor = DJIMotorInit(&gimbal_init_config->yaw_motor_config);
 
-  /* pitch 用哪套驱动由 motor_type 决定:
-   *   GM6020  -> DJI 驱动(DJIMotorInstance, 输出电流原始值)
-   *   J4310   -> 达妙驱动(DMMotorInstance, 输出力矩 N·m), 由 DMMotorTaskInit() 建发送任务 */
-  if (gimbal_init_config->pitch_motor_config.motor_type == J4310 ||
-      gimbal_init_config->pitch_motor_config.motor_type == J4340) {
-    gimbal_instance->pitch_dm_motor = DMMotorInit(&gimbal_init_config->pitch_motor_config);
-    gimbal_instance->pitch_motor = NULL;
-  } else {
-    gimbal_instance->pitch_motor = DJIMotorInit(&gimbal_init_config->pitch_motor_config);
-    gimbal_instance->pitch_dm_motor = NULL;
-  }
+  /* pitch 轴固定用达妙 DM-J4340(输出力矩 N·m), 由 DMMotorTaskInit() 建发送任务 */
+  gimbal_instance->pitch_motor = DMMotorInit(&gimbal_init_config->pitch_motor_config);
   return gimbal_instance;
 }
 
 /* 机器人云台控制核心任务,后续考虑只保留IMU控制,不再需要电机的反馈 */
 void GimbalTask() {
-  uint8_t pitch_is_dm = (gimbal->pitch_dm_motor != NULL);
-
   /* 达妙电机比板子后上电会漏掉 init 时的使能帧: 只要还失能(state=0)就每 500ms 补发一次 0xFC,
    * 与云台是否使能无关, 这样上电顺序怎么变都能激活 */
-  if (pitch_is_dm) {
+  {
     static uint32_t dm_enable_cnt = 0;
-    if (gimbal->pitch_dm_motor->measure.state == 0u && (++dm_enable_cnt % 500u) == 0u) {
-      DMMotorReEnable(gimbal->pitch_dm_motor);
+    if (gimbal->pitch_motor->measure.state == 0u && (++dm_enable_cnt % 500u) == 0u) {
+      DMMotorReEnable(gimbal->pitch_motor);
     }
   }
 
 #if defined(BENCH_PITCH_LIMIT)
   /* 限位回拉放在模式判断之前: 未使能/遥控离线/上电瞬间只要越界, 也要能拉回来.
    * 之前这段只在 GIMBAL_ON 分支里, POWER_OFF 时电机零力矩, 越界就永远拉不回来 */
-  if (pitch_is_dm) {
+  {
     float pnow = gimbal->gimbal_IMU_data->Pitch;
     if (pnow > BENCH_PITCH_LIMIT_MAX || pnow < BENCH_PITCH_LIMIT_MIN) {
-      DMMotorEnable(gimbal->pitch_dm_motor);
+      DMMotorEnable(gimbal->pitch_motor);
       float tgt = (pnow > BENCH_PITCH_LIMIT_MAX) ? BENCH_PITCH_LIMIT_MAX : BENCH_PITCH_LIMIT_MIN;
       float tq = (tgt - pnow) * BENCH_PITCH_LIMIT_K;
       if (tq > BENCH_PITCH_LIMIT_TORQUE) tq = BENCH_PITCH_LIMIT_TORQUE;
       if (tq < -BENCH_PITCH_LIMIT_TORQUE) tq = -BENCH_PITCH_LIMIT_TORQUE;
-      gimbal->pitch_dm_motor->motor_controller.final_output = tq;
+      gimbal->pitch_motor->motor_controller.final_output = tq;
       return;   /* 越界期间只做回拉, 不跑 PID */
     }
   }
@@ -158,11 +147,7 @@ void GimbalTask() {
   if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
     // 停止
     DJIMotorStop(gimbal->yaw_motor);
-    if (pitch_is_dm) {
-      DMMotorStop(gimbal->pitch_dm_motor);
-    } else {
-      DJIMotorStop(gimbal->pitch_motor);
-    }
+    DMMotorStop(gimbal->pitch_motor);
     // 重新使能时目标要对齐当前姿态, 否则会朝旧目标冲
     gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
@@ -174,35 +159,15 @@ void GimbalTask() {
     gimbal_ctrl_cmd->yaw = last_yaw_cmd + wrap180(gimbal_ctrl_cmd->yaw - last_yaw_cmd);
     DJIMotorSetPIDRef(gimbal->yaw_motor, gimbal_ctrl_cmd->yaw);  // yaw和pitch会在robot_cmd中处理好多圈和单圈
 
-    if (pitch_is_dm) {
-      DMMotorEnable(gimbal->pitch_dm_motor);
-      /* 硬限位: 目标先夹到 [-15, 0], 防止任何来源(遥控/测试)把目标设出界 */
+    DMMotorEnable(gimbal->pitch_motor);
+    /* 目标夹紧: 防止任何来源(遥控/测试)把目标设出界 */
 #if defined(BENCH_PITCH_LIMIT)
-      if (gimbal_ctrl_cmd->pitch > BENCH_PITCH_LIMIT_MAX) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MAX;
-      if (gimbal_ctrl_cmd->pitch < BENCH_PITCH_LIMIT_MIN) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MIN;
+    if (gimbal_ctrl_cmd->pitch > BENCH_PITCH_LIMIT_MAX) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MAX;
+    if (gimbal_ctrl_cmd->pitch < BENCH_PITCH_LIMIT_MIN) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MIN;
 #endif
-      DMMotorSetPIDRef(gimbal->pitch_dm_motor, gimbal_ctrl_cmd->pitch);
-      // 达妙这一路 final_output 是 N·m, 前馈系数要按 N·m 填(见 robot_config.h)
-      gimbal->pitch_dm_motor->motor_controller.final_output += GetPitchGravityFeedforward();
-#if defined(BENCH_PITCH_LIMIT)
-      /* 实测角越界: 直接盖掉 PID 输出, 用回拉力矩把云台拉回 [-15, 0] */
-      {
-        float p = gimbal->gimbal_IMU_data->Pitch;
-        if (p > BENCH_PITCH_LIMIT_MAX || p < BENCH_PITCH_LIMIT_MIN) {
-          float target = (p > BENCH_PITCH_LIMIT_MAX) ? BENCH_PITCH_LIMIT_MAX : BENCH_PITCH_LIMIT_MIN;
-          float tq = (target - p) * BENCH_PITCH_LIMIT_K;
-          if (tq > BENCH_PITCH_LIMIT_TORQUE) tq = BENCH_PITCH_LIMIT_TORQUE;
-          if (tq < -BENCH_PITCH_LIMIT_TORQUE) tq = -BENCH_PITCH_LIMIT_TORQUE;
-          gimbal->pitch_dm_motor->motor_controller.final_output = tq;
-        }
-      }
-#endif
-    } else {
-      DJIMotorEnable(gimbal->pitch_motor);
-      DJIMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
-      // GM6020 这一路 final_output 是电流原始值
-      gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();
-    }
+    DMMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
+    // 达妙这一路 final_output 是 N·m, 前馈按 N·m 给
+    gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
   }
 }
