@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    robot.c
 * @brief   heavy_three_friction_launcher —— 云台 + 三摩擦轮发射机构台架
@@ -26,8 +26,7 @@
 *            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
 *            5) 云台目标角: pitch 夹在 PITCH_MIN/MAX_ANGLE, yaw 夹在 ±YAW_SOFT_LIMIT
-*            6) bench_dbg 调试快照, 供 Ozone / watch 观察
-******************************************************************************
+*            ******************************************************************************
 */
 
 #include "robot.h"
@@ -49,7 +48,6 @@ static float loader_target_rad;      // 角度环目标(电机累计角, rad)
 static uint8_t loader_busy;          // 1 = 上一发还没走到位
 static float   loader_start_angle = 0.0f;   /* 触发瞬间的电机总角 */
 static uint32_t loader_step_ms;      // 上一次增加目标的时间戳(连发节拍 / 调试用)
-static uint8_t loader_mode;          // Bench_Loader_Mode_e, 只给 bench_dbg 看
 
 /* 拨盘手动微调(停火档左摇杆左右)状态 */
 static uint8_t loader_trim_active;    // 1 = 正在接管拨盘角度目标
@@ -76,7 +74,6 @@ static uint8_t bench_rc_ready = 0;
 static uint8_t gimbal_target_init = 0;  // 首次拿到在线遥控时, 用当前 IMU 角把目标初始化一次
 
 /* ===调试数据都在里面==== */
-volatile BenchDebug_s bench_dbg;
 
 //=======摇杆归一化=======
 static float BenchStickNorm(int16_t raw, float deadband) {
@@ -275,7 +272,6 @@ static void BenchLoaderTask(void) {
     loader_busy = 0;
     loader_trim_active = 0;
     loader_trim_last_ms = now;
-    loader_mode = BENCH_LOADER_IDLE;
     return;
   }
 
@@ -284,7 +280,6 @@ static void BenchLoaderTask(void) {
     loader_busy = 0;
   }
   if (!loader_busy) {
-    loader_mode = BENCH_LOADER_IDLE;
   }
 
   if (switch_is_up(sw)) {
@@ -295,9 +290,6 @@ static void BenchLoaderTask(void) {
 #if USE_DM_LOADER
     BenchLoaderTrim(now, angle);
 #endif
-    loader_mode = (loader_trim_active || BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND) != 0.0f)
-                      ? BENCH_LOADER_TRIM
-                      : BENCH_LOADER_IDLE;
   } else {
     loader_trim_active = 0;
     loader_trim_last_ms = now;
@@ -309,7 +301,6 @@ static void BenchLoaderTask(void) {
         loader_busy = 1;
         loader_step_ms = now;
         stick_armed = 0;
-        loader_mode = BENCH_LOADER_SINGLE;
       }
     } else {
       /* 连发档: 按住向下, 每 DM_LOADER_BURST_MS 走一发(还要等上一发到位) */
@@ -318,7 +309,6 @@ static void BenchLoaderTask(void) {
         loader_target_rad += DM_LOADER_STEP_RAD;
         loader_busy = 1;
         loader_step_ms = now;
-        loader_mode = BENCH_LOADER_BURST;
       }
     }
 
@@ -328,7 +318,6 @@ static void BenchLoaderTask(void) {
       loader_busy = 1;
       loader_step_ms = now;
       stick_armed = 0;
-      loader_mode = BENCH_LOADER_REVERSE;
     }
   }
 
@@ -512,7 +501,7 @@ void RobotInit() {
   /* ---------------- 裁判系统: 只取 0x0207 弹速 ----------------
    * 串口见 robot_config.h 的 BENCH_REFEREE_UART, 默认 USART6(115200 8N1).
    * 注意: RefereeInit 内部注册串口回调 + 守护进程, 收不到数据不会阻塞主流程,
-   * 只是 ShootData 一直是 0, 所以弹速要配合 bench_dbg.referee_online 一起看 */
+   * 只是 ShootData 一直是 0, 所以弹速要配合裁判在线标志一起看 */
   robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
 
   /* ---------------- 云台 + 发射（初始化） ----------------
