@@ -1,68 +1,13 @@
-/**
-******************************************************************************
-* @file    robot_config.h
-* @brief   robot配置模块实现文件，用于集中管理机器人配置与参数
-******************************************************************************
-*/
 #pragma once
 
-#include "robot.h"
+// 逐台测试。型号可选 J4310、J4310M、J4340、J6216P、J6248P、J8009P、H6215。
+#define DEBUG_DM_MOTOR_TYPE J4310
+#define DEBUG_DM_CAN_ID 0x01U     // 电机的 CAN ID，MIT 模式
+#define DEBUG_DM_MASTER_ID 0x00U  // 电机的 Master ID（反馈帧 ID）
 
-static Motor_Init_Config_s J8009P_config = {
-    .controller_param_init_config =
-        {
-            .angle_PID = {.Kp = 20.0f,
-                          .Ki = 0.0f,
-                          .Kd = 0.0f,
-                          .IntegralLimit = 5.0f,
-                          .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                          .MaxOut = 20.0f},
-            .speed_PID = {.Kp = 5.0f,
-                          .Ki = 0.0f,
-                          .Kd = 0.05f,
-                          .IntegralLimit = 5.0f,
-                          .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                          .MaxOut = 20.0f},
-        },
-    .controller_setting_init_config =
-        {
-            .angle_feedback_source = MOTOR_FEED,
-            .speed_feedback_source = MOTOR_FEED,
-            .outer_loop_type = SPEED_LOOP,
-            .close_loop_type = SPEED_LOOP,
-        },
-    .motor_type = J8009P,
-    .can_init_config.can_handle = &hcan1,
-    .can_init_config.tx_id = 1,
-    .can_init_config.rx_id = 0,
-    .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
-};
-
-static Motor_Init_Config_s M3508_config = {
-    .controller_param_init_config =
-        {
-            .angle_PID = {.Kp = 0.0f,
-                          .Ki = 0.0f,
-                          .Kd = 0.0f,
-                          .IntegralLimit = 5.0f,
-                          .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                          .MaxOut = 20.0f},
-            .speed_PID = {.Kp = 2.0f,
-                          .Ki = 0.0f,
-                          .Kd = 0.0f,
-                          .IntegralLimit = 3000,
-                          .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                          .MaxOut = 12000},
-        },
-    .controller_setting_init_config =
-        {
-            .angle_feedback_source = MOTOR_FEED,
-            .speed_feedback_source = MOTOR_FEED,
-            .outer_loop_type = SPEED_LOOP,
-            .close_loop_type = SPEED_LOOP,
-        },
-    .motor_type = M3508,
-    .can_init_config.can_handle = &hcan1,
-    .can_init_config.tx_id = 2,
-    .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
-};
+// 台架速度环初值，运行中可修改 motor->motor_controller.speed_PID。
+#define DEBUG_DM_SPEED_KP 0.2f
+#define DEBUG_DM_SPEED_KI 0.1f
+#define DEBUG_DM_SPEED_KD 0.0f
+#define DEBUG_DM_SPEED_INTEGRAL_LIMIT_NM 0.25f
+#define DEBUG_DM_SPEED_OUTPUT_LIMIT_NM 0.5f

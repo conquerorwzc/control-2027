@@ -1,13 +1,23 @@
 #pragma once
 
-/**
- * @brief 机器人初始化,请在开启rtos之前调用.这也是唯一需要放入main函数的函数
- *
- */
-void RobotInit();
+#include "dmmotor.h"
 
-/**
- * @brief 机器人任务,放入实时系统以一定频率运行,内部会调用各个应用的任务
- *
- */
-void RobotTask();
+typedef enum {
+  DEBUG_MOTOR_TORQUE = 0,
+  DEBUG_MOTOR_SPEED = 1,
+} DebugMotorMode;
+
+typedef struct {
+  Motor_Working_Type_e requested_state;  // MOTOR_STOP = 0，MOTOR_ENALBED = 1
+  DebugMotorMode mode;
+  float torque_ref_nm;
+  float speed_ref_rad_s;
+
+  DMMotorInstance* motor;  // 实际驱动实例，可展开查看反馈、控制器、守护和 CAN 缓冲区。
+  uint8_t online;          // 驱动的通信守护状态
+} DebugRobotInstance;
+
+extern volatile DebugRobotInstance debug_robot;
+
+void RobotInit(void);
+void RobotTask(void);

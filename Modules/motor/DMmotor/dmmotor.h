@@ -79,7 +79,20 @@ typedef enum {
   DM_CMD_CLEAR_ERROR = 0xfb     // 清除电机过热错误
 } DMMotor_Mode_e;
 
+// MIT 映射为 [-max, +max]，三个上限均应与驱动器寄存器一致。
+typedef struct {
+  float position_max;  // rad
+  float velocity_max;  // rad/s
+  float torque_max;    // N·m
+} DMMotor_MIT_Limits_s;
+
 DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config);
+
+// 使用每台电机的实际映射量程。limits 为 NULL 时使用型号预设，初始化失败返回 NULL。
+DMMotorInstance* DMMotorInitWithLimits(Motor_Init_Config_s* config, const DMMotor_MIT_Limits_s* limits);
+
+// 初始化时直接发送失能帧，显式请求使能后才发送使能帧。limits 为 NULL 时使用型号预设。
+DMMotorInstance* DMMotorInitStopped(Motor_Init_Config_s* config, const DMMotor_MIT_Limits_s* limits);
 
 void DMMotorSetRef(DMMotorInstance* motor, float ref);
 

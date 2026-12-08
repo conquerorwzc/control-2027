@@ -1,30 +1,72 @@
 #include "robot.h"
 
-#include "HI05.h"
-#include "dji_motor.h"
-#include "dmmotor.h"
-#include "general_def.h"
 #include "robot_config.h"
-#include "usart.h"
-#include "user_lib.h"
 
-float target_torque = 0;
-const float reduction_ratio = 268.0f / 17.0f;
-float q2i_coeff = (3591.0f / 187.0f) / reduction_ratio / 0.3f;
+enum { kDriveEnabled = 0x01U };
 
-// static DMMotorInstance* J8009P_instance;
-static DJIMotorInstance* M3508_instance;
-float speed_ref = 0.0f;
-static HI05_t*  imu_data;
+_Static_assert(DEBUG_DM_CAN_ID <= 0x7ffU, "DM CAN ID must be a standard CAN ID");
+_Static_assert(DEBUG_DM_MASTER_ID <= 0x7ffU, "DM master ID must be a standard CAN ID");
 
-void RobotInit() {
-  // J8009P_instance = DMMotorInit(&J8009P_config);
-  // M3508_instance = DJIMotorInit(&M3508_config);
-  imu_data = HI05_Init(&huart1);
+volatile DebugRobotInstance debug_robot = {
+    .requested_state = MOTOR_STOP,
+    .mode = DEBUG_MOTOR_TORQUE,
+};
+
+static uint8_t speed_loop_active;
+
+void RobotInit(void) {
+  Motor_Init_Config_s config = {
+      .motor_type = DEBUG_DM_MOTOR_TYPE,
+      .can_init_config = {.can_handle = &hfdcan1, .tx_id = DEBUG_DM_CAN_ID, .rx_id = DEBUG_DM_MASTER_ID},
+      .controller_setting_init_config =
+          {
+              .outer_loop_type = SPEED_LOOP,
+              .close_loop_type = SPEED_LOOP,
+              .speed_feedback_source = MOTOR_FEED,
+          },
+      .controller_param_init_config.speed_PID =
+          {
+              .Kp = DEBUG_DM_SPEED_KP,
+              .Ki = DEBUG_DM_SPEED_KI,
+              .Kd = DEBUG_DM_SPEED_KD,
+              .MaxOut = DEBUG_DM_SPEED_OUTPUT_LIMIT_NM,
+              .IntegralLimit = DEBUG_DM_SPEED_INTEGRAL_LIMIT_NM,
+              .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
+          },
+  };
+  debug_robot.motor = DMMotorInitStopped(&config, NULL);
 }
 
-void RobotTask() {
-  // DMMotorSetPIDRef(J8009P_instance, speed_ref);
-  // M3508_instance->motor_controller.final_output = target_torque * q2i_coeff * (16384.0f / 20.0f);
-  // DJIMotorSetPIDRef(M3508_instance, speed_ref);
+void RobotTask(void) {
+  DMMotorInstance* motor = debug_robot.motor;
+  if (!motor) return;
+
+  const volatile DMMotorInstance* feedback = motor;
+  const uint8_t enable_requested = debug_robot.requested_state == MOTOR_ENALBED;
+  const DebugMotorMode mode = debug_robot.mode;
+  if (!enable_requested && feedback->stop_flag != MOTOR_STOP) DMMotorStop(motor);
+
+  const uint8_t online = DaemonIsOnline(motor->daemon);
+  debug_robot.online = online;
+  PIDInstance* speed_pid = &motor->motor_controller.speed_PID;
+  if (mode == DEBUG_MOTOR_SPEED && enable_requested && feedback->stop_flag == MOTOR_ENALBED && online &&
+      feedback->measure.state == kDriveEnabled) {
+    if (!speed_loop_active) {
+      DMMotorSetRef(motor, 0.0f);
+      PIDClear(speed_pid);
+      speed_pid->Last_Measure = feedback->measure.velocity;
+      speed_loop_active = 1;
+    } else {
+      DMMotorSetPIDRef(motor, debug_robot.speed_ref_rad_s);
+    }
+  } else {
+    if (speed_loop_active) {
+      PIDClear(speed_pid);
+      speed_loop_active = 0;
+    }
+    // 力矩模式保留非零指令，通过 CAN 帧验证 dmmotor 自身的失能和故障门控。
+    DMMotorSetRef(motor, mode == DEBUG_MOTOR_TORQUE ? debug_robot.torque_ref_nm : 0.0f);
+  }
+
+  if (enable_requested && feedback->stop_flag == MOTOR_STOP) DMMotorEnable(motor);
 }
