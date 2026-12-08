@@ -22,6 +22,14 @@ static Gimbal_Ctrl_Cmd_s* gimbal_ctrl_cmd;  // 声明但不初始化
 static float pitch_feedforward_scale;
 static float last_yaw_cmd = 0.0f;
 
+/* ===== pitch(J4340) 波形遥测: J-Scope / Ozone 直接采样这个数组(采样率建议 1kHz) =====
+ * 角度环: [3]Pout [4]Iout [5]Dout [6]Output(=速度目标 rad/s) [7]Measure(=实际角 deg)
+ * 速度环: [8]Ref(rad/s) [9]Measure(rad/s) [10]Pout [11]Iout [12]Dout [13]Output(N·m)
+ * 其它:   [0]目标角(deg) [1]实际角(deg) [2]误差(deg) [14]力矩输出(N·m) [15]前馈(N·m) */
+#define PITCH_TELE_CH 16
+volatile float bench_tele[PITCH_TELE_CH];
+
+
 /**
  * @brief pitch重力补偿前馈
  *        F = k * cos(pitch)
@@ -61,8 +69,8 @@ static float GetPitchGravityFeedforward(void) {
   /* C 板换了安装方向: 新角 = -180 - 旧角, sin(旧)=sin(新), 所以重力项不变;
    * 只有摩擦项要反号(速度环输出的符号跟着坐标系翻了): tau = g - f*k */
   float ff = g - f * k;
-  /* 上升段(k<0, 物理向上)前馈再多给 0.6 N·m, 补偿上行阻力 */
-  if (k < 0.0f) ff += 0.6f;
+  /* 上升段(k<0, 物理向上)前馈再多给 0.8 N·m, 补偿上行阻力 */
+  if (k < 0.0f) ff += 0.8f;
   return ff;
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
@@ -169,5 +177,35 @@ void GimbalTask() {
     // 达妙这一路 final_output 是 N·m, 前馈按 N·m 给
     gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
+  }
+
+  /* ---- pitch(J4340) 波形遥测: 角度环 + 速度环全量 ---- */
+  if (gimbal->pitch_motor != NULL) {
+    DMMotorInstance *m = gimbal->pitch_motor;
+    PIDInstance *ap = &m->motor_controller.angle_PID;
+    PIDInstance *sp = &m->motor_controller.speed_PID;
+
+    bench_tele[0] = gimbal_ctrl_cmd->pitch;              /* 目标角(deg) */
+    bench_tele[1] = gimbal->gimbal_IMU_data->Pitch;      /* 实际角(deg) */
+    bench_tele[2] = bench_tele[0] - bench_tele[1];       /* 误差(deg) */
+
+    /* ---- 角度环 ---- */
+    bench_tele[3] = ap->Pout;                            /* P */
+    bench_tele[4] = ap->Iout;                            /* I */
+    bench_tele[5] = ap->Dout;                            /* D */
+    bench_tele[6] = ap->Output;                          /* 输出 = 速度目标(rad/s) */
+    bench_tele[7] = ap->Measure;                         /* 反馈(实际角 deg) */
+
+    /* ---- 速度环 ---- */
+    bench_tele[8] = sp->Ref;                             /* 速度目标(rad/s) */
+    bench_tele[9] = sp->Measure;                         /* 实测速度(rad/s) */
+    bench_tele[10] = sp->Pout;                           /* P */
+    bench_tele[11] = sp->Iout;                           /* I */
+    bench_tele[12] = sp->Dout;                           /* D */
+    bench_tele[13] = sp->Output;                         /* 输出(N·m, 未含前馈) */
+
+    /* ---- 最终下发 ---- */
+    bench_tele[14] = m->motor_controller.final_output;   /* 力矩(N·m, 含前馈与限幅) */
+    bench_tele[15] = GetPitchGravityFeedforward();       /* 前馈(N·m) */
   }
 }
