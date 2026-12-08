@@ -183,15 +183,7 @@ static Shoot_Init_Config_s shoot_init_config = {
 | 小 Pitch：DM-J4310 | IMU Pitch，° | `Gyro[0]`，rad/s | DM 力矩指令 |
  *
  */
-/*todo:现在四轴云台发射后低头可能诊断原因
-1.后坐力太大导致加速度计超量程，导致imu的速度和角度一定程度回传不准
-2.结构强度问题（这个等加工件出来会好很多）
-todo：1.四轴云台在上了实际负载之后可以重新调参（速位双环都要调，用vofa接无线烧录器回传数据，让ai去分析数据调参，尽量贴近真实工况调参，不懂的来问dqc）
-todo：考虑不用imu作为回传值，而是通过标定水平点，根据大小pitch的编码器组合值来判断枪口朝向作为小pitch位置环，速度也可以用电机速度（4310应该还算准），不保证一定有用但是可以试试
-todo: 2.大小pitch可以做前馈，根据单发连发给不同的值（注意做一下限幅，现在驱动层好像没限幅住速度环前馈）
-todo：3.发射也要重新调参+前馈逻辑（单发连发两套参数+逻辑，可以试试辨识一下单发从拨弹盘到位到摩擦轮掉速的相位差之类的然后精准补偿或者其他思路）
-todo：！！！！！！多和ai对话探讨思路
-*/
+
 #if 1 // 启用云台初始化配置。
 static Gimbal_Init_Config_s gimbal_init_config = {
     .big_pitch_motor_config =
@@ -236,7 +228,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     // 拨弹盘也移到了 CAN1 且占用 CAN ID 0x01，大 Pitch 的命令 ID 又是 0x02，
                     // 与小 Pitch 原反馈 ID 0x02 冲突；小 Pitch 改为 0x03 / Master 0x13。
                     .tx_id = 0x03,
