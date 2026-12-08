@@ -175,9 +175,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = -0.5f,     // rad/s per 度, 10° 误差 -> 0.5 rad/s
+                            .Kp = 0.5f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
                             .Ki = 0.0f,
-                            .Kd = -0.04f,
+                            .Kd = 0.04f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 1.0f,
