@@ -51,7 +51,6 @@ static uint32_t loader_step_ms;      // 上一次增加目标的时间戳(连发
 
 /* 拨盘手动微调(停火档左摇杆左右)状态 */
 static uint8_t loader_trim_active;    // 1 = 正在接管拨盘角度目标
-static float loader_trim_origin_rad;  // 本次推杆起点的角度(rad)
 static float loader_trim_target_rad;  // 微调目标(rad)
 static uint32_t loader_trim_last_ms;  // 上一次更新时间戳(算目标变化率)
 
@@ -72,8 +71,6 @@ static uint8_t stick_armed = 1;
 static uint8_t bench_rc_ready = 0;
 
 static uint8_t gimbal_target_init = 0;  // 首次拿到在线遥控时, 用当前 IMU 角把目标初始化一次
-
-/* ===调试数据都在里面==== */
 
 //=======摇杆归一化=======
 static float BenchStickNorm(int16_t raw, float deadband) {
@@ -150,8 +147,8 @@ static void RemoteControlSet(void) {
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
 
   int16_t stick = rc_data[TEMP].rc.rocker_l1;
-  uint8_t stick_down = (stick <= STICK_DOWN_THRESHOLD);
-  uint8_t stick_up   = (stick >= STICK_UP_THRESHOLD);
+  uint8_t stick_down = (stick <= -300);//左摇杆拨下以及回中的标准
+  uint8_t stick_up   = (stick >= -150);
 
   /* 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成, 没走完不放行新触发 */
   if (loader_busy) {
@@ -193,52 +190,6 @@ static void RemoteControlSet(void) {
 #if USE_DM_LOADER
   shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
 #endif
-}
-
-/**
- * @brief 拨盘微调(停火档, 左摇杆左右)
- *        推杆: 目标 = 推杆起点 + 归一化偏转 × 满杆行程, 按 LOADER_TRIM_SLEW_DPS 爬
- *        松手: 目标冻结, 走到位就交回"停在原地"
- *        偏移是相对量, 每次推杆都从当前实际角重新取起点, 所以反复推不会越积越远
- */
-static void BenchLoaderTrim(uint32_t now, float angle) {
-  if (loader == NULL) return;
-  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
-  /* 微调行程/爬升率都以"拨盘角度"给, 乘传动比换成电机角(rad) */
-  float limit = LOADER_TRIM_MAX_OFFSET_DEG * DM_LOADER_REDUCTION * DEGREE_2_RAD;
-  float slew = LOADER_TRIM_SLEW_DPS * DM_LOADER_REDUCTION * DEGREE_2_RAD;
-
-  float dt = (float)(now - loader_trim_last_ms) / 1000.0f;
-  loader_trim_last_ms = now;
-  if (dt > 0.1f) dt = 0.1f;  // 掉帧/断点后限幅
-
-  if (norm == 0.0f) {
-    if (!loader_trim_active) {  // 没推杆: 就停在当前角度(角度环误差 0, 相当于松开)
-      loader_target_rad = angle;
-      return;
-    }
-    /* 松手: 目标冻结, 这段偏移走完就结束 */
-    if (fabsf(loader_target_rad - angle) <= DM_LOADER_ARRIVE_RAD) {
-      loader_trim_active = 0;
-      loader_target_rad = angle;
-    }
-    return;
-  }
-
-  if (!loader_trim_active) {  // 刚推杆: 以当前实际角为起点
-    loader_trim_active = 1;
-    loader_trim_origin_rad = angle;
-    loader_trim_target_rad = angle;
-  }
-
-  float desired = loader_trim_origin_rad + norm * limit;
-  LIMIT_MIN_MAX(desired, loader_trim_origin_rad - limit, loader_trim_origin_rad + limit);
-
-  float step = slew * dt;
-  float delta = desired - loader_trim_target_rad;
-  LIMIT_MIN_MAX(delta, -step, step);
-  loader_trim_target_rad += delta;
-  loader_target_rad = loader_trim_target_rad;
 }
 
 /**
@@ -287,9 +238,6 @@ static void BenchLoaderTask(void) {
      * 拨盘停在原地(角度环误差 0), 左右推杆才微调。
      * 停火档同时当作卡弹的人工复位: 清掉到位阻塞, 切回单发/连发可以直接打。 */
     loader_busy = 0;
-#if USE_DM_LOADER
-    BenchLoaderTrim(now, angle);
-#endif
   } else {
     loader_trim_active = 0;
     loader_trim_last_ms = now;
