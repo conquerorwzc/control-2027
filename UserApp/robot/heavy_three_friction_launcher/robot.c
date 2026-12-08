@@ -96,7 +96,7 @@ static void RemoteControlSet(void) {
 
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
   gimbal_ctrl_cmd->yaw += (-0.004f) * (float)rc_data[TEMP].rc.rocker_r_;
-  gimbal_ctrl_cmd->pitch += (-0.00008f)   * (float)rc_data[TEMP].rc.rocker_r1;
+  gimbal_ctrl_cmd->pitch += (-0.00014f)   * (float)rc_data[TEMP].rc.rocker_r1;
 
   if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
     gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
@@ -169,7 +169,6 @@ static void RemoteControlSet(void) {
   }
 
 }
-
 
 /**
  * @brief 急停: 只在遥控器离线时触发

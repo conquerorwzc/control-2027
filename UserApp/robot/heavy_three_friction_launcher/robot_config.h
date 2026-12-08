@@ -143,8 +143,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Kp = -1.0f,
-                            .Ki = -0.3f,  // N·m per (rad/s)/s
+                            .Kp = -0.3f,
+                            .Ki = -0.6f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                             .IntegralLimit = 1.0f,  // N·m
@@ -172,7 +172,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .Pitch = 0.0f,
         .Roll = 0.0f,
     },
-    /* 重力补偿前馈系数: gimbal.c 里按 pitch_feedforward_scale * cos(pitch) 加在 pitch 输出上.
+    /* 重力补偿
+     * 前馈系数: gimbal.c 里按 pitch_feedforward_scale * cos(pitch) 加在 pitch 输出上.
      * 注意单位随电机变: GM6020 是电流原始值(7000 ≈ 1.28A), 达妙是 N·m.
      * 现在 pitch 是 J4310, 先置 0 关掉, 等方向/幅值确认后再从 0.1~0.3 N·m 试. */
     .pitch_feedforward_scale = 0.0f,
