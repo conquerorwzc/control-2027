@@ -1,4 +1,4 @@
-/**
+﻿/**
 ******************************************************************************
 * @file    gimbal.h
 * @author  NeoZeng
@@ -58,8 +58,9 @@ static float GetPitchGravityFeedforward(void) {
   float k = wref / 0.05f;
   if (k > 1.0f) k = 1.0f;
   if (k < -1.0f) k = -1.0f;
-  /* C 板换了安装方向: 新角 = -180 - 旧角, 力矩与速度符号都反了, 前馈整体取反 */
-  return -(g + f * k);
+  /* C 板换了安装方向: 新角 = -180 - 旧角, sin(旧)=sin(新), 所以重力项不变;
+   * 只有摩擦项要反号(速度环输出的符号跟着坐标系翻了): tau = g - f*k */
+  return g - f * k;
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   return pitch_feedforward_scale * arm_cos_f32(pitch_rad);
