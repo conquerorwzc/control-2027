@@ -14,7 +14,8 @@
 
 // ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-#define ALIGN_DEG (-31.2664f)
+//   2026-12-09 正对位置实测 total_angle = -0.516326904 rad，换算 -29.5834°。
+#define ALIGN_DEG (-29.5834f)
 #define BIG_YAW_VIRTUAL_IMU_ENABLE 1
 #define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
 
@@ -269,8 +270,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 
                     .speed_PID =
                         {
-                            .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 10.0f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.8f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 20.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -281,8 +282,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = BIG_YAW_VIRTUAL_IMU_ENABLE ? 20.0f * DEGREE_2_RAD : 20.0f,
-                            .Kd = 0.0f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Kp = 0.4f,        //0.8
+                            .Kd = 0.0005f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅

@@ -12,7 +12,7 @@
 #endif
 // #define UP_ANGLE (-0.40f)
 #define UP_ANGLE (0.10f)
-#define DOWN_ANGLE (1.11562538f)
+#define DOWN_ANGLE (1.187f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
  * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；
