@@ -321,7 +321,7 @@ uint8_t bmi088_gyro_init(void) {
   return BMI088_NO_ERROR;
 }
 
-void BMI088_Read(IMU_Data_t *bmi088) {
+uint8_t BMI088_Read(IMU_Data_t *bmi088) {
   static uint8_t buf[8] = {0};
   static int16_t bmi088_raw_temp;
 
@@ -335,7 +335,8 @@ void BMI088_Read(IMU_Data_t *bmi088) {
   bmi088->Accel[2] = bmi088_raw_temp * BMI088_ACCEL_SEN * bmi088->AccelScale;
 
   BMI088_gyro_read_muli_reg(BMI088_GYRO_CHIP_ID, buf, 8);
-  if (buf[0] == BMI088_GYRO_CHIP_ID_VALUE) {
+  const uint8_t gyro_valid = buf[0] == BMI088_GYRO_CHIP_ID_VALUE;
+  if (gyro_valid) {
     if (caliOffset) {
       bmi088_raw_temp = (int16_t)((buf[3]) << 8) | buf[2];
       bmi088->Gyro[0] = bmi088_raw_temp * BMI088_GYRO_SEN - bmi088->GyroOffset[0];
@@ -361,6 +362,7 @@ void BMI088_Read(IMU_Data_t *bmi088) {
   }
 
   bmi088->Temperature = bmi088_raw_temp * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
+  return gyro_valid;
 }
 
 #if defined(BMI088_USE_SPI)

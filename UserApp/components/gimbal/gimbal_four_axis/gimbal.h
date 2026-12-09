@@ -64,9 +64,9 @@ typedef enum {
 } Gimbal_Big_Pitch_Pose_e;
 
 typedef struct {
-    float yaw;                // 枪口绝对 Yaw 目标，单位 deg，多圈连续角
+    float yaw;                // 连续航向目标，deg；虚拟 IMU 模式下为大小 Yaw 共用的目标
     float pitch;              // 枪口绝对 Pitch 目标，单位 deg
-    float big_yaw;            // 大 Yaw 电机反馈坐标中的目标，单位 deg，多圈连续角；上游处理安装零偏
+    float big_yaw;            // 大 Yaw 角度环目标，deg；虚拟 IMU 模式下已转换到电机正方向
     float chassis_rotate_wz;  // 底盘旋转角速度前馈，使用前须与速度环反馈统一单位和方向
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
     Gimbal_Mode_e gimbal_mode;
@@ -105,6 +105,14 @@ typedef struct {
     float small_pitch_nm;
 } BurstFeedforward_Init_Config_s;
 
+typedef struct {
+    BurstFeedforward_Init_Config_s burst_config;
+    float big_burst_nm;    // 大 Pitch 连发补偿，PID 坐标
+    float small_burst_nm;  // 小 Pitch 连发补偿，PID 坐标
+    float big_total_nm;    // 大 Pitch 重力 + 连发，供驱动读取
+    float small_total_nm;  // 小 Pitch 重力 + 连发，供驱动读取
+} PitchFeedforwardInstance;
+
 /* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，单位 N*m，在速度 PID 之后叠加）。
  * 固定幅值，方向由 gimbal_ctrl_cmd->big_yaw_friction_dir 给出，再做斜率限制。
  * 不做连续的 tanh(v)/tanh(ref) 补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
@@ -114,6 +122,22 @@ typedef struct {
     float magnitude_nm;  // 固定补偿力矩幅值，N*m
     float slew_nm_s;     // 力矩变化率限制，N*m/s，避免换向/使能瞬间的阶跃
 } BigYawFrictionFeedforward_Init_Config_s;
+
+typedef struct {
+    float speed_rad_s;                     // 速度 PID 目标前馈
+    float friction_torque_nm;              // 速度 PID 后叠加的摩擦力矩
+    volatile uint8_t friction_enabled;     // Ozone 在线调参
+    volatile float friction_magnitude_nm;
+    volatile float friction_slew_nm_s;
+} BigYawFeedforwardInstance;
+
+typedef struct {
+    float angle_deg;           // 语义与 IMU PitchTotalAngle 一致
+    float rate_rad_s;          // 语义与 IMU Gyro[0] 一致
+    float encoder_offset_deg;  // 切入编码器反馈时，从 IMU 航姿和两轴编码器角反解
+    float latched_imu_deg;     // 切入编码器反馈时锁存的 IMU 角，供观测
+    uint8_t encoder_mode;     // 1 = 大小 Pitch 编码器合成反馈，0 = IMU 反馈
+} SmallPitchFeedbackInstance;
 
 /* 小 Pitch 的 IMU 反馈限位（命令域就是 IMU Pitch，单位 deg）。
  * 与编码器窗口 small_pitch_limit 串联使用，两者取交集，谁先到谁生效：
@@ -127,12 +151,27 @@ typedef struct {
 } ImuPitchLimit_Init_Config_s;
 
 typedef struct {
+    uint8_t enable;
+    float small_yaw_center_rad;  // 小 Yaw 电机反馈坐标下的标定中位
+    float motor_yaw_direction;  // 世界航向正向到大 Yaw 电机正向的符号，+1 或 -1
+} BigYawVirtualImu_Init_Config_s;
+
+typedef struct {
+    BigYawVirtualImu_Init_Config_s config;
+    float YawTotalAngle;           // 云台 IMU 启动参考系中的大 Yaw 连续航向，deg
+    float GyroZ;                   // 虚拟 Yaw 角速度，rad/s，语义对应 Gyro[2]，仅用于观测
+    float angle_feedback_deg;      // 大 Yaw 角度 PID 反馈，deg，正方向与电机速度一致
+    float joint_rad;               // 同拍大 Yaw 电机编码器角，供行程保护使用
+    uint8_t valid;
+} BigYawVirtualImuInstance;
+
+typedef struct {
     Motor_Init_Config_s big_yaw_motor_config;      // DM-J4310
     Motor_Init_Config_s small_yaw_motor_config;    // DM-J4310
     Motor_Init_Config_s big_pitch_motor_config;    // DM-J4310
     Motor_Init_Config_s small_pitch_motor_config;  // DM-J4310
-    PID_Init_Config_s Yaw_Follow_PID;
     IMU_Init_Config_s imu_init_config;  // IMU 安装在枪口/小 Pitch 上，用于绝对姿态反馈
+    BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
     BigYawFrictionFeedforward_Init_Config_s big_yaw_friction_config;  // 大 Yaw 摩擦/突破前馈
@@ -145,30 +184,12 @@ typedef struct {
     DMMotorInstance* small_yaw_motor;
     DMMotorInstance* big_pitch_motor;
     DMMotorInstance* small_pitch_motor;
-    PIDInstance yaw_follow;
     INS_t* gimbal_IMU_data;  // 枪口 IMU 数据；电机编码器用于关节相对角度和机械限位
+    BigYawVirtualImuInstance big_yaw_virtual_imu;
     GravityFeedforwardInstance gravity_feedforward;
-    BurstFeedforward_Init_Config_s burst_config;
-    float big_pitch_burst_feedforward;    // PID坐标，N*m
-    float small_pitch_burst_feedforward;  // PID坐标，N*m
-    float big_pitch_total_feedforward;    // 重力+连发，供驱动读取
-    float small_pitch_total_feedforward;
-    // 大 Yaw 速度前馈：由枪口 IMU 的 Yaw 角速度换算，单位 rad/s，
-    // 通过 SPEED_FEEDFORWARD 叠加到 DM 速度环的目标上（GimbalTask 每周期刷新）。
-    float big_yaw_speed_ff;
-    // 大 Yaw 摩擦前馈：CURRENT_FEEDFORWARD，N*m，在速度 PID 后叠加。
-    // 方向来自 gimbal_ctrl_cmd->big_yaw_friction_dir；幅值/斜率在 GimbalInit() 时拷入，Ozone 可改。
-    float big_yaw_friction_ff;
-    volatile uint8_t big_yaw_friction_ff_enable;
-    volatile float big_yaw_friction_nm;
-    volatile float big_yaw_friction_slew_nm_s;
-    // 小 Pitch 反馈量：由 GimbalTask 每周期刷新，供 OTHER_FEED 指针读取。
-    // 平时逐周期镜像 IMU；连发档期间由大小 Pitch 编码器线性叠加并经 offset 变换得到，语义仍等于 IMU Pitch/Gyro[0]。
-    float small_pitch_fb_deg;             // 语义 = PitchTotalAngle(deg)
-    float small_pitch_fb_rps;             // 语义 = Gyro[0](rad/s)
-    float small_pitch_enc_offset_deg;     // 编码器→IMU 映射偏置，切入连发时由 (IMU, 大小Pitch编码器) 反解
-    float small_pitch_latch_imu_deg;      // 切入连发瞬间锁存的 IMU 角，供观测/复盘
-    uint8_t small_pitch_encoder_mode;     // 1 = 连发档，反馈来自编码器；0 = IMU 闭环
+    PitchFeedforwardInstance pitch_feedforward;
+    BigYawFeedforwardInstance big_yaw_feedforward;
+    SmallPitchFeedbackInstance small_pitch_feedback;
     // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。
     AxisLimit_Config_s small_yaw_limit;
     AxisLimit_Config_s small_pitch_limit;

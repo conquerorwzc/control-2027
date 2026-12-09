@@ -29,7 +29,7 @@ static uint8_t UpdateBurstSelection(uint8_t left, int16_t dial, uint8_t control_
 }
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
-// DM-J4310 的累计角度反馈为 rad，这里统一换成 deg，与 Yaw_Follow_PID 的增益单位对应。
+// DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
 static float Delta_Yaw(const GimbalInstance *gimbal_ins)
 {
     const float small_yaw_deg = gimbal_ins->small_yaw_motor->measure.total_angle / DEGREE_2_RAD;
@@ -101,43 +101,11 @@ static void RemoteControlSet(void)
     //右上水平，右中垂直
     gimbal_cmd->big_pitch_pose = switch_is_mid(right) ?  GIMBAL_BIG_PITCH_VERTICAL :GIMBAL_BIG_PITCH_HORIZONTAL ;
 
-    // 同步新版四轴：小 Yaw 改为 J4310，IMU 目标仍为 deg；大 Yaw 目标由下方 follow 环累加。
+    // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0002f * (float)robot->rc_data[TEMP].rc.rocker_r_;
     // 平放档俯仰摇杆无效（目标由 GimbalTask 锁 0）；竖直档正常控制。
     if (gimbal_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL)
         gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
-
-#if !BIG_YAW_LOCK_ENABLE
-    // 双 Yaw 联动（移植自 sentry_gimbal_demo）：小 Yaw 偏角驱动大 Yaw 回中。
-    // PIDCalculate(measure=δ, ref=0) 的输出为 -Kp·δ，配合 -= 即 big_yaw += Kp·δ（YAW_FOLLOW_SIGN=+1 时）。
-    // 小 Yaw 触发硬限位后会零力矩锁住，偏角不再减小，此时停止累加，避免大 Yaw 一直朝一侧转。
-    if (robot->gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
-    {
-        const float delta_yaw_deg = Delta_Yaw(robot->gimbal);
-        gimbal_cmd->big_yaw -=
-            YAW_FOLLOW_SIGN * PIDCalculate(&robot->gimbal->yaw_follow, delta_yaw_deg, 0.0f);
-
-        // 固定幅值摩擦前馈的方向：跟随目标往哪边动，就给大 Yaw 补哪边的力矩。
-        // 目标增量 = -YAW_FOLLOW_SIGN·follow_out ∝ YAW_FOLLOW_SIGN·δ，所以方向取 δ 的符号。
-        // 用滞回避免 δ≈0 时反复换向；δ 很小说明目标已基本静止，此时不补偿，
-        // 否则保持杆位期间会一直把大 Yaw 往一侧推。
-        static int8_t friction_dir = 0;
-        const float abs_delta = fabsf(delta_yaw_deg);
-        if (abs_delta > BIG_YAW_FRICTION_DIR_ON_DEG)
-            friction_dir = (delta_yaw_deg > 0.0f) ? 1 : -1;
-        else if (abs_delta < BIG_YAW_FRICTION_DIR_OFF_DEG)
-            friction_dir = 0;
-        gimbal_cmd->big_yaw_friction_dir =
-            (YAW_FOLLOW_SIGN >= 0.0f) ? friction_dir : (int8_t)(-friction_dir);
-    }
-    else
-    {
-        gimbal_cmd->big_yaw_friction_dir = 0;
-    }
-#else
-    // 固定目标由 GimbalTask 管理，禁止小 Yaw 偏角继续累加大 Yaw 目标。
-    gimbal_cmd->big_yaw_friction_dir = 0;
-#endif
 }
 
 /**
@@ -214,7 +182,7 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
 
-    board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE;
+    board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE && !robot->gimbal->big_yaw_virtual_imu.config.enable;
 
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }

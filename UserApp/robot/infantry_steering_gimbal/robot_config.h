@@ -12,17 +12,14 @@
 #error "Select exactly one board type."
 #endif
 
-// 双 Yaw 联动：大 Yaw 跟随小 Yaw 编码器值。
-// ALIGN_DEG：大 Yaw 位于中位时的小 Yaw 编码器角，单位 deg，坐标系与 Delta_Yaw() 中
+// ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
 #define ALIGN_DEG (-31.2664f)
-// 回中方向标定值，只取 +1 / -1：δ 为正时大 Yaw 应朝 +1（同号）方向转。
-#define YAW_FOLLOW_SIGN (+1.0f)
-// 摇杆主动跟随量，单位 deg/次/摇杆计数；demo 原值 0.0008f，先置 0，follow 跑通后再试。
-// #define YAW_FOLLOW_ROCKER_GAIN 0.0002f
+#define BIG_YAW_VIRTUAL_IMU_ENABLE 1
+#define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
 
 /* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，N*m，速度 PID 之后叠加）：
- * 固定幅值，方向由跟随目标的运动方向给出（robot.c 按 δ 的符号 + 滞回计算）。
+ * 仅用于旧控制路径，虚拟 IMU 模式不叠加这项前馈。
  * 不再用 tanh(v) / tanh(ref) 连续补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
  * 实测会把噪声放大成低速抖动；固定方向、固定大小没有这个问题。
  * 日志粗估低速摩擦 0.45~0.68 N*m，速度环自身已提供一部分，先从 0.15 起。
@@ -30,9 +27,6 @@
 #define BIG_YAW_FRICTION_FF_ENABLE 0
 #define BIG_YAW_FRICTION_NM 0.25f
 #define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
-// 方向滞回：|δ| 超过 ON 才置方向，低于 OFF 才撤销，避免零附近来回切换。
-#define BIG_YAW_FRICTION_DIR_ON_DEG 0.12f
-#define BIG_YAW_FRICTION_DIR_OFF_DEG 0.04f
 
 /* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 ±limit。
  * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
@@ -177,7 +171,7 @@ static Shoot_Init_Config_s shoot_init_config = {
 
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
-| 大 Yaw：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
+| 大 Yaw：DM-J4310 | 虚拟 IMU 累计航向，deg（编码器模式为 rad） | 电机速度，rad/s | DM 力矩指令 |
 | 大 Pitch：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
 | 小 Yaw：DM-J4310 | IMU 累计 Yaw，° | `Gyro[2]`，rad/s | DM 力矩指令，N*m |
 | 小 Pitch：DM-J4310 | IMU Pitch，° | `Gyro[0]`，rad/s | DM 力矩指令 |
@@ -286,13 +280,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 20.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Kd = 0.0f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
-                            .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            // .Kp = 0.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            // .Kd = 0.0f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
-                            // .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .DeadBand = 0.0f,              // rad，角度误差死区
+                            // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
+                            .Kp = BIG_YAW_VIRTUAL_IMU_ENABLE ? 20.0f * DEGREE_2_RAD : 20.0f,
+                            .Kd = 0.0f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
+                            .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
                             .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit,  // 无量纲，优化功能位标志
@@ -337,6 +329,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
     .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
+    .big_yaw_virtual_imu = {
+        .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
+        .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
+        .motor_yaw_direction = BIG_YAW_MOTOR_YAW_DIRECTION,
+    },
     .big_yaw_friction_config =
         {
             .enable = BIG_YAW_FRICTION_FF_ENABLE,
@@ -368,22 +365,6 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Pitch = 180.0f,
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
-        },
-    // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
-    .Yaw_Follow_PID =
-        {
-            .Kp = 0.002f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.0001f,           // (deg/次)/(deg*s)，偏角积分增益
-            .Kd = 0.0,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            // .Kp = 0.00f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            // .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
-            // .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            .DeadBand = 0.05f,     // deg，小 Yaw 相对偏角死区
-            //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
-            .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
-            .IntegralLimit = 1.0f,  // deg/次，积分输出限幅
-            .Improve =
-                PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,  // 无量纲，优化功能位标志
         },
 };
 #endif

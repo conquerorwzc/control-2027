@@ -171,17 +171,17 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Roll = 0.0f,
             .GyroOffset = {0.00382259092, -0.00479286071, -0.00198436622},
         },
-    // Follow 输出直接累加到大 Yaw 目标，单位 deg/次，当前实现未在累加处乘 dt。
-    .Yaw_Follow_PID =
-        {
-            .Kp = 0.0035f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
-            .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
-            .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
-            .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区
-            //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
-            .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
-            .IntegralLimit = 1.0f,  // deg/次，积分输出限幅
-            .Improve =
-                PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,  // 无量纲，优化功能位标志
-        },
+};
+
+// Follow PID used by the demo remote-control branch.
+static PID_Init_Config_s yaw_follow_config = {
+    .Kp = 0.0035f,          // (deg/次)/deg，偏角到每次目标角度增量的比例增益
+    .Ki = 0.000f,           // (deg/次)/(deg*s)，偏角积分增益
+    .Kd = 0.000f,           // (deg/次)/(deg/s)，偏角微分增益；启用微分先行
+    .DeadBand = 0.3f,     // deg，小 Yaw 相对偏角死区
+    //todo：陀螺仪零飘有点大没擦好导致follow环死区不开大大yaw会1hz左右来回0.几度动，建议重新擦一下零飘或者在线擦？
+    .MaxOut = 10.0f,        // deg/次，每次目标角度增量限幅
+    .IntegralLimit = 1.0f,  // deg/次，积分输出限幅
+    .Improve =
+        PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,  // 无量纲，优化功能位标志
 };

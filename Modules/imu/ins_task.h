@@ -65,6 +65,7 @@ typedef struct {
   float Yaw;            // 解算得到的偏航角 单位: °
   float YawTotalAngle;  // Yaw轴累计转过的总角度 单位: °
 
+  uint32_t yaw_sample_cycles;  // 有效 Yaw 解算的 DWT 计数，0 表示未收到有效样本
   uint8_t init;  // 初始化标志位 0-未初始化 1-已初始化
 } INS_t;
 

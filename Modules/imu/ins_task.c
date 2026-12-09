@@ -246,7 +246,8 @@ void INS_Task(void) {
 
   // ins update
   if ((count % 1) == 0) {
-    BMI088_Read(&BMI088);
+    const uint32_t sample_cycles = DWT->CYCCNT;
+    const uint8_t gyro_valid = BMI088_Read(&BMI088);
 
     INS.Accel[X] = BMI088.Accel[X];
     INS.Accel[Y] = BMI088.Accel[Y];
@@ -290,6 +291,7 @@ void INS_Task(void) {
     INS.PitchTotalAngle = QEKF_INS.PitchTotalAngle;
     INS.Roll = QEKF_INS.Roll;
     INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
+    INS.yaw_sample_cycles = gyro_valid ? sample_cycles : 0U;
     // VisionSetAltitude(INS.Yaw, INS.Pitch, INS.Roll);
   }
 
