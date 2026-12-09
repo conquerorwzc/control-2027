@@ -28,7 +28,7 @@
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
 // 云台参数
-#define YAW_ALIGN_DEG 276.0f
+#define YAW_ALIGN_DEG 238.0f
 #define PITCH_HORIZON_ECD 5748  // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
 #define PITCH_MAX_ANGLE 11.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE -15.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
@@ -202,8 +202,8 @@ static Chassis_Init_Config_s chassis_init_config = {
             // 跟随反馈 = 大 Yaw 关节角 + 小 Yaw 相对中位的偏角 δ（0.1°，云台板经报文 [14..15]
             // 下发），即"头部相对底盘"的真实朝向。原先只送大 Yaw 关节角且基本不变，误差恒定
             // 会让底盘持续自转，所以 Kp 一度被挂 0；合成角接上后再按"能跟住且不抖"整定。
-            .Kp = 150.0f,
-            .Ki = 10.0f,
+            .Kp = 0.0f,
+            .Ki = 0.0f,
             .Kd = 0.0f,
             .IntegralLimit = 1000.0f,
             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
