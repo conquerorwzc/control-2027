@@ -238,7 +238,11 @@ void RobotInit() {
    * 云台反馈固定走 C 板 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
-
+    QEKF_INS.Q1 = 10.0f;
+    QEKF_INS.Q2 = 0.001f;
+    QEKF_INS.R = 5000000.0f;
+    QEKF_INS.lambda = 0.9996f;
+    QEKF_INS.accLPFcoef = 0.0085f;
 
   gimbal_ctrl_cmd = &robot->gimbal->gimbal_ctrl_cmd;
   shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;

@@ -45,7 +45,7 @@ volatile float bench_tele[PITCH_TELE_CH];
 
 /* 台架 pitch 硬限位: 目标夹紧 + 越界时强制回中, 保证机械角不越界 */
 #if defined(BENCH_PITCH_LIMIT)
-#define BENCH_PITCH_LIMIT_MAX   (-145.0f)  /* 新装法: 水平 -180, 最下 -145 */
+#define BENCH_PITCH_LIMIT_MAX   (-138.0f)  /* 新装法: 水平 -180, 最下 -145 */
 #define BENCH_PITCH_LIMIT_MIN   (-180.0f)
 #define BENCH_PITCH_LIMIT_TORQUE (8.0f)   // 越界回拉的最大力矩(N·m)
 #define BENCH_PITCH_LIMIT_K      (1.5f)    // N·m per deg
@@ -91,7 +91,7 @@ GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config) {
   gimbal_init_config->yaw_motor_config.controller_param_init_config.other_angle_feedback_ptr =
       &gimbal_instance->gimbal_IMU_data->YawTotalAngle;
   gimbal_init_config->yaw_motor_config.controller_param_init_config.other_speed_feedback_ptr =
-      &gimbal_instance->gimbal_IMU_data->Gyro[2];
+      &gimbal_instance->gimbal_IMU_data-> Gyro[2];
 
   // YAW控制器设置配置
   gimbal_init_config->yaw_motor_config.controller_setting_init_config.angle_feedback_source = OTHER_FEED;

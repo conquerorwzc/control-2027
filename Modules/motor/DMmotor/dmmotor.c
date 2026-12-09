@@ -124,6 +124,7 @@ static void DMMotorLostCallback(void* motor_ptr) {
   motor->motor_controller.final_output = 0.0f;
   motor->recover_pending = 1u;
   motor->recover_step = 0u;
+  motor->recover_clear_ms = 0u;
 }
 
 void DMMotorCaliEncoder(DMMotorInstance* motor) {
@@ -139,6 +140,7 @@ void DMMotorClearError(DMMotorInstance* motor) {
   motor->motor_controller.final_output = 0.0f;
   motor->recover_pending = 0u;
   motor->recover_step = 0u;
+  motor->recover_clear_ms = 0u;
   DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
 }
 
@@ -146,7 +148,7 @@ void DMMotorRecover(DMMotorInstance* motor) {
   if (motor == NULL) return;
 
   DMMotorClearError(motor);
-  DWT_Delay(0.01f);
+  DWT_Delay(0.1f);
   DMMotorReEnable(motor);
 }
 
@@ -252,15 +254,16 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
   DM_Motor_Send_s motor_send_mailbox;
 
   while (1) {
-    /* 超时后等反馈恢复，再严格按 0xFB -> 0xFC 的顺序恢复。 */
+    /* 超时后等反馈恢复，再严格按 0xFB -> 100ms -> 0xFC 的顺序恢复。 */
     if (motor->recover_pending == 2u) {
       motor->recover_pending = 0u;
       motor->recover_step = 1u;
+      motor->recover_clear_ms = (uint32_t)DWT_GetTimeline_ms();
       DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
-    } else if (motor->recover_step == 1u) {
-      motor->recover_step = 2u;
-    } else if (motor->recover_step == 2u) {
+    } else if (motor->recover_step == 1u &&
+               (uint32_t)DWT_GetTimeline_ms() - motor->recover_clear_ms >= 100u) {
       motor->recover_step = 0u;
+      motor->recover_clear_ms = 0u;
       DMMotorReEnable(motor);
     }
 

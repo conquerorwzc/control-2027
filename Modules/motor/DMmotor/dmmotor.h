@@ -71,7 +71,8 @@ typedef struct {
   uint32_t feed_cnt;
   float dt;
   volatile uint8_t recover_pending;  // 1=等待反馈，2=反馈恢复后待清错并使能
-  volatile uint8_t recover_step;     // 1=已清错，2=下一周期使能
+  volatile uint8_t recover_step;     // 1=已清错，等待 100ms 后使能
+  volatile uint32_t recover_clear_ms;
 } DMMotorInstance;
 
 typedef enum {
