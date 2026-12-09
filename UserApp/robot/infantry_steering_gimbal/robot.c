@@ -36,6 +36,76 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
     return small_yaw_deg - ALIGN_DEG;
 }
 
+/* ---- 大 Pitch 折下流程 ----
+ * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。从垂直档切到水平档时不能直接折下：
+ *   1) 水平档摩擦轮会蹭到底盘，必须先关闭；
+ *   2) 小 Pitch 没回到平视（IMU Pitch = 0）时大 Pitch 折下会扫到机构，要先回正。
+ * 因此右上档分三步：关摩擦轮 -> 等小 Pitch 回平视并静止 -> 大 Pitch 折到水平。
+ * 摩擦轮转速反馈异常时靠超时放行，避免永远折不下来；小 Pitch 未回正则一直保持在垂直档，
+ * 宁可不折也不碰撞。 */
+typedef enum {
+    BIG_PITCH_FOLD_VERTICAL = 0,  // 垂直档
+    BIG_PITCH_FOLD_PREPARE,       // 折下准备：摩擦轮已关，等小 Pitch 回平视
+    BIG_PITCH_FOLD_HORIZONTAL,    // 水平档
+} BigPitchFoldState_e;
+
+static BigPitchFoldState_e big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
+static float big_pitch_fold_start_ms;
+
+static const float kSmallPitchLevelTolDeg = 2.0f;        // 平视到位容差，deg
+static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 平视静止判定，rad/s
+static const float kFrictionStoppedAps = 1500.0f;        // 摩擦轮视为停转的转速，度/秒（转子侧）
+static const float kFrictionStopTimeoutMs = 5000.0f;     // 摩擦轮反馈异常时的放行超时，ms
+
+// 枪口 IMU 已初始化、小 Pitch 无硬限位故障，且实测已到平视并基本静止。
+// 直接读 IMU，与水平档 HoldPitchTargetLevel() 的 0° 目标同一坐标；云台失能期间
+// small_pitch_feedback 不刷新，用它会误判。
+static uint8_t SmallPitchAtLevel(void)
+{
+    const GimbalInstance *gimbal = robot->gimbal;
+    const INS_t *imu = gimbal->gimbal_IMU_data;
+    const DMMotorInstance *motor = gimbal->small_pitch_motor;
+    if (imu == NULL || !imu->init || motor == NULL || !DaemonIsOnline(motor->daemon) ||
+        !(motor->dt > 0.0f) || gimbal->small_pitch_hard_fault != AXIS_LIMIT_OK)
+        return 0;
+    return fabsf(imu->PitchTotalAngle) <= kSmallPitchLevelTolDeg &&
+           fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
+}
+
+// 三只摩擦轮都认为停转；反馈离线时保留最后转速，由超时兜底。
+static uint8_t FrictionWheelsStopped(void)
+{
+    for (int i = 0; i < FRICTION_NUM; ++i) {
+        const DJIMotorInstance *motor = robot->shoot->friction_motor[i];
+        if (motor != NULL && fabsf(motor->measure.speed_aps) > kFrictionStoppedAps)
+            return 0;
+    }
+    return 1;
+}
+
+// 右上水平档每周期调用：维护“关摩擦轮 -> 小 Pitch 回平视 -> 大 Pitch 折下”的顺序。
+static void UpdateHorizontalPose(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    switch (big_pitch_fold_state) {
+    case BIG_PITCH_FOLD_VERTICAL:
+        big_pitch_fold_start_ms = DWT_GetTimeline_ms();
+        big_pitch_fold_state = BIG_PITCH_FOLD_PREPARE;
+        /* fall through */
+    case BIG_PITCH_FOLD_PREPARE:
+        // 大 Pitch 保持垂直，小 Pitch 目标回到平视。
+        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_VERTICAL;
+        gimbal_cmd->pitch = 0.0f;
+        if (SmallPitchAtLevel() &&
+            (FrictionWheelsStopped() ||
+             DWT_GetTimeline_ms() - big_pitch_fold_start_ms >= kFrictionStopTimeoutMs))
+            big_pitch_fold_state = BIG_PITCH_FOLD_HORIZONTAL;
+        break;
+    case BIG_PITCH_FOLD_HORIZONTAL:
+        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_HORIZONTAL;
+        break;
+    }
+}
+
 static void RemoteControlSet(void)
 {
     Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
@@ -50,6 +120,7 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -59,6 +130,7 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -85,27 +157,38 @@ static void RemoteControlSet(void)
     else
         load_period_ms = LOADER_STEP_PERIOD_MID_MS;
 
-    // 右中水平、右上垂直；两档均使能云台，右下关闭云台。
+    // 右中垂直、右上水平；两档均使能云台，右下关闭云台。
     if (!(switch_is_mid(right) || switch_is_up(right)))
     {
+        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
 
     robot->robot_mode = ROBOT_POWER_ON;
     gimbal_cmd->gimbal_mode = GIMBAL_ON;
-    // 发射由另一块板控制；镜像原遥控锁存语义，仅用于云台连发补偿。
-    gimbal_cmd->burst_feedforward_enabled = UpdateBurstSelection(
-        left, robot->rc_data[TEMP].rc.dial, 1);
-
-    //右上水平，右中垂直
-    gimbal_cmd->big_pitch_pose = switch_is_mid(right) ?  GIMBAL_BIG_PITCH_VERTICAL :GIMBAL_BIG_PITCH_HORIZONTAL ;
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
-    gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0002f * (float)robot->rc_data[TEMP].rc.rocker_r_;
-    // 平放档俯仰摇杆无效（目标由 GimbalTask 锁 0）；竖直档正常控制。
-    if (gimbal_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL)
-        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0005f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+    gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
+
+    if (switch_is_up(right))
+    {
+        // 右上水平档：先关摩擦轮，避免还在转的轮子蹭到底盘；折叠期间取消连发前馈，
+        // 否则会把刚回平视的小 Pitch 顶开。折下顺序由 UpdateHorizontalPose() 维护。
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        gimbal_cmd->burst_feedforward_enabled = 0;
+        UpdateHorizontalPose(gimbal_cmd);
+    }
+    else
+    {
+        // 右中垂直档：俯仰摇杆正常控制，同时取消未完成的折下流程。
+        // 发射由另一块板控制；镜像原遥控锁存语义，仅用于云台连发补偿。
+        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
+        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_VERTICAL;
+        gimbal_cmd->burst_feedforward_enabled = UpdateBurstSelection(
+            left, robot->rc_data[TEMP].rc.dial, 1);
+        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+    }
 }
 
 /**
