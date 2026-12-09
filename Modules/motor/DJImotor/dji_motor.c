@@ -326,6 +326,9 @@ static void DecodeDJIMotor(CANInstance* _instance) {
   measure->real_current = (1.0f - CURRENT_SMOOTH_COEF) * measure->real_current +
                           CURRENT_SMOOTH_COEF * real_current;
   measure->temperature = rxbuff[6];
+  if (motor->motor_type == M2006 && _instance->rx_len == 8u) {
+    measure->c610_error_code = rxbuff[7];
+  }
 
   // 多圈角度计算,前提是假设两次采样间电机转过的角度小于180°,自己画个图就清楚计算过程了
   if (measure->ecd - measure->last_ecd > 4096)

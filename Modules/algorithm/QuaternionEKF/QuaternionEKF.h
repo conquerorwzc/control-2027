@@ -74,10 +74,6 @@ void IMU_QuaternionEKF_Update(float gx, float gy, float gz, float ax, float ay, 
 // dt、accel_dt、accel_age 均为秒。accel 为 NULL 时只推进预测。
 void IMU_QuaternionEKF_UpdateTimed(const float gyro[3], float dt, const float accel[3],
                                    float accel_dt, float accel_age);
-uint8_t IMU_QuaternionEKF_EulerFeedbackValid(void);
-#ifdef INS_BMI088_BENCH
-void IMU_QuaternionEKF_GetAccelCounts(uint32_t *observations, uint32_t *corrections);
-#endif
 // 返回与运动历史无关的 ZYX 主值，顺序为 Yaw(Z), Pitch(X), Roll(Y)。
 void IMU_QuaternionToEuler(const float q[4], float angles[3]);
 

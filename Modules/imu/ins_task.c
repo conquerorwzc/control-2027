@@ -15,12 +15,10 @@
 
 #include "QuaternionEKF.h"
 #include "bsp_dwt.h"
-#include "bsp_gpio.h"
 #include "bsp_pwm.h"
 #include "cmsis_os.h"
 #include "controller.h"
 #include "general_def.h"
-#include "ins_bench.h"
 #include "spi.h"
 #include "tim.h"
 #include "user_lib.h"
@@ -28,67 +26,25 @@
 #include <string.h>
 
 static INS_t INS;
-static IMU_Init_Config_s IMU_Param;
+static uint8_t initial_alignment_status;
+static float mount_scale[3];
+static float mount_rotation[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+static float center_offset[3];
 static PIDInstance TempCtrl = {0};
-static osThreadId ins_task_handle;
 
-#ifdef INS_BMI088_BENCH
-static INS_BenchStartup_s bench_startup;
-static uint32_t max_service_cycles;
-static uint32_t control_faults;
-static uint32_t gyro_period_min_cycles = UINT32_MAX;
-static uint32_t gyro_period_max_cycles;
-static uint32_t gyro_read_latency_max_cycles;
-static INS_BenchInputTiming_s bench_gyro_timing;
-static INS_BenchInputTiming_s bench_accel_timing;
-static uint32_t bench_accel_pending_overflow;
-static uint32_t bench_accel_pending_expired;
-static float bench_gyro_mean_deg_s[3];
-static uint32_t bench_gyro_mean_samples;
-static uint32_t bench_gyro_mean_index;
-static uint32_t bench_gyro_mean_span_cycles;
-static uint32_t bench_gyro_mean_dropped;
-static INS_BenchGyroTrim_s bench_gyro_trim;
-static volatile uint32_t *bench_gyro_trim_request;
-static uint8_t bench_temperature_valid;
-#define INS_BENCH_RECORD(statement) do { statement; } while (0)
-#else
-#define INS_BENCH_RECORD(statement) ((void)0)
+#ifdef INS_HOST_SYNC
+static uint32_t sync_clock_cycles;
+static uint64_t sync_clock_ticks;
+static uint8_t sync_clock_ready;
+static uint8_t sync_snapshot_ready;
+static INS_SyncSnapshot_s sync_snapshot;
 #endif
 
-typedef struct {
-  volatile uint32_t sequence;
-  volatile uint32_t cycles;
-} IMUReadyEvent;
-
-typedef struct {
-  uint32_t consumed;
-  uint32_t last_sample;
-  uint32_t samples;
-  uint32_t dropped;
-  uint8_t valid;
-} IMUInputState;
-
-typedef struct {
-  float acceleration[3];
-  uint32_t cycles;
-} TimedAccelSample;
-
-enum { kInsGyroSampleHz = BMI088_GYRO_ODR_HZ, kInsAccelOdrHz = 1600U, kPendingAccelCapacity = 3U };
-
-static IMUReadyEvent gyro_ready;
-static IMUReadyEvent accel_ready;
-static IMUInputState gyro_input;
-static IMUInputState accel_input;
 static float previous_gyro[3];
-static TimedAccelSample pending_accel[kPendingAccelCapacity];
-static uint8_t pending_count;
-static uint32_t last_fused_accel;
-static uint8_t accel_fused;
-static INS_EulerFeedback_s control_feedback;
-static uint8_t control_ready;
-static uint8_t control_latched;
-static uint8_t gyro_zero_trusted;
+static uint32_t last_gyro_cycles;
+static uint32_t last_accel_cycles;
+static uint8_t gyro_seen;
+static uint8_t accel_seen;
 static float seconds_per_cycle;
 
 // body2earth
@@ -96,13 +52,9 @@ const float xb[3] = {1, 0, 0};
 const float yb[3] = {0, 1, 0};
 const float zb[3] = {0, 0, 1};
 
-static const float kGyroPeriod = 1.0f / kInsGyroSampleHz;
-static const float kAccelPeriod = 1.0f / (kInsGyroSampleHz < kInsAccelOdrHz ? kInsGyroSampleHz : kInsAccelOdrHz);
+static const float kSamplePeriod = INS_TASK_PERIOD * 0.001f;
 static const float kGyroTimeout = 0.003f;
 static const float kAccelTimeout = 0.012f;
-static const float kMaxAccelAge = 0.0015f;
-// Bosch 典型群延时：加速度 1600 Hz 为 1.1 ms，陀螺仪 2000/1000 Hz 为 1.5/2.5 ms。
-static const float kAccelRelativeDelay = BMI088_GYRO_ODR_HZ == 2000U ? 0.0004f : 0.0014f;
 static const float kImuTargetTemperature = 40.0f;
 static const float kZeroMinTemperature = 39.0f;
 static const float kZeroMaxTemperature = 41.0f;
@@ -116,17 +68,18 @@ static const uint32_t kImuHeaterChannel = TIM_CHANNEL_4;
 static const float kImuHeaterMaxDuty = 0.20f;
 #endif
 
-static void IMU_Param_Correction(IMU_Init_Config_s *param, float gyro[3], float accel[3]);
+static void InitMountCorrection(const IMU_Init_Config_s *config);
+static void ApplyMountCorrection(float vector[3]);
 
 static void IMUPWMSet(uint16_t pwm) {
   __HAL_TIM_SetCompare(imu_heater_timer, kImuHeaterChannel, pwm);
 }
 
-static float IMU_HeaterPeriod(void) {
+static float GetImuHeaterPeriod(void) {
   return (float)(__HAL_TIM_GET_AUTORELOAD(imu_heater_timer) + 1U);
 }
 
-static uint8_t IMU_UpdateTemperature(void) {
+static uint8_t UpdateImuTemperature(void) {
   static uint8_t temperature_seen;
   static uint32_t last_valid_tick;
   static float last_valid_temperature;
@@ -154,96 +107,55 @@ static uint8_t TemperatureInZeroRange(float temperature) {
   return temperature > kZeroMinTemperature && temperature < kZeroMaxTemperature;
 }
 
-// 用平均加速度确定初始重力方向，选择将测量方向转到导航系 +Z 的最短旋转。
-static void InitQuaternion(float *init_q4) {
-  float acc_init[3] = {0};
-  // 读取100次加速度计数据,取平均值作为初始值
-  for (uint8_t i = 0; i < 100; ++i) {
-    BMI088_Read(&BMI088);
-    IMU_Param_Correction(&IMU_Param, BMI088.Gyro, BMI088.Accel);
-    acc_init[X] += BMI088.Accel[X];
-    acc_init[Y] += BMI088.Accel[Y];
-    acc_init[Z] += BMI088.Accel[Z];
-    DWT_Delay(0.001);
-  }
+// 用成功读取的加速度确定初始重力方向，选择转到导航系 +Z 的最短旋转。
+static uint8_t InitQuaternion(float init_q4[4]) {
+    IMU_Data_t sample = BMI088;
+    float acc_init[3] = {0};
+    uint8_t has_sample = 0U;
 
-  float horizontal = sqrtf(acc_init[X] * acc_init[X] + acc_init[Y] * acc_init[Y]);
-  init_q4[3] = 0.0f;
-  if (horizontal > 0.0f) {
-    float half_angle = 0.5f * atan2f(horizontal, acc_init[Z]);
-    float axis_scale = sinf(half_angle) / horizontal;
-    init_q4[0] = cosf(half_angle);
-    init_q4[1] = acc_init[Y] * axis_scale;
-    init_q4[2] = -acc_init[X] * axis_scale;
-  } else {
-    // 倒置时可以绕任一水平轴转 180°，固定选用 X 轴。
-    init_q4[0] = acc_init[Z] < 0.0f ? 0.0f : 1.0f;
-    init_q4[1] = acc_init[Z] < 0.0f ? 1.0f : 0.0f;
-    init_q4[2] = 0.0f;
-  }
-}
+    for (uint8_t i = 0; i < 100U; ++i) {
+        if (BMI088_ReadAccel(&sample)) {
+            ApplyMountCorrection(sample.Accel);
+            acc_init[X] += sample.Accel[X];
+            acc_init[Y] += sample.Accel[Y];
+            acc_init[Z] += sample.Accel[Z];
+            has_sample = 1U;
+        }
+        DWT_Delay(0.001);
+    }
 
-static void IMUDataReady(GPIOInstance *gpio) {
-  IMUReadyEvent *event = gpio->id;
-  const uint32_t cycles = DWT->CYCCNT;
-#ifdef INS_BMI088_BENCH
-  INS_BenchInputTiming_s *timing = event == &gyro_ready ? &bench_gyro_timing : &bench_accel_timing;
-  const uint32_t period = cycles - event->cycles;
-  if (event->sequence != 0U && period > timing->max_irq_period_cycles) {
-    timing->max_irq_period_cycles = period;
-  }
-#endif
-  event->cycles = cycles;
-  event->sequence++;
-  // 1 kHz 模式只由陀螺仪节拍唤醒；2 kHz 模式也接收独立的加速度就绪事件。
-  if (kInsGyroSampleHz < kInsAccelOdrHz && event != &gyro_ready) {
-    return;
-  }
-  BaseType_t woken = pdFALSE;
-  vTaskNotifyGiveFromISR(ins_task_handle, &woken);
-  portYIELD_FROM_ISR(woken);
+    float horizontal = sqrtf(acc_init[X] * acc_init[X] + acc_init[Y] * acc_init[Y]);
+    init_q4[3] = 0.0f;
+    if (horizontal > 0.0f) {
+        float half_angle = 0.5f * atan2f(horizontal, acc_init[Z]);
+        float axis_scale = sinf(half_angle) / horizontal;
+        init_q4[0] = cosf(half_angle);
+        init_q4[1] = acc_init[Y] * axis_scale;
+        init_q4[2] = -acc_init[X] * axis_scale;
+    } else {
+        // 倒置时固定绕 X 轴转 180°。全读失败时，零向量回退到单位四元数。
+        init_q4[0] = acc_init[Z] < 0.0f ? 0.0f : 1.0f;
+        init_q4[1] = acc_init[Z] < 0.0f ? 1.0f : 0.0f;
+        init_q4[2] = 0.0f;
+    }
+    return has_sample;
 }
 
 __attribute__((noreturn)) void StartINSTASK(void const *argument) {
-  (void)argument;
-  ins_task_handle = osThreadGetId();
-  seconds_per_cycle = 1.0f / (float)SystemCoreClock;
-  GPIO_Init_Config_s gyro_irq = {
-      .exti_mode = GPIO_EXTI_MODE_FALLING, .gpio_model_callback = IMUDataReady, .id = &gyro_ready,
-#ifdef STM32F407xx
-      .GPIOx = INT_GYRO_GPIO_Port, .GPIO_Pin = INT_GYRO_Pin,
-#else
-      .GPIOx = GYRO_INT_GPIO_Port, .GPIO_Pin = GYRO_INT_Pin,
+    (void)argument;
+    seconds_per_cycle = 1.0f / (float)SystemCoreClock;
+#ifdef INS_HOST_SYNC
+    taskENTER_CRITICAL();
+    sync_clock_cycles = DWT->CYCCNT;
+    sync_clock_ready = 1U;
+    taskEXIT_CRITICAL();
 #endif
-  };
-  GPIO_Init_Config_s accel_irq = {
-      .exti_mode = GPIO_EXTI_MODE_FALLING, .gpio_model_callback = IMUDataReady, .id = &accel_ready,
-#ifdef STM32F407xx
-      .GPIOx = INT_ACC_GPIO_Port, .GPIO_Pin = INT_ACC_Pin,
-#else
-      .GPIOx = ACC_INT_GPIO_Port, .GPIO_Pin = ACC_INT_Pin,
-#endif
-  };
-  taskENTER_CRITICAL();
-  GPIORegister(&gyro_irq);
-  GPIORegister(&accel_irq);
-  taskEXIT_CRITICAL();
 
-  LOGINFO("[freeRTOS] INS Task Start");
-  for (;;) {
-    // 超时也检查样本新鲜度，传感器停更时可及时失效。
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
-#ifdef INS_BMI088_BENCH
-    uint32_t started = DWT->CYCCNT;
-#endif
-    INS_Task();
-#ifdef INS_BMI088_BENCH
-    uint32_t elapsed = DWT->CYCCNT - started;
-    if (elapsed > max_service_cycles) {
-      max_service_cycles = elapsed;
+    LOGINFO("[freeRTOS] INS Task Start");
+    for (;;) {
+        INS_Task();
+        osDelay(INS_TASK_PERIOD);
     }
-#endif
-  }
 }
 
 /**
@@ -253,7 +165,7 @@ __attribute__((noreturn)) void StartINSTASK(void const *argument) {
  * @param gyro  当前三轴角速度 (rad/s)
  * @param offset IMU中心到旋转中心的偏移量 (m)
  */
-static void IMU_LeverArm_Compensation(float accel[3], float gyro[3], float offset[3]) {
+static void CompensateImuLeverArm(float accel[3], float gyro[3], float offset[3]) {
   // 如果没有设置偏移量，则不消耗算力
   if (offset[X] == 0.0f && offset[Y] == 0.0f && offset[Z] == 0.0f) {
     return;
@@ -286,15 +198,9 @@ enum {
 };
 
 enum {
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-  kZeroWarmupMs = 60000U,
-  kZeroDurationMs = INS_BMI088_BENCH_LONG_ZERO * 1000U,
-  kZeroTimeoutMs = 480000U,
-#else
   kZeroWarmupMs = 5000U,
   kZeroDurationMs = 20000U,
   kZeroTimeoutMs = 60000U,
-#endif
   kZeroTargetSamples = kZeroDurationMs / kZeroSamplePeriodMs,
 };
 
@@ -327,7 +233,6 @@ typedef struct {
   float gyro_sum[3];
   float temperature_sum;
   uint32_t samples;
-  uint8_t thermal_blocks;
   uint8_t has_reference;
 } GyroZeroWindow;
 
@@ -340,8 +245,7 @@ static float ChangeSquared(const float a[3], const float b[3]) {
   return NormSquared(change);
 }
 
-static GyroZeroSampleResult AccumulateGyroZero(GyroZeroWindow *window, const IMU_Data_t *sample, uint32_t block_target,
-                                               uint8_t reference_blocks, uint8_t record_startup) {
+static GyroZeroSampleResult AccumulateGyroZero(GyroZeroWindow *window, const IMU_Data_t *sample) {
   if (!TemperatureInZeroRange(sample->Temperature)) {
     return kZeroTemperatureOutOfRange;
   }
@@ -360,11 +264,11 @@ static GyroZeroSampleResult AccumulateGyroZero(GyroZeroWindow *window, const IMU
     block->gyro_min[axis] = fminf(block->gyro_min[axis], sample->Gyro[axis]);
     block->gyro_max[axis] = fmaxf(block->gyro_max[axis], sample->Gyro[axis]);
   }
-  if (++block->samples < block_target) {
+  if (++block->samples < kZeroBlockSamples) {
     return kZeroSampleAccepted;
   }
 
-  const float inv_samples = 1.0f / (float)block_target;
+  const float inv_samples = 1.0f / (float)kZeroBlockSamples;
   const float gyro_mean[3] = {block->gyro_sum[X] * inv_samples, block->gyro_sum[Y] * inv_samples,
                             block->gyro_sum[Z] * inv_samples};
   const float accel_mean[3] = {block->accel_sum[X] * inv_samples, block->accel_sum[Y] * inv_samples,
@@ -380,13 +284,6 @@ static GyroZeroSampleResult AccumulateGyroZero(GyroZeroWindow *window, const IMU
     gyro_peak = fmaxf(gyro_peak, fmaxf(block->gyro_max[axis] - gyro_mean[axis], gyro_mean[axis] - block->gyro_min[axis]));
   }
 
-  if (record_startup) {
-    INS_BENCH_RECORD(bench_startup.zero_block_gyro_mean_deg_s = sqrtf(gyro_norm_squared) * 57.295779513f);
-    INS_BENCH_RECORD(bench_startup.zero_block_gyro_rms_deg_s = sqrtf(fmaxf(gyro_variance, 0.0f)) * 57.295779513f);
-    INS_BENCH_RECORD(bench_startup.zero_block_gyro_peak_deg_s = gyro_peak * 57.295779513f);
-    INS_BENCH_RECORD(bench_startup.zero_block_accel_mean_m_s2 = sqrtf(accel_norm_squared));
-    INS_BENCH_RECORD(bench_startup.zero_block_accel_rms_m_s2 = sqrtf(fmaxf(accel_variance, 0.0f)));
-  }
   const float max_raw_gyro_mean = 0.08726646f;  // 5 deg/s，均值包含待估零偏
   const float max_gyro_rms = 0.02617994f;        // 1.5 deg/s，去掉块均值后的三轴波动
   const float max_gyro_peak = 0.05235988f;       // 3 deg/s，单轴相对块均值的最大偏差
@@ -411,236 +308,68 @@ static GyroZeroSampleResult AccumulateGyroZero(GyroZeroWindow *window, const IMU
     window->temperature_reference = temp_mean;
     window->has_reference = 1U;
   }
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-  // 长标定以 10 秒温度均值判稳，避免 100 ms 温度量化跳格触发重采。
-  const uint8_t check_short_temperature = !record_startup;
-#else
-  const uint8_t check_short_temperature = 1U;
-#endif
-  if (check_short_temperature && fabsf(temp_mean - window->temperature_reference) > 0.15f) {
+  if (fabsf(temp_mean - window->temperature_reference) > 0.15f) {
     return kZeroTemperatureChanged;
   }
-  if (window->thermal_blocks < reference_blocks) {
-    ++window->thermal_blocks;
-  } else {
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-      window->gyro_sum[axis] += block->gyro_sum[axis];
-    }
-    window->temperature_sum += block->temperature_sum;
-    window->samples += block->samples;
-    if (record_startup) {
-      INS_BENCH_RECORD(bench_startup.zero_peak_rad_s = fmaxf(bench_startup.zero_peak_rad_s, sqrtf(gyro_norm_squared)));
-      INS_BENCH_RECORD(bench_startup.zero_accel_error_m_s2 =
-                           fmaxf(bench_startup.zero_accel_error_m_s2, fabsf(sqrtf(accel_norm_squared) - 9.81f)));
-      if (window->samples == block->samples) {
-        INS_BENCH_RECORD(bench_startup.zero_temperature_min = temp_mean);
-        INS_BENCH_RECORD(bench_startup.zero_temperature_max = temp_mean);
-      }
-      INS_BENCH_RECORD(bench_startup.zero_temperature_min = fminf(bench_startup.zero_temperature_min, temp_mean));
-      INS_BENCH_RECORD(bench_startup.zero_temperature_max = fmaxf(bench_startup.zero_temperature_max, temp_mean));
-    }
+  for (uint8_t axis = 0; axis < 3; ++axis) {
+    window->gyro_sum[axis] += block->gyro_sum[axis];
   }
+  window->temperature_sum += block->temperature_sum;
+  window->samples += block->samples;
   *block = (GyroZeroBlock){0};
   return kZeroSampleAccepted;
 }
-
-#ifdef INS_BMI088_BENCH
-enum { kBenchStartZero = 1U, kBenchCancelZero = 2U };
-
-static uint32_t BenchTakeZeroRequest(void) {
-  if (bench_gyro_trim_request == NULL) {
-    return 0U;
-  }
-  const uint32_t request = *bench_gyro_trim_request;
-  if (request != 0U) {
-    *bench_gyro_trim_request = 0U;
-  }
-  return request;
-}
-
-#endif
-
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-enum { kThermalBlockMs = 10000U, kThermalBlockCount = kZeroWarmupMs / kThermalBlockMs };
-
-typedef struct {
-  uint32_t started_ms;
-  uint32_t samples;
-  float sum;
-  float means[kThermalBlockCount];
-  uint8_t blocks;
-  uint8_t next;
-  uint8_t stable;
-  float calibration_temperature;
-} BenchThermalWindow;
-
-static void ResetBenchThermal(BenchThermalWindow *thermal) {
-  *thermal = (BenchThermalWindow){0};
-  bench_startup.zero_thermal_min_c = 0.0f;
-  bench_startup.zero_thermal_max_c = 0.0f;
-}
-
-static void UpdateBenchThermal(BenchThermalWindow *thermal, uint32_t now, float temperature) {
-  if (thermal->samples == 0U) {
-    thermal->started_ms = now;
-  }
-  if (now - thermal->started_ms >= kThermalBlockMs) {
-    const float mean = thermal->sum / (float)thermal->samples;
-    thermal->means[thermal->next] = mean;
-    thermal->next = (thermal->next + 1U) % kThermalBlockCount;
-    if (thermal->blocks < kThermalBlockCount) {
-      ++thermal->blocks;
-    }
-    thermal->samples = 0U;
-    thermal->sum = 0.0f;
-    thermal->started_ms = now;
-
-    float min_temp = mean;
-    float max_temp = mean;
-    for (uint8_t i = 0U; i < thermal->blocks; ++i) {
-      min_temp = fminf(min_temp, thermal->means[i]);
-      max_temp = fmaxf(max_temp, thermal->means[i]);
-    }
-    bench_startup.zero_thermal_min_c = min_temp;
-    bench_startup.zero_thermal_max_c = max_temp;
-    const float max_span = BMI088_TEMP_FACTOR;
-    thermal->stable = thermal->blocks == kThermalBlockCount && max_temp - min_temp <= max_span &&
-                      min_temp >= 39.75f && max_temp <= 40.25f;
-    if (bench_startup.zero_capture_elapsed_ms != 0U && fabsf(mean - thermal->calibration_temperature) > max_span) {
-      thermal->stable = 0U;
-    }
-  }
-  thermal->sum += temperature;
-  ++thermal->samples;
-}
-
-static void RecordZeroCheckpoint(const GyroZeroWindow *window) {
-  static const uint32_t checkpoint_ms[] = {20000U, 200000U, 320000U};
-  for (uint8_t i = 0U; i < sizeof(checkpoint_ms) / sizeof(checkpoint_ms[0]); ++i) {
-    const uint32_t mask = 1U << i;
-    if ((bench_startup.zero_checkpoint_mask & mask) == 0U &&
-        window->samples >= checkpoint_ms[i] / kZeroSamplePeriodMs &&
-        bench_startup.zero_capture_elapsed_ms >= checkpoint_ms[i]) {
-      for (uint8_t axis = 0U; axis < 3U; ++axis) {
-        bench_startup.zero_checkpoint_rad_s[i][axis] = window->gyro_sum[axis] / (float)window->samples;
-      }
-      bench_startup.zero_checkpoint_mask |= mask;
-    }
-  }
-}
-#endif
 
 static uint8_t CalibrateOnlineGyro(uint8_t exit_on_timeout) {
   GyroZeroWindow window = {0};
   IMU_Data_t sample = BMI088;
   memset(sample.GyroOffset, 0, sizeof(sample.GyroOffset));
   const uint32_t started = HAL_GetTick();
-  uint32_t last_timeout = started;
   uint32_t last_sample = started;
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-  BenchThermalWindow thermal = {0};
-  TickType_t next_sample_tick = xTaskGetTickCount();
-  uint32_t capture_start_ms = 0U;
-  uint8_t capturing = 0U;
-#else
   uint32_t temperature_in_range_since = started;
   uint8_t temperature_was_in_range = 0U;
-#endif
   uint8_t rejected_blocks = 0;
-  INS_BENCH_RECORD(bench_startup.zero_target = kZeroTargetSamples);
-  INS_BENCH_RECORD(bench_startup.zero_warmup_target_s = kZeroWarmupMs / 1000U);
-  INS_BENCH_RECORD(bench_startup.zero_attempt_timeout_s = kZeroTimeoutMs / 1000U);
 
   for (;;) {
     const uint32_t now = HAL_GetTick();
-    INS_BENCH_RECORD(bench_startup.zero_elapsed_ms = now - started);
-    if (now - last_timeout >= kZeroTimeoutMs) {
-      last_timeout = now;
-      INS_BENCH_RECORD(++bench_startup.zero_timeouts);
-      if (exit_on_timeout) {
-        INS_BENCH_RECORD(bench_startup.zero_result = INS_BENCH_ZERO_TIMEOUT);
-        return 0U;
-      }
-      INS_BENCH_RECORD(bench_startup.zero_result = INS_BENCH_ZERO_RETRYING);
+    if (exit_on_timeout && now - started >= kZeroTimeoutMs) {
+      return 0U;
     }
 
-    const uint8_t temperature_valid = IMU_UpdateTemperature();
+    const uint8_t temperature_valid = UpdateImuTemperature();
     const uint8_t sampling_gap = now - last_sample > kZeroMaxSampleGapMs;
     last_sample = now;
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-    const uint8_t temperature_in_range = temperature_valid && fabsf(BMI088.Temperature - kImuTargetTemperature) <= 0.5f;
-    if (!temperature_in_range || sampling_gap) {
-      ResetBenchThermal(&thermal);
-    } else {
-      UpdateBenchThermal(&thermal, now, BMI088.Temperature);
-    }
-    const uint8_t stable = thermal.stable;
-#else
     const uint8_t temperature_in_range = temperature_valid && TemperatureInZeroRange(BMI088.Temperature);
     if (!temperature_was_in_range || !temperature_in_range || sampling_gap) {
       temperature_in_range_since = now;
     }
     temperature_was_in_range = temperature_in_range;
     const uint8_t stable = now - temperature_in_range_since >= kZeroWarmupMs;
-#endif
 
     GyroZeroSampleResult result = kZeroSampleAccepted;
     if (!temperature_valid) {
       result = kZeroReadFailed;
-      INS_BENCH_RECORD(++bench_startup.zero_read_errors);
     } else if (!temperature_in_range) {
       result = kZeroTemperatureOutOfRange;
     } else if (sampling_gap) {
       result = kZeroSamplingGap;
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-    } else if (!stable && capturing) {
-      result = kZeroTemperatureChanged;
-#endif
     } else if (stable) {
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-      if (!capturing) {
-        capturing = 1U;
-        capture_start_ms = now;
-        thermal.calibration_temperature = (bench_startup.zero_thermal_min_c + bench_startup.zero_thermal_max_c) * 0.5f;
-      }
-      bench_startup.zero_capture_elapsed_ms = now - capture_start_ms;
-#endif
       sample.Temperature = BMI088.Temperature;
       uint8_t valid = BMI088_ReadAccel(&sample);
       valid &= BMI088_ReadGyro(&sample);
       if (valid) {
-        result = AccumulateGyroZero(&window, &sample, kZeroBlockSamples, 0U, 1U);
+        result = AccumulateGyroZero(&window, &sample);
       } else {
         result = kZeroReadFailed;
-        INS_BENCH_RECORD(++bench_startup.zero_read_errors);
       }
     }
 
     if (result != kZeroSampleAccepted) {
-      INS_BENCH_RECORD(bench_startup.zero_last_reject = result);
       const uint8_t thermal_reject = result == kZeroTemperatureOutOfRange || result == kZeroTemperatureChanged;
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-      const uint8_t motion_reject = result == kZeroGyroMotion || result == kZeroAccelMotion;
-#else
-      const uint8_t motion_reject = 0U;
-#endif
-      if (thermal_reject || sampling_gap || !temperature_valid || motion_reject ||
+      if (thermal_reject || sampling_gap || !temperature_valid ||
           ++rejected_blocks >= kZeroMaxRejectedBlocks) {
-        INS_BENCH_RECORD(bench_startup.zero_restarts += window.block.samples != 0U || window.has_reference);
-        INS_BENCH_RECORD(bench_startup.zero_peak_rad_s = 0.0f);
-        INS_BENCH_RECORD(bench_startup.zero_accel_error_m_s2 = 0.0f);
-        INS_BENCH_RECORD(bench_startup.zero_temperature_min = 0.0f);
-        INS_BENCH_RECORD(bench_startup.zero_temperature_max = 0.0f);
         window = (GyroZeroWindow){0};
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-        ResetBenchThermal(&thermal);
-        capturing = 0U;
-        bench_startup.zero_capture_elapsed_ms = 0U;
-        bench_startup.zero_checkpoint_mask = 0U;
-        memset(bench_startup.zero_checkpoint_rad_s, 0, sizeof(bench_startup.zero_checkpoint_rad_s));
-#else
         temperature_in_range_since = now;
-#endif
         rejected_blocks = 0;
       }
       // 单次坏块不会污染已完成的好块；连续拒绝则重新建立静止和温度参考。
@@ -648,36 +377,10 @@ static uint8_t CalibrateOnlineGyro(uint8_t exit_on_timeout) {
     } else if (window.block.samples == 0U) {
       rejected_blocks = 0;
     }
-#ifdef INS_BMI088_BENCH
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-    bench_startup.zero_thermal_seconds = thermal.blocks * (kThermalBlockMs / 1000U);
-    bench_startup.stage = capturing ? INS_BENCH_ZEROING : INS_BENCH_WARMUP;
-    if (result == kZeroSampleAccepted) {
-      RecordZeroCheckpoint(&window);
-    }
-#else
-    const uint32_t stable_ms = now - temperature_in_range_since;
-    bench_startup.zero_thermal_seconds = (stable_ms < kZeroWarmupMs ? stable_ms : kZeroWarmupMs) / 1000U;
-    bench_startup.stage = stable ? INS_BENCH_ZEROING : INS_BENCH_WARMUP;
-#endif
-    bench_startup.zero_samples = window.samples;
-#endif
-#ifdef INS_BMI088_BENCH_LONG_ZERO
-    if (result == kZeroSampleAccepted && bench_startup.zero_capture_elapsed_ms >= kZeroDurationMs &&
-        window.samples >= kZeroTargetSamples) {
-      break;
-    }
-    const TickType_t tick = xTaskGetTickCount();
-    if (tick - next_sample_tick >= pdMS_TO_TICKS(kZeroSamplePeriodMs)) {
-      next_sample_tick = tick;
-    }
-    vTaskDelayUntil(&next_sample_tick, pdMS_TO_TICKS(kZeroSamplePeriodMs));
-#else
     osDelay(kZeroSamplePeriodMs);
     if (window.samples >= kZeroTargetSamples) {
       break;
     }
-#endif
   }
 
   const float inv_samples = 1.0f / (float)window.samples;
@@ -685,7 +388,6 @@ static uint8_t CalibrateOnlineGyro(uint8_t exit_on_timeout) {
     BMI088.GyroOffset[axis] = window.gyro_sum[axis] * inv_samples;
   }
   BMI088.TempWhenCali = window.temperature_sum * inv_samples;
-  INS_BENCH_RECORD(bench_startup.zero_result = INS_BENCH_ZERO_ACCEPTED);
   return 1;
 }
 
@@ -695,7 +397,6 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   else
     return &INS;
 
-  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_PROBE);
   HAL_TIM_PWM_Start(imu_heater_timer, kImuHeaterChannel);
 #ifdef STM32F407xx
   SPI_HandleTypeDef *imu_spi = &hspi1;
@@ -705,10 +406,8 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   uint8_t sensor_error;
   do {
     sensor_error = BMI088Init(imu_spi, 0);
-    INS_BENCH_RECORD(bench_startup.probe_attempts++);
-    INS_BENCH_RECORD(bench_startup.sensor_error = sensor_error);
   } while (sensor_error != BMI088_NO_ERROR);
-  const float max_heater_output = IMU_HeaterPeriod() * kImuHeaterMaxDuty;
+  const float max_heater_output = GetImuHeaterPeriod() * kImuHeaterMaxDuty;
   PID_Init_Config_s config = {.MaxOut = max_heater_output,
                               .IntegralLimit = fminf(1250.0f, max_heater_output),
                               .Kp = 1200.0f,
@@ -716,49 +415,27 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
                               .Improve = PID_Integral_Limit};
   PIDInit(&TempCtrl, &config);
 
-  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_WARMUP);
   if (imu_init_config->offset_flag == 1U) {
     for (uint32_t i = 0; i < 1000U; ++i) {
-      IMU_UpdateTemperature();
+      UpdateImuTemperature();
       DWT_Delay(0.001);
     }
     memcpy(BMI088.GyroOffset, imu_init_config->GyroOffset, sizeof(BMI088.GyroOffset));
-    gyro_zero_trusted = 1;
-    INS_BENCH_RECORD(bench_startup.zero_result = INS_BENCH_ZERO_OFFLINE);
   } else {
-#ifdef INS_BMI088_BENCH
-    CalibrateOnlineGyro(0U);
-#else
     const float *configured = imu_init_config->GyroOffset;
     const uint8_t has_configured_offset = configured[X] != 0.0f || configured[Y] != 0.0f || configured[Z] != 0.0f;
     if (!CalibrateOnlineGyro(has_configured_offset)) {
       memcpy(BMI088.GyroOffset, configured, sizeof(BMI088.GyroOffset));
       LOGWARNING("[INS] Online gyro zero timed out, using configured offsets");
     }
-#endif
-    gyro_zero_trusted = 1;
   }
 
   // 手动计算加速度缩放因子，因为我们跳过了完整的校准过程
   BMI088.AccelScale = 9.81f / BMI088.gNorm;
-  IMU_Param.scale[X] = imu_init_config->scale[X];
-  IMU_Param.scale[Y] = imu_init_config->scale[Y];
-  IMU_Param.scale[Z] = imu_init_config->scale[Z];
-  IMU_Param.Yaw = imu_init_config->Yaw;
-  IMU_Param.Pitch = imu_init_config->Pitch;
-  IMU_Param.Roll = imu_init_config->Roll;
-  IMU_Param.flag = imu_init_config->flag;
-  // ==================== 【新增】 ====================
-  IMU_Param.CenterOffset[X] = imu_init_config->CenterOffset[X];
-  IMU_Param.CenterOffset[Y] = imu_init_config->CenterOffset[Y];
-  IMU_Param.CenterOffset[Z] = imu_init_config->CenterOffset[Z];
+  InitMountCorrection(imu_init_config);
 
-  // BMI088CalibrateGyroForDebug(BMI,1000);
-  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_ALIGNMENT);
   float init_quaternion[4] = {0};
-  InitQuaternion(init_quaternion);
-  // 改进的初始化方式：使用更稳定的四元数初始化
-  // float init_quaternion[4] = {1.0f, 0.0f, 0.0f, 0.0f};  // 单位四元数
+  initial_alignment_status = InitQuaternion(init_quaternion);
   IMU_QuaternionEKF_Init(init_quaternion, 10, 0.001f, 10000000, 0.9996f,
                          0.0085f);  // 增加测量噪声，启用渐消因子和低通滤波
   // noise of accel is relatively big and of high freq,thus lpf is used
@@ -768,19 +445,9 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   INS.Pitch = QEKF_INS.Pitch;
   INS.Roll = QEKF_INS.Roll;
   INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
-  control_feedback.Pitch = INS.Pitch;
-  control_feedback.YawTotalAngle = INS.YawTotalAngle;
-#ifdef INS_BMI088_BENCH
-  memcpy(bench_startup.initial_q, INS.q, sizeof(bench_startup.initial_q));
-  bench_startup.initial_yaw_deg = INS.Yaw;
-  bench_startup.initial_pitch_deg = INS.Pitch;
-  bench_startup.initial_roll_deg = INS.Roll;
-#endif
   // 创建INS任务
-  INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_WAIT_STREAM);
   osThreadDef(instask, StartINSTASK, osPriorityAboveNormal, 0, 1024);
   if (osThreadCreate(osThread(instask), NULL) == NULL) {
-    INS_BENCH_RECORD(bench_startup.stage = INS_BENCH_TASK_ERROR);
     LOGERROR("[INS] Task creation failed");
   }
   return &INS;  // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
@@ -790,104 +457,8 @@ static float CyclesToSeconds(uint32_t cycles) {
   return (float)cycles * seconds_per_cycle;
 }
 
-static uint8_t ReadNewSample(const IMUReadyEvent *event, IMUInputState *input,
-                             uint8_t (*read)(IMU_Data_t *), uint32_t *timestamp) {
-#ifdef INS_BMI088_BENCH
-  INS_BenchInputTiming_s *timing = event == &gyro_ready ? &bench_gyro_timing : &bench_accel_timing;
-#endif
-  taskENTER_CRITICAL();
-  uint32_t sequence = event->sequence;
-  *timestamp = event->cycles;
-  taskEXIT_CRITICAL();
-  uint32_t notifications = sequence - input->consumed;
-  if (notifications == 0) {
-    if (event == &accel_ready && kInsGyroSampleHz < kInsAccelOdrHz) {
-      input->dropped++;
-      INS_BENCH_RECORD(++timing->no_new_sample);
-    }
-    return 0;
-  }
-
-  input->consumed = sequence;
-  // 低速模式主动抽取加速度计样本，高速模式保留两路各自的完整更新节拍。
-  if (event == &gyro_ready || kInsGyroSampleHz >= kInsAccelOdrHz) {
-    input->dropped += notifications - 1;
-    INS_BENCH_RECORD(timing->missed_before_read += notifications - 1U);
-  }
-#ifdef INS_BMI088_BENCH
-  if (event == &gyro_ready) {
-    const uint32_t latency = DWT->CYCCNT - *timestamp;
-    if (latency > gyro_read_latency_max_cycles) {
-      gyro_read_latency_max_cycles = latency;
-    }
-  }
-#endif
-  // 寄存器只保留最新样本。读取期间若有新边沿，等待下一次读取以免给数据配错时间戳。
-#ifdef INS_BMI088_BENCH
-  const uint32_t read_started = DWT->CYCCNT;
-#endif
-  const uint8_t read_ok = read(&BMI088);
-#ifdef INS_BMI088_BENCH
-  const uint32_t read_cycles = DWT->CYCCNT - read_started;
-  if (read_cycles > timing->max_read_cycles) {
-    timing->max_read_cycles = read_cycles;
-  }
-#endif
-  if (!read_ok) {
-    INS_BENCH_RECORD(++timing->read_errors);
-    input->dropped++;
-    return 0;
-  }
-  if (event->sequence != sequence) {
-    INS_BENCH_RECORD(++timing->edge_during_read);
-    input->dropped++;
-    return 0;
-  }
-  input->samples++;
-  return 1;
-}
-
-static void SetControlReady(uint8_t ready) {
-  if (control_ready && !ready) {
-    control_latched = 1;
-    INS_BENCH_RECORD(control_faults++);
-  }
-  control_ready = ready;
-  if (ready && !control_latched) {
-    control_feedback.Pitch = INS.Pitch;
-    control_feedback.YawTotalAngle = INS.YawTotalAngle;
-  }
-}
-
-static void RemoveOldestAccel(void) {
-  pending_count--;
-  if (pending_count != 0) {
-    memmove(pending_accel, &pending_accel[1], pending_count * sizeof(pending_accel[0]));
-  }
-}
-
-static void UpdateAttitude(uint32_t gyro_cycles, float gyro_dt, const float prediction_gyro[3]) {
-  float accel_dt = 0.0f;
-  float accel_age = 0.0f;
-  const float *observation = NULL;
-  while (pending_count != 0 && (int32_t)(gyro_cycles - pending_accel[0].cycles) >= 0) {
-    TimedAccelSample sample = pending_accel[0];
-    RemoveOldestAccel();
-    accel_age = CyclesToSeconds(gyro_cycles - sample.cycles);
-    if (accel_age <= kMaxAccelAge) {
-      accel_dt = accel_fused ? CyclesToSeconds(sample.cycles - last_fused_accel) : kAccelPeriod;
-      last_fused_accel = sample.cycles;
-      accel_fused = 1;
-      memcpy(INS.Accel, sample.acceleration, sizeof(INS.Accel));
-      IMU_LeverArm_Compensation(INS.Accel, INS.Gyro, IMU_Param.CenterOffset);
-      observation = INS.Accel;
-      break;
-    }
-    accel_input.dropped++;
-    INS_BENCH_RECORD(++bench_accel_pending_expired);
-  }
-
-  IMU_QuaternionEKF_UpdateTimed(prediction_gyro, gyro_dt, observation, accel_dt, accel_age);
+static void UpdateAttitude(float gyro_dt, const float prediction_gyro[3], const float *observation, float accel_dt) {
+  IMU_QuaternionEKF_UpdateTimed(prediction_gyro, gyro_dt, observation, accel_dt, 0.0f);
   memcpy(INS.q, QEKF_INS.q, sizeof(INS.q));
   BodyFrameToEarthFrame(xb, INS.xn, INS.q);
   BodyFrameToEarthFrame(yb, INS.yn, INS.q);
@@ -910,221 +481,73 @@ static void UpdateAttitude(uint32_t gyro_cycles, float gyro_dt, const float pred
   INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
 }
 
-#ifdef INS_BMI088_BENCH
-enum {
-  kTrimGyroBlockSamples = kInsGyroSampleHz / 10U,
-  kTrimGyroTargetSamples = 60U * kInsGyroSampleHz,
-  kTrimReferenceBlocks = 40U,
-  kTrimTimeoutMs = 100000U,
-  kTrimTemperatureGapMs = 100U,
-};
-
-void INS_BenchAttachGyroTrim(volatile uint32_t *request) {
-  bench_gyro_trim_request = request;
-}
-
-static void BenchServiceGyroTrim(uint8_t gyro_received) {
-  static GyroZeroWindow window;
-  static uint32_t started;
-  static uint32_t last_valid_temperature;
-  static uint8_t consecutive_rejects;
-  const uint32_t request = BenchTakeZeroRequest();
-  if (request == kBenchCancelZero && bench_gyro_trim.state == INS_BENCH_TRIM_COLLECTING) {
-    bench_gyro_trim.state = INS_BENCH_TRIM_CANCELLED;
-    return;
-  }
-
-  if (request == kBenchStartZero && bench_gyro_trim.state != INS_BENCH_TRIM_COLLECTING) {
-    bench_gyro_trim = (INS_BenchGyroTrim_s){.state = INS_BENCH_TRIM_COLLECTING,
-                                          .target_samples = kTrimGyroTargetSamples,
-                                          .previous_offset_z_rad_s = BMI088.GyroOffset[Z]};
-    window = (GyroZeroWindow){0};
-    started = HAL_GetTick();
-    last_valid_temperature = started;
-    consecutive_rejects = 0U;
-  }
-  if (bench_gyro_trim.state != INS_BENCH_TRIM_COLLECTING) {
-    return;
-  }
-
-  const uint32_t now = HAL_GetTick();
-  bench_gyro_trim.elapsed_ms = now - started;
-  if (bench_gyro_trim.elapsed_ms >= kTrimTimeoutMs) {
-    bench_gyro_trim.state = INS_BENCH_TRIM_TIMEOUT;
-    return;
-  }
-  if (bench_startup.stage != INS_BENCH_RUNNING || !gyro_input.valid || !accel_input.valid || !accel_fused) {
-    bench_gyro_trim.last_reject = kZeroSamplingGap;
-    bench_gyro_trim.state = INS_BENCH_TRIM_REJECTED;
-    return;
-  }
-  if (!gyro_received) {
-    return;
-  }
-  if (!bench_temperature_valid || !TemperatureInZeroRange(BMI088.Temperature)) {
-    if (now - last_valid_temperature >= kTrimTemperatureGapMs) {
-      bench_gyro_trim.last_reject = bench_temperature_valid ? kZeroTemperatureOutOfRange : kZeroReadFailed;
-      bench_gyro_trim.state = INS_BENCH_TRIM_REJECTED;
+#ifdef INS_HOST_SYNC
+static void UpdateSyncSnapshot(uint32_t now, uint8_t gyro_received, uint32_t sample_cycles) {
+    taskENTER_CRITICAL();
+    // 周期任务推进时钟，SPI 读失败期间也能处理 DWT 计数回绕。
+    sync_clock_ticks += (uint32_t)(now - sync_clock_cycles);
+    sync_clock_cycles = now;
+    if (gyro_received) {
+        sync_snapshot.sample_ticks = sync_clock_ticks - (uint32_t)(now - sample_cycles);
+        ++sync_snapshot.sample_seq;
+        sync_snapshot.clock_hz = SystemCoreClock;
+        memcpy(sync_snapshot.quaternion, INS.q, sizeof(sync_snapshot.quaternion));
+        sync_snapshot_ready = 1U;
     }
-    return;
-  }
-  last_valid_temperature = now;
-
-  IMU_Data_t sample;
-  sample.Temperature = BMI088.Temperature;
-  memcpy(sample.Accel, BMI088.Accel, sizeof(sample.Accel));
-  for (uint8_t axis = 0; axis < 3; ++axis) {
-    // BMI088_ReadGyro 已扣除传感器坐标系中的当前零偏。
-    sample.Gyro[axis] = BMI088.Gyro[axis] + BMI088.GyroOffset[axis];
-  }
-  const GyroZeroSampleResult result = AccumulateGyroZero(&window, &sample, kTrimGyroBlockSamples,
-                                                         kTrimReferenceBlocks, 0U);
-  if (result != kZeroSampleAccepted) {
-    bench_gyro_trim.last_reject = result;
-    ++bench_gyro_trim.rejected_blocks;
-    window.block = (GyroZeroBlock){0};
-    if (result == kZeroTemperatureChanged || ++consecutive_rejects >= kZeroMaxRejectedBlocks) {
-      bench_gyro_trim.state = INS_BENCH_TRIM_REJECTED;
-    }
-    return;
-  }
-  if (window.block.samples == 0U) {
-    consecutive_rejects = 0U;
-  }
-  bench_gyro_trim.samples = window.samples;
-  if (window.samples >= kTrimGyroTargetSamples) {
-    const float offset_z = window.gyro_sum[Z] / (float)window.samples;
-    bench_gyro_trim.applied_offset_z_rad_s = offset_z;
-    bench_gyro_trim.residual_before_deg_s = (offset_z - BMI088.GyroOffset[Z]) * 57.295779513f;
-    bench_gyro_trim.calibration_temperature_c = window.temperature_sum / (float)window.samples;
-    bench_gyro_trim.yaw_at_apply_deg = INS.Yaw;
-    BMI088.GyroOffset[Z] = offset_z;
-    bench_gyro_trim.state = INS_BENCH_TRIM_APPLIED;
-  }
-}
-
-static void BenchUpdateGyroMean(uint32_t timestamp, const float gyro[3]) {
-  static uint32_t window_start;
-  static uint32_t window_dropped;
-  static uint32_t samples;
-  static float sum[3];
-
-  if (samples == 0U) {
-    window_start = timestamp;
-    window_dropped = gyro_input.dropped;
-  }
-  if (timestamp - window_start >= SystemCoreClock) {
-    const float to_deg_per_sample = 57.295779513f / (float)samples;
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-      bench_gyro_mean_deg_s[axis] = sum[axis] * to_deg_per_sample;
-      sum[axis] = 0.0f;
-    }
-    bench_gyro_mean_samples = samples;
-    bench_gyro_mean_span_cycles = timestamp - window_start;
-    bench_gyro_mean_dropped = gyro_input.dropped - window_dropped;
-    ++bench_gyro_mean_index;
-    window_start = timestamp;
-    window_dropped = gyro_input.dropped;
-    samples = 0U;
-  }
-  for (uint8_t axis = 0; axis < 3; ++axis) {
-    sum[axis] += gyro[axis];
-  }
-  ++samples;
+    taskEXIT_CRITICAL();
 }
 #endif
 
 void INS_Task(void) {
-  static uint32_t last_temperature;
-  uint32_t gyro_cycles;
-  INS_BENCH_RECORD(INS_BenchCaptureTick(DWT->CYCCNT));
-  const uint32_t previous_gyro_sequence = gyro_input.consumed;
-  const uint8_t gyro_received = ReadNewSample(&gyro_ready, &gyro_input, BMI088_ReadGyro, &gyro_cycles);
-  uint32_t accel_cycles;
-  if ((gyro_received || kInsGyroSampleHz >= kInsAccelOdrHz) &&
-      ReadNewSample(&accel_ready, &accel_input, BMI088_ReadAccel, &accel_cycles)) {
-    accel_input.last_sample = accel_cycles;
-    accel_input.valid = 1;
-    if (pending_count == kPendingAccelCapacity) {
-      RemoveOldestAccel();
-      accel_input.dropped++;
-      INS_BENCH_RECORD(++bench_accel_pending_overflow);
-    }
-    TimedAccelSample *sample = &pending_accel[pending_count++];
-    memcpy(sample->acceleration, BMI088.Accel, sizeof(sample->acceleration));
-    IMU_Param_Correction(&IMU_Param, NULL, sample->acceleration);
-    sample->cycles = accel_cycles + (uint32_t)(kAccelRelativeDelay * (float)SystemCoreClock);
-    INS_BENCH_RECORD(INS_BenchRecordAccel(accel_cycles, accel_input.samples, sample->acceleration));
-  }
+    static uint32_t last_temperature;
+    const uint32_t sample_cycles = DWT->CYCCNT;
+    const uint8_t gyro_received = BMI088_ReadGyro(&BMI088);
+    if (gyro_received) {
+        float gyro_dt = gyro_seen ? CyclesToSeconds(sample_cycles - last_gyro_cycles) : kSamplePeriod;
+        const uint8_t adjacent = gyro_seen && gyro_dt >= 0.5f * kSamplePeriod && gyro_dt <= 1.5f * kSamplePeriod;
+        if (gyro_dt > kGyroTimeout) {
+            gyro_dt = kSamplePeriod;
+        }
+        last_gyro_cycles = sample_cycles;
+        gyro_seen = 1U;
 
-  if (gyro_received) {
-    const uint32_t gyro_period_cycles = gyro_cycles - gyro_input.last_sample;
-#ifdef INS_BMI088_BENCH
-    if (gyro_input.samples > 1U) {
-      if (gyro_period_cycles < gyro_period_min_cycles) {
-        gyro_period_min_cycles = gyro_period_cycles;
-      }
-      if (gyro_period_cycles > gyro_period_max_cycles) {
-        gyro_period_max_cycles = gyro_period_cycles;
-      }
-    }
-#endif
-    float gyro_dt = gyro_input.valid ? CyclesToSeconds(gyro_period_cycles) : kGyroPeriod;
-    const uint8_t adjacent_gyro = gyro_input.valid && gyro_input.consumed - previous_gyro_sequence == 1U &&
-                                  gyro_dt >= 0.5f * kGyroPeriod && gyro_dt <= 1.5f * kGyroPeriod;
-    if (gyro_dt > kGyroTimeout) {
-      SetControlReady(0);
-      gyro_dt = kGyroPeriod;
-    }
-    gyro_input.last_sample = gyro_cycles;
-    gyro_input.valid = 1;
-    memcpy(INS.Gyro, BMI088.Gyro, sizeof(INS.Gyro));
-    IMU_Param_Correction(&IMU_Param, INS.Gyro, NULL);
-    float prediction_gyro[3];
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-      // 相邻样本的区间平均用于预测，公开的 INS.Gyro 仍是最新一帧。
-      prediction_gyro[axis] = adjacent_gyro ? 0.5f * (previous_gyro[axis] + INS.Gyro[axis]) : INS.Gyro[axis];
-      previous_gyro[axis] = INS.Gyro[axis];
-    }
-    INS_BENCH_RECORD(BenchUpdateGyroMean(gyro_cycles, INS.Gyro));
-    UpdateAttitude(gyro_cycles, gyro_dt, prediction_gyro);
-#ifdef INS_BMI088_BENCH
-    uint32_t corrections;
-    IMU_QuaternionEKF_GetAccelCounts(NULL, &corrections);
-    INS_BenchRecordGyro(gyro_cycles, gyro_input.samples, INS.Gyro, INS.q, corrections);
-#endif
-  }
+        memcpy(INS.Gyro, BMI088.Gyro, sizeof(INS.Gyro));
+        ApplyMountCorrection(INS.Gyro);
+        float prediction_gyro[3];
+        for (uint8_t axis = 0; axis < 3; ++axis) {
+            prediction_gyro[axis] = adjacent ? 0.5f * (previous_gyro[axis] + INS.Gyro[axis]) : INS.Gyro[axis];
+            previous_gyro[axis] = INS.Gyro[axis];
+        }
 
-  uint32_t now = DWT->CYCCNT;
-  if (gyro_input.valid && CyclesToSeconds(now - gyro_input.last_sample) > kGyroTimeout) {
-    gyro_input.valid = 0;
-  }
-  if (accel_input.valid && CyclesToSeconds(now - accel_input.last_sample) > kAccelTimeout) {
-    accel_input.valid = 0;
-    accel_input.dropped += pending_count;
-    pending_count = 0;
-    accel_fused = 0;
-  }
-  SetControlReady(gyro_zero_trusted && gyro_input.valid && accel_input.valid && accel_fused &&
-                  IMU_QuaternionEKF_EulerFeedbackValid() &&
-                  CyclesToSeconds(now - last_fused_accel) <= kAccelTimeout);
-#ifdef INS_BMI088_BENCH
-  if (bench_startup.stage == INS_BENCH_WAIT_STREAM && gyro_input.valid && accel_input.valid && accel_fused) {
-    bench_startup.stage = INS_BENCH_RUNNING;
-  }
-#endif
+        // 两个 SPI burst 属于同一次轮询。读失败时本轮仅用陀螺仪预测。
+        const float *observation = NULL;
+        float accel_dt = 0.0f;
+        if (BMI088_ReadAccel(&BMI088)) {
+            accel_dt = accel_seen ? CyclesToSeconds(sample_cycles - last_accel_cycles) : kSamplePeriod;
+            if (accel_dt > kAccelTimeout) {
+                accel_dt = kSamplePeriod;
+            }
+            last_accel_cycles = sample_cycles;
+            accel_seen = 1U;
+            memcpy(INS.Accel, BMI088.Accel, sizeof(INS.Accel));
+            ApplyMountCorrection(INS.Accel);
+            CompensateImuLeverArm(INS.Accel, INS.Gyro, center_offset);
+            observation = INS.Accel;
+        }
 
-  const uint32_t temperature_period = SystemCoreClock / 500U;
-  uint32_t temperature_elapsed = now - last_temperature;
-  if (temperature_elapsed >= temperature_period) {
-    last_temperature = now - temperature_elapsed % temperature_period;
-#ifdef INS_BMI088_BENCH
-    bench_temperature_valid = IMU_UpdateTemperature();
-#else
-    IMU_UpdateTemperature();
+        UpdateAttitude(gyro_dt, prediction_gyro, observation, accel_dt);
+    }
+
+    const uint32_t now = DWT->CYCCNT;
+#ifdef INS_HOST_SYNC
+    UpdateSyncSnapshot(now, gyro_received, sample_cycles);
 #endif
-  }
-  INS_BENCH_RECORD(BenchServiceGyroTrim(gyro_received));
+    const uint32_t temperature_period = SystemCoreClock / 500U;
+    const uint32_t temperature_elapsed = now - last_temperature;
+    if (temperature_elapsed >= temperature_period) {
+        last_temperature = now - temperature_elapsed % temperature_period;
+        UpdateImuTemperature();
+    }
 }
 
 /**
@@ -1161,56 +584,40 @@ void EarthFrameToBodyFrame(const float *vecEF, float *vecBF, float *q) {
                      (0.5f - q[1] * q[1] - q[2] * q[2]) * vecEF[2]);
 }
 
-/**
- * @brief reserved.用于修正IMU安装误差与标度因数误差,即陀螺仪轴和云台轴的安装偏移
- *
- *
- * @param param IMU参数
- * @param gyro  角速度
- * @param accel 加速度
- */
-static void IMU_Param_Correction(IMU_Init_Config_s *param, float gyro[3], float accel[3]) {
-  static float lastYawOffset, lastPitchOffset, lastRollOffset;
-  static float c_11 = 1.0f, c_12, c_13, c_21, c_22 = 1.0f, c_23, c_31, c_32, c_33 = 1.0f;
-  float cosPitch, cosYaw, cosRoll, sinPitch, sinYaw, sinRoll;
+static void InitMountCorrection(const IMU_Init_Config_s *config) {
+    memcpy(mount_scale, config->scale, sizeof(mount_scale));
+    memcpy(center_offset, config->CenterOffset, sizeof(center_offset));
 
-  if (fabsf(param->Yaw - lastYawOffset) > 0.001f || fabsf(param->Pitch - lastPitchOffset) > 0.001f ||
-      fabsf(param->Roll - lastRollOffset) > 0.001f || param->flag) {
-    cosYaw = arm_cos_f32(param->Yaw / 57.295779513f);
-    cosPitch = arm_cos_f32(param->Pitch / 57.295779513f);
-    cosRoll = arm_cos_f32(param->Roll / 57.295779513f);
-    sinYaw = arm_sin_f32(param->Yaw / 57.295779513f);
-    sinPitch = arm_sin_f32(param->Pitch / 57.295779513f);
-    sinRoll = arm_sin_f32(param->Roll / 57.295779513f);
+    const float kMinMountAngleDeg = 0.001f;
+    // 沿用原启动判据：小角度默认使用单位矩阵，flag 可强制计算。
+    if (fabsf(config->Yaw) > kMinMountAngleDeg || fabsf(config->Pitch) > kMinMountAngleDeg ||
+        fabsf(config->Roll) > kMinMountAngleDeg || config->flag) {
+        const float cos_yaw = arm_cos_f32(config->Yaw / 57.295779513f);
+        const float cos_pitch = arm_cos_f32(config->Pitch / 57.295779513f);
+        const float cos_roll = arm_cos_f32(config->Roll / 57.295779513f);
+        const float sin_yaw = arm_sin_f32(config->Yaw / 57.295779513f);
+        const float sin_pitch = arm_sin_f32(config->Pitch / 57.295779513f);
+        const float sin_roll = arm_sin_f32(config->Roll / 57.295779513f);
 
-    // 1.yaw(alpha) 2.pitch(beta) 3.roll(gamma)
-    c_11 = cosYaw * cosRoll + sinYaw * sinPitch * sinRoll;
-    c_12 = cosPitch * sinYaw;
-    c_13 = cosYaw * sinRoll - cosRoll * sinYaw * sinPitch;
-    c_21 = cosYaw * sinPitch * sinRoll - cosRoll * sinYaw;
-    c_22 = cosYaw * cosPitch;
-    c_23 = -sinYaw * sinRoll - cosYaw * cosRoll * sinPitch;
-    c_31 = -cosPitch * sinRoll;
-    c_32 = sinPitch;
-    c_33 = cosPitch * cosRoll;
-    param->flag = 0;
-  }
-  float *vectors[] = {gyro, accel};
-  for (uint8_t i = 0; i < 2; ++i) {
-    float *v = vectors[i];
-    if (v != NULL) {
-      float x = v[X] * param->scale[X];
-      float y = v[Y] * param->scale[Y];
-      float z = v[Z] * param->scale[Z];
-      v[X] = c_11 * x + c_12 * y + c_13 * z;
-      v[Y] = c_21 * x + c_22 * y + c_23 * z;
-      v[Z] = c_31 * x + c_32 * y + c_33 * z;
+        mount_rotation[X][X] = cos_yaw * cos_roll + sin_yaw * sin_pitch * sin_roll;
+        mount_rotation[X][Y] = cos_pitch * sin_yaw;
+        mount_rotation[X][Z] = cos_yaw * sin_roll - cos_roll * sin_yaw * sin_pitch;
+        mount_rotation[Y][X] = cos_yaw * sin_pitch * sin_roll - cos_roll * sin_yaw;
+        mount_rotation[Y][Y] = cos_yaw * cos_pitch;
+        mount_rotation[Y][Z] = -sin_yaw * sin_roll - cos_yaw * cos_roll * sin_pitch;
+        mount_rotation[Z][X] = -cos_pitch * sin_roll;
+        mount_rotation[Z][Y] = sin_pitch;
+        mount_rotation[Z][Z] = cos_pitch * cos_roll;
     }
-  }
+}
 
-  lastYawOffset = param->Yaw;
-  lastPitchOffset = param->Pitch;
-  lastRollOffset = param->Roll;
+static void ApplyMountCorrection(float vector[3]) {
+    const float x = vector[X] * mount_scale[X];
+    const float y = vector[Y] * mount_scale[Y];
+    const float z = vector[Z] * mount_scale[Z];
+    vector[X] = mount_rotation[X][X] * x + mount_rotation[X][Y] * y + mount_rotation[X][Z] * z;
+    vector[Y] = mount_rotation[Y][X] * x + mount_rotation[Y][Y] * y + mount_rotation[Y][Z] * z;
+    vector[Z] = mount_rotation[Z][X] * x + mount_rotation[Z][Y] * y + mount_rotation[Z][Z] * z;
 }
 
 //------------------------------------functions below are not used in this
@@ -1269,6 +676,43 @@ void EularAngleToQuaternion(float Yaw, float Pitch, float Roll, float *q) {
   q[3] = cosPitch * cosRoll * sinYaw - sinPitch * sinRoll * cosYaw;
 }
 
+uint8_t INS_GetInitialAlignmentStatus(void) {
+    return initial_alignment_status;
+}
+
+#ifdef INS_HOST_SYNC
+uint8_t INS_ReadSyncSnapshot(INS_SyncSnapshot_s *snapshot) {
+    if (snapshot == NULL) {
+        return 0U;
+    }
+
+    taskENTER_CRITICAL();
+    const uint8_t ready = sync_snapshot_ready;
+    if (ready) {
+        *snapshot = sync_snapshot;
+        const uint64_t now_ticks = sync_clock_ticks + (uint32_t)(DWT->CYCCNT - sync_clock_cycles);
+        snapshot->gyro_fresh = now_ticks - snapshot->sample_ticks <= (uint32_t)(kGyroTimeout * snapshot->clock_hz);
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
+uint8_t INS_ReadSyncClock(uint64_t *ticks, uint32_t *clock_hz) {
+    if (ticks == NULL || clock_hz == NULL) {
+        return 0U;
+    }
+
+    taskENTER_CRITICAL();
+    const uint8_t ready = sync_clock_ready;
+    if (ready) {
+        *ticks = sync_clock_ticks + (uint32_t)(DWT->CYCCNT - sync_clock_cycles);
+        *clock_hz = SystemCoreClock;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
+}
+#endif
+
 uint8_t INS_GetAttitude(attitude_t *attitude) {
   if (attitude == NULL || !INS.init) {
     return 0;
@@ -1288,66 +732,3 @@ uint8_t INS_GetAttitude(attitude_t *attitude) {
 
   return 1;
 }
-
-INS_EulerFeedback_s *INS_GetEulerFeedback(void) {
-  return &control_feedback;
-}
-
-uint8_t INS_EulerControlReady(uint8_t acknowledge) {
-  taskENTER_CRITICAL();
-  if (acknowledge && control_ready) {
-    control_latched = 0;
-    control_feedback.Pitch = INS.Pitch;
-    control_feedback.YawTotalAngle = INS.YawTotalAngle;
-  }
-  uint8_t ready = control_ready && !control_latched;
-  taskEXIT_CRITICAL();
-  return ready;
-}
-
-#ifdef INS_BMI088_BENCH
-void INS_BenchRead(INS_BenchSnapshot_s *snapshot) {
-  taskENTER_CRITICAL();
-  snapshot->startup = bench_startup;
-  snapshot->gyro_trim = bench_gyro_trim;
-  snapshot->temperature = BMI088.Temperature;
-  snapshot->temperature_valid = bench_temperature_valid;
-  memcpy(snapshot->zero_offset, BMI088.GyroOffset, sizeof(snapshot->zero_offset));
-  memcpy(snapshot->gyro, INS.Gyro, sizeof(snapshot->gyro));
-  memcpy(snapshot->accel, BMI088.Accel, sizeof(snapshot->accel));
-  memcpy(snapshot->q, INS.q, sizeof(snapshot->q));
-  snapshot->Yaw = INS.Yaw;
-  snapshot->Pitch = INS.Pitch;
-  snapshot->Roll = INS.Roll;
-  memcpy(snapshot->gyro_mean_deg_s, bench_gyro_mean_deg_s, sizeof(snapshot->gyro_mean_deg_s));
-  snapshot->gyro_mean_samples = bench_gyro_mean_samples;
-  snapshot->gyro_mean_index = bench_gyro_mean_index;
-  snapshot->gyro_mean_span_cycles = bench_gyro_mean_span_cycles;
-  snapshot->gyro_mean_dropped = bench_gyro_mean_dropped;
-  snapshot->gyro_samples = gyro_input.samples;
-  snapshot->accel_samples = accel_input.samples;
-  snapshot->gyro_dropped = gyro_input.dropped;
-  snapshot->accel_dropped = accel_input.dropped;
-  snapshot->gyro_cycles = gyro_input.last_sample;
-  snapshot->accel_cycles = accel_input.last_sample;
-  IMU_QuaternionEKF_GetAccelCounts(&snapshot->accel_observations, &snapshot->accel_corrections);
-  snapshot->max_service_cycles = max_service_cycles;
-  snapshot->control_faults = control_faults;
-  snapshot->stream_fresh = gyro_input.valid && accel_input.valid && accel_fused;
-  snapshot->tracking_valid = control_ready && !control_latched;
-  snapshot->capture_state = INS_BenchCaptureState();
-  snapshot->YawTotalAngle = INS.YawTotalAngle;
-  snapshot->heater_duty_pct = 100.0f * (float)__HAL_TIM_GET_COMPARE(imu_heater_timer, kImuHeaterChannel) / IMU_HeaterPeriod();
-  snapshot->gyro_period_min_us =
-      gyro_period_min_cycles == UINT32_MAX ? 0.0f : CyclesToSeconds(gyro_period_min_cycles) * 1e6f;
-  snapshot->gyro_period_max_us = CyclesToSeconds(gyro_period_max_cycles) * 1e6f;
-  snapshot->gyro_read_latency_max_us = CyclesToSeconds(gyro_read_latency_max_cycles) * 1e6f;
-  snapshot->gyro_timing = bench_gyro_timing;
-  snapshot->gyro_timing.irq_edges = gyro_ready.sequence;
-  snapshot->accel_timing = bench_accel_timing;
-  snapshot->accel_timing.irq_edges = accel_ready.sequence;
-  snapshot->accel_pending_overflow = bench_accel_pending_overflow;
-  snapshot->accel_pending_expired = bench_accel_pending_expired;
-  taskEXIT_CRITICAL();
-}
-#endif

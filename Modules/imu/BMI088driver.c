@@ -12,9 +12,6 @@
 float BMI088_ACCEL_SEN = BMI088_ACCEL_6G_SEN;
 float BMI088_GYRO_SEN = BMI088_GYRO_2000_SEN;
 
-static uint8_t res = 0;
-static uint8_t write_reg_num = 0;
-static uint8_t error = BMI088_NO_ERROR;
 float gyroDiff[3], gNormDiff;
 
 uint8_t caliOffset = 1;
@@ -72,18 +69,23 @@ static void BMI088_read_muli_reg(uint8_t reg, uint8_t *buf, uint8_t len);
 #elif defined(BMI088_USE_IIC)
 #endif
 
-static uint8_t BMI088_Accel_Init_Table[BMI088_WRITE_ACCEL_REG_NUM][3] = {
+typedef struct {
+    uint8_t address;
+    uint8_t value;
+    uint8_t error;
+} RegisterSetting;
+
+static const RegisterSetting kAccelInitTable[BMI088_WRITE_ACCEL_REG_NUM] = {
     {BMI088_ACC_PWR_CTRL, BMI088_ACC_ENABLE_ACC_ON, BMI088_ACC_PWR_CTRL_ERROR},
     {BMI088_ACC_PWR_CONF, BMI088_ACC_PWR_ACTIVE_MODE, BMI088_ACC_PWR_CONF_ERROR},
-    {BMI088_ACC_CONF, BMI088_ACC_NORMAL | BMI088_ACC_1600_HZ | BMI088_ACC_CONF_MUST_Set, BMI088_ACC_CONF_ERROR},
+    {BMI088_ACC_CONF, BMI088_ACC_NORMAL | BMI088_ACC_800_HZ | BMI088_ACC_CONF_MUST_Set, BMI088_ACC_CONF_ERROR},
     {BMI088_ACC_RANGE, BMI088_ACC_RANGE_6G, BMI088_ACC_RANGE_ERROR},
     {BMI088_INT1_IO_CTRL, BMI088_ACC_INT1_IO_ENABLE | BMI088_ACC_INT1_GPIO_PP | BMI088_ACC_INT1_GPIO_LOW,
      BMI088_INT1_IO_CTRL_ERROR},
-    {BMI088_INT_MAP_DATA, BMI088_ACC_INT1_DRDY_INTERRUPT, BMI088_INT_MAP_DATA_ERROR}
-
+    {BMI088_INT_MAP_DATA, BMI088_ACC_INT1_DRDY_INTERRUPT, BMI088_INT_MAP_DATA_ERROR},
 };
 
-static uint8_t BMI088_Gyro_Init_Table[BMI088_WRITE_GYRO_REG_NUM][3] = {
+static const RegisterSetting kGyroInitTable[BMI088_WRITE_GYRO_REG_NUM] = {
     {BMI088_GYRO_RANGE, BMI088_GYRO_2000, BMI088_GYRO_RANGE_ERROR},
 #if BMI088_GYRO_ODR_HZ == 2000U
     {BMI088_GYRO_BANDWIDTH, BMI088_GYRO_2000_230_HZ | BMI088_GYRO_BANDWIDTH_MUST_Set, BMI088_GYRO_BANDWIDTH_ERROR},
@@ -96,8 +98,7 @@ static uint8_t BMI088_Gyro_Init_Table[BMI088_WRITE_GYRO_REG_NUM][3] = {
     {BMI088_GYRO_CTRL, BMI088_DRDY_ON, BMI088_GYRO_CTRL_ERROR},
     {BMI088_GYRO_INT3_INT4_IO_CONF, BMI088_GYRO_INT3_GPIO_PP | BMI088_GYRO_INT3_GPIO_LOW,
      BMI088_GYRO_INT3_INT4_IO_CONF_ERROR},
-    {BMI088_GYRO_INT3_INT4_IO_MAP, BMI088_GYRO_DRDY_IO_INT3, BMI088_GYRO_INT3_INT4_IO_MAP_ERROR}
-
+    {BMI088_GYRO_INT3_INT4_IO_MAP, BMI088_GYRO_DRDY_IO_INT3, BMI088_GYRO_INT3_INT4_IO_MAP_ERROR},
 };
 
 static void Calibrate_MPU_Offset(IMU_Data_t *bmi088);
@@ -106,9 +107,7 @@ uint8_t BMI088Init(SPI_HandleTypeDef *bmi088_SPI, uint8_t calibrate) {
   BMI088_SPI = bmi088_SPI;
   BMI088_ACCEL_NS_H();
   BMI088_GYRO_NS_H();
-  error = BMI088_NO_ERROR;
-
-  error |= bmi088_accel_init();
+  uint8_t error = bmi088_accel_init();
   error |= bmi088_gyro_init();
   if (calibrate)
     Calibrate_MPU_Offset(&BMI088);
@@ -249,47 +248,50 @@ void Calibrate_MPU_Offset(IMU_Data_t *bmi088) {
 }
 
 uint8_t bmi088_accel_init(void) {
+  uint8_t register_value;
   // check commiunication
-  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
+  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, register_value);
   DWT_Delay(0.001);
-  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
+  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, register_value);
   DWT_Delay(0.001);
   // accel software reset
   BMI088_accel_write_single_reg(BMI088_ACC_SOFTRESET, BMI088_ACC_SOFTRESET_VALUE);
   // HAL_Delay(BMI088_LONG_DELAY_TIME);
   DWT_Delay(0.08);
   // check commiunication is normal after reset
-  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
+  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, register_value);
   DWT_Delay(0.001);
-  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
+  BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, register_value);
   DWT_Delay(0.001);
 
   // check the "who am I"
-  if (res != BMI088_ACC_CHIP_ID_VALUE) {
+  if (register_value != BMI088_ACC_CHIP_ID_VALUE) {
     LOGERROR("[bmi088] Can not read bmi088 acc chip id");
     return BMI088_NO_SENSOR;
   }
 
   // set accel sonsor config and check
-  for (write_reg_num = 0; write_reg_num < BMI088_WRITE_ACCEL_REG_NUM; write_reg_num++) {
-    BMI088_accel_write_single_reg(BMI088_Accel_Init_Table[write_reg_num][0], BMI088_Accel_Init_Table[write_reg_num][1]);
+  for (uint8_t i = 0; i < BMI088_WRITE_ACCEL_REG_NUM; ++i) {
+    const RegisterSetting *setting = &kAccelInitTable[i];
+    BMI088_accel_write_single_reg(setting->address, setting->value);
     DWT_Delay(0.001);
 
-    BMI088_accel_read_single_reg(BMI088_Accel_Init_Table[write_reg_num][0], res);
+    BMI088_accel_read_single_reg(setting->address, register_value);
     DWT_Delay(0.001);
 
-    if (res != BMI088_Accel_Init_Table[write_reg_num][1]) {
-      return BMI088_Accel_Init_Table[write_reg_num][2];
+    if (register_value != setting->value) {
+      return setting->error;
     }
   }
   return BMI088_NO_ERROR;
 }
 
 uint8_t bmi088_gyro_init(void) {
+  uint8_t register_value;
   // check commiunication
-  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
+  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, register_value);
   DWT_Delay(0.001);
-  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
+  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, register_value);
   DWT_Delay(0.001);
 
   // reset the gyro sensor
@@ -297,27 +299,28 @@ uint8_t bmi088_gyro_init(void) {
   // HAL_Delay(BMI088_LONG_DELAY_TIME);
   DWT_Delay(0.08);
   // check commiunication is normal after reset
-  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
+  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, register_value);
   DWT_Delay(0.001);
-  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
+  BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, register_value);
   DWT_Delay(0.001);
 
   // check the "who am I"
-  if (res != BMI088_GYRO_CHIP_ID_VALUE) {
+  if (register_value != BMI088_GYRO_CHIP_ID_VALUE) {
     LOGERROR("[bmi088] Can not read bmi088 gyro chip id");
     return BMI088_NO_SENSOR;
   }
 
   // set gyro sonsor config and check
-  for (write_reg_num = 0; write_reg_num < BMI088_WRITE_GYRO_REG_NUM; write_reg_num++) {
-    BMI088_gyro_write_single_reg(BMI088_Gyro_Init_Table[write_reg_num][0], BMI088_Gyro_Init_Table[write_reg_num][1]);
+  for (uint8_t i = 0; i < BMI088_WRITE_GYRO_REG_NUM; ++i) {
+    const RegisterSetting *setting = &kGyroInitTable[i];
+    BMI088_gyro_write_single_reg(setting->address, setting->value);
     DWT_Delay(0.001);
 
-    BMI088_gyro_read_single_reg(BMI088_Gyro_Init_Table[write_reg_num][0], res);
+    BMI088_gyro_read_single_reg(setting->address, register_value);
     DWT_Delay(0.001);
 
-    if (res != BMI088_Gyro_Init_Table[write_reg_num][1]) {
-      return BMI088_Gyro_Init_Table[write_reg_num][2];
+    if (register_value != setting->value) {
+      return setting->error;
     }
   }
 

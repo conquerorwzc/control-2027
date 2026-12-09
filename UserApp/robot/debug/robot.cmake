@@ -1,21 +1,21 @@
-set(MCU_TYPE "stm32-f4")
-# 选择调试项目，只启用一条 DEBUG_ROBOT_TEST 配置。
-set(DEBUG_ROBOT_TEST "bmi088")
-# set(DEBUG_ROBOT_TEST "hi05")
-include_directories(${CMAKE_CURRENT_LIST_DIR})
+# Set the type of chassis, gimbal and shooter modules for infantry robot
+set(CHASSIS_TYPE chassis_mecanum)
+set(GIMBAL_TYPE gimbal_standard)
+set(SHOOT_TYPE shoot_standard)
+add_compile_definitions(FRICTION_NUM=3)
+# Include directories for header file searching
+include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
+include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/shoot/${SHOOT_TYPE})
+include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE})
+include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE})
 
-if(DEBUG_ROBOT_TEST STREQUAL "bmi088")
-    add_compile_definitions(INS_BMI088_BENCH)
-    # 20 秒用原上电流程，200/320 秒用长标定温稳门限。
-    set(BMI088_BENCH_ZERO_SECONDS 320)
-    if(BMI088_BENCH_ZERO_SECONDS MATCHES "^(200|320)$")
-        add_compile_definitions(INS_BMI088_BENCH_LONG_ZERO=${BMI088_BENCH_ZERO_SECONDS})
-    elseif(NOT BMI088_BENCH_ZERO_SECONDS STREQUAL "20")
-        message(FATAL_ERROR "BMI088_BENCH_ZERO_SECONDS must be 20, 200, or 320")
-    endif()
-    list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/bmi088_test.c")
-elseif(DEBUG_ROBOT_TEST STREQUAL "hi05")
-    list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/robot.c")
-else()
-    message(FATAL_ERROR "Unknown DEBUG_ROBOT_TEST '${DEBUG_ROBOT_TEST}': expected bmi088 or hi05")
-endif()
+# Define source files for the robot application
+file(GLOB ROBOT_SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/*.c"
+        "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/${CHASSIS_TYPE}/*.c"
+        "${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE}/*.c"
+        "${CMAKE_SOURCE_DIR}/UserApp/components/shoot/${SHOOT_TYPE}/*.c"
+)
+
+# Add the robot source files to the global SOURCES list
+list(APPEND SOURCES ${ROBOT_SOURCES})
