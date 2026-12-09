@@ -14,8 +14,9 @@
 #define CHASSIS_STICK_DEADBAND 50.0f
 #define CHASSIS_STICK_FULL_SCALE 660.0f
 /* 小陀螺自转速度：wz 指令单位与满杆一致(42×660)，拨到 ROTATE 档即按此值固定自转，
- * 平移仍由左摇杆决定。转得太慢/太快改这里。 */
-#define CHASSIS_ROTATE_WZ 5000.0f
+ * 平移仍由左摇杆决定。拨轮向左为反向同速。转得太慢/太快改这里。
+ * 5000 → 15000：乘三（原值约半杆自转，现在接近满杆 54%）。 */
+#define CHASSIS_ROTATE_WZ 15000.0f
 /* 跟随前馈增益：wz 指令 / (云台头部角速度 rad/s)。
  * 标定方法见下方 CalcFollowFeedforwardGain() 注释；先置 0（关闭），标定后再填。 */
 #define CHASSIS_FOLLOW_FF_GAIN 0.0f
