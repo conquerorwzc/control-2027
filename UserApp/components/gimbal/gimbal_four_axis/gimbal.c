@@ -827,6 +827,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
         &gimbal->big_yaw_feedforward.friction_torque_nm;
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
 #else
+    // 锁定模式使用独立参数，仍由 DM 驱动执行原有位置/速度串级闭环。
+    PIDInit(&gimbal->big_yaw_motor->motor_controller.angle_PID,
+            &gimbal_init_config->big_yaw_lock_angle_PID);
+    PIDInit(&gimbal->big_yaw_motor->motor_controller.speed_PID,
+            &gimbal_init_config->big_yaw_lock_speed_PID);
     // 固定模式保留编码器角度/速度闭环，但不接入任何大 Yaw 运动前馈。
     gimbal->big_yaw_motor->motor_settings.feedforward_flag &=
         ~(SPEED_FEEDFORWARD | CURRENT_FEEDFORWARD);

@@ -170,6 +170,8 @@ typedef struct {
     Motor_Init_Config_s small_yaw_motor_config;    // DM-J4310
     Motor_Init_Config_s big_pitch_motor_config;    // DM-J4310
     Motor_Init_Config_s small_pitch_motor_config;  // DM-J4310
+    PID_Init_Config_s big_yaw_lock_angle_PID;      // 锁大 Yaw 专用位置环：rad -> rad/s
+    PID_Init_Config_s big_yaw_lock_speed_PID;      // 锁大 Yaw 专用速度环：rad/s -> N*m
     IMU_Init_Config_s imu_init_config;  // IMU 安装在枪口/小 Pitch 上，用于绝对姿态反馈
     BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
