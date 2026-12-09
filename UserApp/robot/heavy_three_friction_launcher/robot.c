@@ -95,7 +95,7 @@ static void RemoteControlSet(void) {
   }
 
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-  gimbal_ctrl_cmd->yaw += (-0.004f) * (float)rc_data[TEMP].rc.rocker_r_;
+  gimbal_ctrl_cmd->yaw += (-0.0002f) * (float)rc_data[TEMP].rc.rocker_r_;
   gimbal_ctrl_cmd->pitch += (-0.00014f)   * (float)rc_data[TEMP].rc.rocker_r1;
 
   if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
@@ -282,7 +282,9 @@ void RobotTask() {
    * 保证上电顺序怎么变(板子先上电/电机后上电)都能激活 */
   if (robot != NULL && robot->gimbal != NULL && robot->gimbal->pitch_motor != NULL) {
     static uint32_t pitch_en_cnt = 0;
-    if (robot->gimbal->pitch_motor->measure.state != 1u && (++pitch_en_cnt % 500u) == 0u) {
+    if (robot->gimbal->pitch_motor->measure.state == 0u &&
+        robot->gimbal->pitch_motor->stop_flag == MOTOR_ENALBED &&
+        (++pitch_en_cnt % 500u) == 0u) {
       DMMotorReEnable(robot->gimbal->pitch_motor);
     }
   }

@@ -70,6 +70,8 @@ typedef struct {
   DaemonInstance* daemon;
   uint32_t feed_cnt;
   float dt;
+  volatile uint8_t recover_pending;  // 1=等待反馈，2=反馈恢复后待清错并使能
+  volatile uint8_t recover_step;     // 1=已清错，2=下一周期使能
 } DMMotorInstance;
 
 typedef enum {
@@ -93,6 +95,18 @@ void DMMotorReEnable(DMMotorInstance* motor);
 void DMMotorStop(DMMotorInstance* motor);
 
 void DMMotorCaliEncoder(DMMotorInstance* motor);
+
+/**
+ * @brief 发送 0xFB 清除电机错误，并保持零力矩
+ * @note 该函数只清错，不自动重新使能；确认通信和机械安全后再调用
+ *       DMMotorReEnable() 或 DMMotorRecover()。
+ */
+void DMMotorClearError(DMMotorInstance* motor);
+
+/**
+ * @brief 清除错误后重新使能；用于人工确认后的恢复流程
+ */
+void DMMotorRecover(DMMotorInstance* motor);
 
 void DMMotorSetPIDRef(DMMotorInstance* motor, float pid_ref);
 

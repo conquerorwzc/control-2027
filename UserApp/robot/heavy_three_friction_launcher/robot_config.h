@@ -133,25 +133,25 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 0.5f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
-                            .Ki = 0.0f,
-                            .Kd = 0.04f,
+                            .Kp = 0.25f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
+                            .Ki = 0.1f,
+                            .Kd = 0.00f,
                             .DeadBand = 0.1f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 1.0f,
+                            .IntegralLimit = 3.0f,
                             .MaxOut = 5.0f,  // rad/s, 约 57°/s
                         },
                     .speed_PID =
                         {
-                            .Kp = -0.3f,
-                            .Ki = -0.6f,  // N·m per (rad/s)/s
+                            .Kp = -0.5f,
+                            .Ki = -0.005f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                            .IntegralLimit = 1.0f,  // N·m
-                            .MaxOut = 24.0f,
+                            .IntegralLimit = 0.1f,  // N·m
+                            .MaxOut = 4.0f,
                         },
                 },
-            .motor_type = J4340,
+            .motor_type = J4310,
             .can_init_config =
                 {
                     .can_handle = DM_PITCH_CAN,
@@ -167,7 +167,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .flag = 1,
         .scale = {1.0f, 1.0f, 1.0f},
         .offset_flag = 1,
-        .GyroOffset = {0.00940373261f, -0.00154398906f, 0.00255726255f},
+        .GyroOffset = {0.00140422571f, -0.000411619054f, 0.00221936149f},
         .Yaw = 0.0f,
         .Pitch = 0.0f,
         .Roll = 0.0f,

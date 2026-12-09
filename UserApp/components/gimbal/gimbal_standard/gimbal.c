@@ -61,8 +61,8 @@ static float GetPitchGravityFeedforward(void) {
    */
   float th = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   float wref = gimbal->pitch_motor->motor_controller.speed_PID.Ref;
-  float g = -2.937f * arm_sin_f32(th) + 0.662f;
-  float f = -0.513f * arm_sin_f32(th) + 0.976f;
+  float g = -2.937f * arm_sin_f32(th) + 0.262f;
+  float f = -0.513f * arm_sin_f32(th) + 0.276f;
   float k = wref / 0.05f;
   if (k > 1.0f) k = 1.0f;
   if (k < -1.0f) k = -1.0f;
@@ -70,7 +70,7 @@ static float GetPitchGravityFeedforward(void) {
    * 只有摩擦项要反号(速度环输出的符号跟着坐标系翻了): tau = g - f*k */
   float ff = g - f * k;
   /* 上升段(k<0, 物理向上)前馈再多给 1.8 N·m, 补偿上行阻力 */
-  if (k < 0.0f) ff += 1.8f;
+  if (k < 0.0f) ff += 0.01f;
   return ff;
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
@@ -129,7 +129,9 @@ void GimbalTask() {
    * 与云台是否使能无关, 这样上电顺序怎么变都能激活 */
   {
     static uint32_t dm_enable_cnt = 0;
-    if (gimbal->pitch_motor->measure.state == 0u && (++dm_enable_cnt % 500u) == 0u) {
+    if (gimbal->pitch_motor->measure.state == 0u &&
+        gimbal->pitch_motor->stop_flag == MOTOR_ENALBED &&
+        (++dm_enable_cnt % 500u) == 0u) {
       DMMotorReEnable(gimbal->pitch_motor);
     }
   }

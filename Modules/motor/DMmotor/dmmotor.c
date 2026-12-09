@@ -108,21 +108,46 @@ static void DMMotorDecode(CANInstance* motor_can) {
     measure->total_round++;
   measure->total_angle = measure->total_round * 2.0f * 12.5f + measure->position;
 
-  if (measure->state != 0) {
-    DaemonReload(motor->daemon);
+  /* 只要收到一帧反馈就喂狗；state=0 只表示失能，不代表通信离线。 */
+  DaemonReload(motor->daemon);
+  if (motor->recover_pending == 1u) {
+    motor->recover_pending = 2u;
   }
 }
 
-// todo: 会跟控制抢，有概率控不了电机
 static void DMMotorLostCallback(void* motor_ptr) {
-  DMMotorSetMode(DM_CMD_MOTOR_MODE, motor_ptr);
-  osDelay(100);
-  // DWT_Delay(0.0001f);
+  DMMotorInstance* motor = (DMMotorInstance*)motor_ptr;
+  if (motor == NULL) return;
+
+  /* 超时只做安全停机并锁存，不能在这里反复清错/使能。 */
+  motor->stop_flag = MOTOR_STOP;
+  motor->motor_controller.final_output = 0.0f;
+  motor->recover_pending = 1u;
+  motor->recover_step = 0u;
 }
 
 void DMMotorCaliEncoder(DMMotorInstance* motor) {
   DMMotorSetMode(DM_CMD_ZERO_POSITION, motor);
   DWT_Delay(0.3);
+}
+
+void DMMotorClearError(DMMotorInstance* motor) {
+  if (motor == NULL) return;
+
+  /* 清错期间先撤销力矩，避免故障恢复瞬间继续出力。 */
+  motor->stop_flag = MOTOR_STOP;
+  motor->motor_controller.final_output = 0.0f;
+  motor->recover_pending = 0u;
+  motor->recover_step = 0u;
+  DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
+}
+
+void DMMotorRecover(DMMotorInstance* motor) {
+  if (motor == NULL) return;
+
+  DMMotorClearError(motor);
+  DWT_Delay(0.01f);
+  DMMotorReEnable(motor);
 }
 
 DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config) {
@@ -145,7 +170,7 @@ DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config) {
   Daemon_Init_Config_s conf = {
       .callback = DMMotorLostCallback,
       .owner_id = motor,
-      .reload_count = 10,
+      .reload_count = 5,  // DaemonTask 100Hz，约 50ms
   };
   motor->daemon = DaemonRegister(&conf);
 
@@ -227,9 +252,22 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
   DM_Motor_Send_s motor_send_mailbox;
 
   while (1) {
-    /* 必须经过的路径: 每 500ms 检查一次, 不在使能态(ERR!=1)就补发 0xFC,
-     * 这样电机比板子后上电也能被激活 */
-    if ((++enable_tick % 500u) == 0u && motor->measure.state != 1u) {
+    /* 超时后等反馈恢复，再严格按 0xFB -> 0xFC 的顺序恢复。 */
+    if (motor->recover_pending == 2u) {
+      motor->recover_pending = 0u;
+      motor->recover_step = 1u;
+      DMMotorSetMode(DM_CMD_CLEAR_ERROR, motor);
+    } else if (motor->recover_step == 1u) {
+      motor->recover_step = 2u;
+    } else if (motor->recover_step == 2u) {
+      motor->recover_step = 0u;
+      DMMotorReEnable(motor);
+    }
+
+    /* 上电后如果仍失能，且没有因超时/故障锁存，则每 500ms 补发一次 0xFC。 */
+    if ((++enable_tick % 500u) == 0u &&
+        motor->measure.state == 0u &&
+        motor->stop_flag == MOTOR_ENALBED) {
       DMMotorSetMode(DM_CMD_MOTOR_MODE, motor);
     }
     set = motor->motor_controller.final_output;
