@@ -84,4 +84,11 @@ void CANSetDLC(CANInstance *_instance, uint8_t length);
  */
 uint8_t CANTransmit(CANInstance *_instance, float timeout);
 
+/**
+ * @brief 检查并恢复处于 bus-off 的 CAN 控制器。
+ *        需在任务上下文周期调用(建议 daemon 任务 100Hz),内部限频。
+ *        H7 的 FDCAN 不会自动恢复 bus-off;F4 的 bxCAN 已开启 ABOM,为空实现。
+ */
+void CANServiceRecover(void);
+
 #endif

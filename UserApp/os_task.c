@@ -23,6 +23,7 @@
 // module
 #include "dmmotor.h"
 // bsp
+#include "bsp_can.h"
 #include "bsp_init.h"
 
 osThreadId motorTaskHandle;
@@ -77,6 +78,7 @@ __attribute__((noreturn)) void StartDAEMONTASK(void const *argument) {
     // 100Hz
     daemon_start = DWT_GetTimeline_ms();
     DaemonTask();
+    CANServiceRecover();  // 100Hz 检查 bus-off,恢复 FDCAN
     BuzzerTask();
     daemon_dt = DWT_GetTimeline_ms() - daemon_start;
     if (daemon_dt > 10) LOGERROR("[freeRTOS] Daemon Task is being DELAY! dt = [%f]", &daemon_dt);

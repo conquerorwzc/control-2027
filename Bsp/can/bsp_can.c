@@ -301,6 +301,48 @@ void CANSetDLC(CANInstance *_instance, uint8_t length) {
 #endif
 }
 
+/**
+ * @brief 周期检查 FDCAN bus-off 并尝试恢复,由 daemon 任务(100Hz)调用。
+ *
+ * @note  M_CAN 进入 bus-off 后由硬件自动置 INIT=1 并停止收发,且不会自动恢复。
+ *        必须由软件清 INIT 才会启动恢复序列(等待 128 次连续 11 位隐性位),
+ *        恢复完成后 BO/INIT 由硬件清零。这里只碰寄存器,不改 HAL 的 State,
+ *        因为在 bus-off 期间 HAL 仍认为控制器处于 BUSY(已 Start)状态。
+ *        不要改用 HAL_FDCAN_Start():它要求 State==READY,且不等待恢复完成。
+ */
+void CANServiceRecover(void) {
+#ifdef STM32H723xx
+  static const float kRetryMs = 100.0f;  // 恢复尝试间隔
+  static const float kLogMs = 1000.0f;   // 日志间隔,避免持续 bus-off 时刷屏
+  static float last_try_ms[DEVICE_CAN_CNT] = {0};
+  static float last_log_ms[DEVICE_CAN_CNT] = {0};
+  FDCAN_HandleTypeDef *const handles[DEVICE_CAN_CNT] = {&hfdcan1, &hfdcan2, &hfdcan3};
+
+  const float now = DWT_GetTimeline_ms();
+  for (uint8_t i = 0; i < DEVICE_CAN_CNT; ++i) {
+    FDCAN_HandleTypeDef *h = handles[i];
+    if (h == NULL || h->Instance == NULL) continue;
+    // 只处理已经 Start 过的控制器(HAL_FDCAN_Start 会把 State 置为 BUSY)
+    if (h->State != HAL_FDCAN_STATE_BUSY) continue;
+    if ((h->Instance->PSR & FDCAN_PSR_BO) == 0U) continue;  // 不在 bus-off
+    if (now - last_try_ms[i] < kRetryMs) continue;
+    last_try_ms[i] = now;
+
+    CLEAR_BIT(h->Instance->CCCR, FDCAN_CCCR_INIT);  // 启动 bus-off 恢复序列
+
+    if (now - last_log_ms[i] >= kLogMs) {
+      last_log_ms[i] = now;
+      const uint32_t ecr = h->Instance->ECR;
+      LOGWARNING("[bsp_can] FDCAN%u bus-off, retry recovery. TEC=%lu REC=%lu",
+                 (unsigned)(i + 1U), (unsigned long)(ecr & FDCAN_ECR_TEC),
+                 (unsigned long)((ecr & FDCAN_ECR_REC) >> FDCAN_ECR_REC_Pos));
+    }
+  }
+#elifdef STM32F407xx
+  // bxCAN 在 can.c 中已设 AutoBusOff=ENABLE,硬件自动恢复 bus-off,无需软件处理
+#endif
+}
+
 /* -----------------------belows are callback definitions--------------------------*/
 
 // 对于FDCAN，回调函数和处理方式完全不同，因此直接用两套逻辑处理
