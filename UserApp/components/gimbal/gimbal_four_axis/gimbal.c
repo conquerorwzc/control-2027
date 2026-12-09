@@ -28,7 +28,6 @@ static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有�
 static const float kBigYawTargetGapMaxDeg = 90.0f;
 static const float kBigYawStallGapDeg = 25.0f;
 static const float kBigYawStallTimeoutMs = 300.0f;
-static const float kBigYawTravelMarginDeg = 2.0f;
 static uint8_t big_yaw_guard_fault;              // 1 = 已判堵转并停机
 static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
 static float big_yaw_hold_rad;  // 本次使能时记录的大 Yaw 保持角度，单位 rad
@@ -533,29 +532,9 @@ static void __attribute__((optimize("no-finite-math-only"))) ControlBigYawVirtua
         big_yaw_virtual_armed = 1U;
     }
 
-    const float joint_offset_rad = imu->joint_rad - big_yaw_hold_rad;
-    if (fabsf(joint_offset_rad) > kBigYawStallGapDeg * DEGREE_2_RAD) {
-        big_yaw_guard_fault = 1U;
-        DMMotorStop(motor);
-        ResetController(&motor->motor_controller);
-        LOGERROR("[gimbal] big yaw exceeded encoder travel window");
-        return;
-    }
-
-    // 保留使能位置的 25° 保护，目标限制在 ±23°，给制动留出余量。
-    const float soft_travel_deg = kBigYawStallGapDeg - kBigYawTravelMarginDeg;
-    const float hold_yaw_deg = imu->YawTotalAngle - imu->config.motor_yaw_direction * joint_offset_rad * RAD_2_DEGREE;
-    const AxisLimit_Config_s *small_limit = &gimbal->small_yaw_limit;
-    const float small_limit_a_deg =
-        small_limit->direction * (small_limit->min_rad - imu->config.small_yaw_center_rad) * RAD_2_DEGREE;
-    const float small_limit_b_deg =
-        small_limit->direction * (small_limit->max_rad - imu->config.small_yaw_center_rad) * RAD_2_DEGREE;
-    const float request_deg = ClampFloat(gimbal_ctrl_cmd->yaw,
-        hold_yaw_deg - soft_travel_deg + fminf(small_limit_a_deg, small_limit_b_deg),
-        hold_yaw_deg + soft_travel_deg + fmaxf(small_limit_a_deg, small_limit_b_deg));
-    gimbal_ctrl_cmd->yaw = request_deg;
-    const float target_deg = imu->config.motor_yaw_direction *
-        ClampFloat(request_deg, hold_yaw_deg - soft_travel_deg, hold_yaw_deg + soft_travel_deg);
+    // 大 Yaw 直接跟随世界航向，不做相对使能位置的 ±23° 行程钳位，也不用编码器
+    // 行程窗口判堵转：IMU YawTotalAngle 与遥控目标都是连续量，可 360° 多圈旋转。
+    const float target_deg = imu->config.motor_yaw_direction * gimbal_ctrl_cmd->yaw;
     gimbal_ctrl_cmd->big_yaw = target_deg;
     DMMotorSetPIDRef(motor, target_deg);
     DMMotorEnable(motor);

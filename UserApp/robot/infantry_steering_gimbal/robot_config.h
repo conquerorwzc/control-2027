@@ -171,7 +171,7 @@ static Shoot_Init_Config_s shoot_init_config = {
 
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
-| 大 Yaw：DM-J4310 | 虚拟 IMU 累计航向，deg（编码器模式为 rad） | 电机速度，rad/s | DM 力矩指令 |
+| 大 Yaw：DM-J4310 | 虚拟 IMU 累计航向，deg | 电机速度，rad/s | DM 力矩指令 |
 | 大 Pitch：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
 | 小 Yaw：DM-J4310 | IMU 累计 Yaw，° | `Gyro[2]`，rad/s | DM 力矩指令，N*m |
 | 小 Pitch：DM-J4310 | IMU Pitch，° | `Gyro[0]`，rad/s | DM 力矩指令 |
@@ -366,27 +366,26 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
         },
-    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用，不影响正常联动参数。
-    // 初值与原大 Yaw 串级环一致，锁定硬度与阻尼在此单独整定。
+    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用。
     .big_yaw_lock_angle_PID =
         {
             .Kp = 20.0f,                    // 1/s，角度误差(rad)到目标速度(rad/s)
-            .Ki = 0.0f,                     // 1/s^2，角度误差积分增益
-            .Kd = 0.0f,                     // 无量纲，角度误差微分增益
-            .DeadBand = 0.0f,               // rad，角度误差死区
-            .MaxOut = 25.0f,                // rad/s，目标速度限幅
-            .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
+            .Ki = 0.0f,
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 25.0f,
+            .IntegralLimit = 0.15f,
             .Improve = PID_Integral_Limit,
         },
     .big_yaw_lock_speed_PID =
         {
-            .Kp = 0.6f,                     // N*m/(rad/s)，速度误差到力矩的比例增益
-            .Ki = 10.0f,                    // N*m/rad，速度误差积分增益
-            .Kd = 0.0f,                     // N*m/(rad/s^2)，速度误差微分增益
-            .DeadBand = 0.0f,               // rad/s，速度误差死区
-            .MaxOut = 7.0f,                 // N*m，输出力矩限幅
-            .IntegralLimit = 0.1f,          // N*m，积分输出限幅
-            .Output_LPF_RC = 0.002f,        // s，输出低通滤波时间常数
+            .Kp = 0.6f,
+            .Ki = 10.0f,
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 7.0f,
+            .IntegralLimit = 0.1f,
+            .Output_LPF_RC = 0.002f,
             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
         },
 };

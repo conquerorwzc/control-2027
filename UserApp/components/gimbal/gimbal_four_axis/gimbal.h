@@ -3,8 +3,8 @@
 #include "dmmotor.h"
 #include "ins_task.h"
 
-// 1：锁定大 Yaw；0：正常联动。
-#define BIG_YAW_LOCK_ENABLE 1
+// 哨兵编码器控制路径：1 = 锁定大 Yaw，0 = 正常联动。
+#define BIG_YAW_LOCK_ENABLE 0
 
 // 大 Pitch 电机反馈坐标中的标定目标，单位 rad；须确认安装零位、方向和传动比。
 #ifndef PI
