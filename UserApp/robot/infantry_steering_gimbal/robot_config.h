@@ -14,8 +14,8 @@
 
 // ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-//   2026-12-09 正对位置实测 total_angle = -0.516326904 rad，换算 -29.5834°。
-#define ALIGN_DEG (-29.5834f)
+//   2026-12-11 重新实测 total_angle = -1.1556797 rad，换算 -66.2156°。
+#define ALIGN_DEG (-66.2156f)
 #define BIG_YAW_VIRTUAL_IMU_ENABLE 1
 #define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
 
@@ -267,7 +267,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
-            .tx_period_ms = 2,  // CAN1 负载高，大 Yaw 降到 500 Hz
+            .tx_period_ms = 5,  // 大 Yaw 降到 200 Hz，给 CAN1 让出带宽
             .controller_param_init_config =
                 {
 
