@@ -27,8 +27,13 @@
  * 所以 GAIN 的单位是 rad/s per wz 单位，只能实测标定；SIGN 决定方向。
  * 标定：小陀螺档让车转，GAIN 从 0 逐步加到 0.001~0.002，直到大 Yaw 不再被带偏；
  *       若大 Yaw 反而朝同一方向越跑越远，把 SIGN 取负。 */
-#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0f
+#define BIG_YAW_CHASSIS_SPIN_FF_GAIN +1.0f
 #define BIG_YAW_CHASSIS_SPIN_FF_SIGN (+1.0f)
+
+/* 水平档小 Yaw 保持中位：1 = 水平档把小 Yaw 目标取成虚拟 IMU 角，使关节回到中位，
+ * 水平档的瞄准由大 Yaw 单独完成（精度只靠大 Yaw）；0 = 两轴共同瞄准（原行为）。
+ * 竖直档不受影响，仍按操作手 yaw 目标双轴瞄准。 */
+#define YAW_CENTER_IN_HORIZONTAL 1
 
 /* 小 Pitch 反馈源选择（诊断开关）
  * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
@@ -84,6 +89,8 @@ typedef struct {
     // 固定幅值摩擦前馈方向：-1/0/+1，由机器人层按跟随目标的运动方向每个周期给出。
     // 0 表示目标静止，不补偿。
     int8_t big_yaw_friction_dir;
+    // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
+    uint8_t pitch_hold_active;
 } Gimbal_Ctrl_Cmd_s;
 /* 重力补偿极性定义
  *      o--------o---------Δ

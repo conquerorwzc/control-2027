@@ -39,31 +39,37 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
     return small_yaw_deg - ALIGN_DEG;
 }
 
-/* ---- 大 Pitch 折下流程 ----
- * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。从垂直档切到水平档时不能直接折下：
- *   1) 水平档摩擦轮会蹭到底盘，必须先关闭；
- *   2) 小 Pitch 没回到平视（IMU Pitch = 0）时大 Pitch 折下会扫到机构，要先回正。
- * 因此右上档分三步：关摩擦轮 -> 等小 Pitch 回平视并静止 -> 大 Pitch 折到水平。
- * 摩擦轮转速反馈异常时靠超时放行，避免永远折不下来；小 Pitch 未回正则一直保持在垂直档，
- * 宁可不折也不碰撞。 */
+/* ---- 大 Pitch 折叠流程 ----
+ * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。大小 Pitch 同时动作：
+ *   竖 -> 平：① 小 Pitch -> 让位角 与 大 Pitch 折下 同时开始
+ *              ② 大 Pitch 到位后，小 Pitch -> 0
+ *   平 -> 竖：① 小 Pitch -> 让位角 与 大 Pitch 抬起 同时开始
+ *              ② 小 Pitch -> 0
+ * kFoldBigDelayMs 可给大 Pitch 加一点延迟（默认 0 = 完全同时）。
+ * 折叠期间 pitch_hold_active = 1，禁止 HoldPitchTargetLevel() 把目标改成 0。
+ * 大 Pitch 超时未到位则结束流程、保持当前姿态。 */
 typedef enum {
-    BIG_PITCH_FOLD_VERTICAL = 0,  // 垂直档
-    BIG_PITCH_FOLD_PREPARE,       // 折下准备：摩擦轮已关，等小 Pitch 回平视
-    BIG_PITCH_FOLD_HORIZONTAL,    // 水平档
-} BigPitchFoldState_e;
+    FOLD_IDLE = 0,     // 稳定姿态，由 fold_pose 记录
+    FOLD_DOWN,         // 竖->平：大 Pitch 折下 + 小 Pitch 同时到让位角
+    FOLD_DOWN_LOWER,   // 竖->平：小 Pitch 回 0
+    FOLD_UP,           // 平->竖：大 Pitch 抬起 + 小 Pitch 同时到让位角
+    FOLD_UP_LOWER,     // 平->竖：小 Pitch 回 0
+} FoldState_e;
 
-static BigPitchFoldState_e big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
-static float big_pitch_fold_start_ms;
+static FoldState_e fold_state = FOLD_IDLE;
+static Gimbal_Big_Pitch_Pose_e fold_pose = GIMBAL_BIG_PITCH_VERTICAL;  // 当前稳定姿态
+static float fold_stage_start_ms;
 
-static const float kSmallPitchLevelTolDeg = 2.0f;        // 平视到位容差，deg
-static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 平视静止判定，rad/s
-static const float kFrictionStoppedAps = 1500.0f;        // 摩擦轮视为停转的转速，度/秒（转子侧）
-static const float kFrictionStopTimeoutMs = 5000.0f;     // 摩擦轮反馈异常时的放行超时，ms
+static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
+static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
+static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
+static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
+static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让位动作的延迟，0 = 完全同时
+static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
+static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 
-// 枪口 IMU 已初始化、小 Pitch 无硬限位故障，且实测已到平视并基本静止。
-// 直接读 IMU，与水平档 HoldPitchTargetLevel() 的 0° 目标同一坐标；云台失能期间
-// small_pitch_feedback 不刷新，用它会误判。
-static uint8_t SmallPitchAtLevel(void)
+// 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
+static uint8_t SmallPitchReady(void)
 {
     const GimbalInstance *gimbal = robot->gimbal;
     const INS_t *imu = gimbal->gimbal_IMU_data;
@@ -71,40 +77,94 @@ static uint8_t SmallPitchAtLevel(void)
     if (imu == NULL || !imu->init || motor == NULL || !DaemonIsOnline(motor->daemon) ||
         !(motor->dt > 0.0f) || gimbal->small_pitch_hard_fault != AXIS_LIMIT_OK)
         return 0;
-    return fabsf(imu->PitchTotalAngle) <= kSmallPitchLevelTolDeg &&
-           fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
-}
-
-// 三只摩擦轮都认为停转；反馈离线时保留最后转速，由超时兜底。
-static uint8_t FrictionWheelsStopped(void)
-{
-    for (int i = 0; i < FRICTION_NUM; ++i) {
-        const DJIMotorInstance *motor = robot->shoot->friction_motor[i];
-        if (motor != NULL && fabsf(motor->measure.speed_aps) > kFrictionStoppedAps)
-            return 0;
-    }
     return 1;
 }
 
-// 右上水平档每周期调用：维护“关摩擦轮 -> 小 Pitch 回平视 -> 大 Pitch 折下”的顺序。
-static void UpdateHorizontalPose(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+// 枪口 IMU 俯仰接近 target_deg，且基本静止。
+static uint8_t SmallPitchNearDeg(float target_deg)
 {
-    switch (big_pitch_fold_state) {
-    case BIG_PITCH_FOLD_VERTICAL:
-        big_pitch_fold_start_ms = DWT_GetTimeline_ms();
-        big_pitch_fold_state = BIG_PITCH_FOLD_PREPARE;
-        /* fall through */
-    case BIG_PITCH_FOLD_PREPARE:
-        // 大 Pitch 保持垂直，小 Pitch 目标回到平视。
-        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_VERTICAL;
+    if (!SmallPitchReady())
+        return 0;
+    const INS_t *imu = robot->gimbal->gimbal_IMU_data;
+    return fabsf(imu->PitchTotalAngle - target_deg) <= kSmallPitchLevelTolDeg &&
+           fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
+}
+
+// 大 Pitch 实测接近某个姿态的编码器目标。
+static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
+{
+    const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
+    if (motor == NULL || !(motor->dt > 0.0f))
+        return 0;
+    const float target = pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE;
+    return fabsf(motor->measure.total_angle - target) <= kFoldBigTolRad;
+}
+
+// 当前折叠序列要去的姿态（只在折叠中使用）。
+static Gimbal_Big_Pitch_Pose_e FoldHeadingPose(void)
+{
+    return (fold_state == FOLD_DOWN || fold_state == FOLD_DOWN_LOWER) ? GIMBAL_BIG_PITCH_HORIZONTAL
+                                                                     : GIMBAL_BIG_PITCH_VERTICAL;
+}
+
+// 每周期调用：want 是拨杆要求的姿态。IDLE 且与 fold_pose 不一致时启动同时折叠。
+static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e want)
+{
+    const float now_ms = DWT_GetTimeline_ms();
+
+    if (fold_state == FOLD_IDLE) {
+        if (want != fold_pose) {
+            fold_state = (want == GIMBAL_BIG_PITCH_HORIZONTAL) ? FOLD_DOWN : FOLD_UP;
+            fold_stage_start_ms = now_ms;
+        } else {
+            gimbal_cmd->big_pitch_pose = fold_pose;
+            gimbal_cmd->pitch_hold_active = 0;
+            return;
+        }
+    } else if (want != FoldHeadingPose() && (fold_state == FOLD_DOWN || fold_state == FOLD_UP)) {
+        // 折叠途中拨回：取消，回到原姿态。
+        fold_state = FOLD_IDLE;
+        gimbal_cmd->big_pitch_pose = fold_pose;
         gimbal_cmd->pitch = 0.0f;
-        if (SmallPitchAtLevel() &&
-            (FrictionWheelsStopped() ||
-             DWT_GetTimeline_ms() - big_pitch_fold_start_ms >= kFrictionStopTimeoutMs))
-            big_pitch_fold_state = BIG_PITCH_FOLD_HORIZONTAL;
+        gimbal_cmd->pitch_hold_active = 0;
+        return;
+    }
+
+    gimbal_cmd->pitch_hold_active = 1;
+    gimbal_cmd->burst_feedforward_enabled = 0;  // 折叠期间取消连发前馈，避免把小 Pitch 顶开
+
+    switch (fold_state) {
+    case FOLD_DOWN:
+    case FOLD_UP: {
+        // 小 Pitch 立即抬到让位角；大 Pitch 在延迟后开始折，两者基本同时。
+        gimbal_cmd->pitch = kFoldLiftDeg;
+        const uint8_t big_delay_ok = (now_ms - fold_stage_start_ms) >= (float)kFoldBigDelayMs;
+        gimbal_cmd->big_pitch_pose = big_delay_ok ? FoldHeadingPose() : fold_pose;
+
+        if (big_delay_ok && BigPitchNear(FoldHeadingPose())) {
+            fold_pose = FoldHeadingPose();
+            fold_state = (fold_state == FOLD_DOWN) ? FOLD_DOWN_LOWER : FOLD_UP_LOWER;
+            fold_stage_start_ms = now_ms;
+        } else if ((now_ms - fold_stage_start_ms) > (float)kFoldBigTimeoutMs) {
+            // 大 Pitch 没到位：结束流程，保持当前姿态。
+            fold_state = FOLD_IDLE;
+            gimbal_cmd->pitch_hold_active = 0;
+        }
         break;
-    case BIG_PITCH_FOLD_HORIZONTAL:
-        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_HORIZONTAL;
+    }
+
+    case FOLD_DOWN_LOWER:
+    case FOLD_UP_LOWER:
+        gimbal_cmd->big_pitch_pose = FoldHeadingPose();
+        gimbal_cmd->pitch = 0.0f;
+        if (SmallPitchNearDeg(0.0f) || (now_ms - fold_stage_start_ms) > (float)kFoldLowerTimeoutMs) {
+            fold_state = FOLD_IDLE;
+            gimbal_cmd->pitch = 0.0f;
+            gimbal_cmd->pitch_hold_active = 0;
+        }
+        break;
+
+    default:
         break;
     }
 }
@@ -123,7 +183,8 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
+        fold_state = FOLD_IDLE;
+        gimbal_cmd->pitch_hold_active = 0;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -133,7 +194,8 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
+        fold_state = FOLD_IDLE;
+        gimbal_cmd->pitch_hold_active = 0;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -163,7 +225,8 @@ static void RemoteControlSet(void)
     // 右中垂直、右上水平；两档均使能云台，右下关闭云台。
     if (!(switch_is_mid(right) || switch_is_up(right)))
     {
-        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
+        fold_state = FOLD_IDLE;
+        gimbal_cmd->pitch_hold_active = 0;
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -177,20 +240,20 @@ static void RemoteControlSet(void)
     if (switch_is_up(right))
     {
         // 右上水平档：先关摩擦轮，避免还在转的轮子蹭到底盘；折叠期间取消连发前馈，
-        // 否则会把刚回平视的小 Pitch 顶开。折下顺序由 UpdateHorizontalPose() 维护。
+        // 否则会把让位中的小 Pitch 顶开。三步折叠由 UpdateFold() 维护。
         shoot_cmd->friction_mode = FRICTION_OFF;
         gimbal_cmd->burst_feedforward_enabled = 0;
-        UpdateHorizontalPose(gimbal_cmd);
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_HORIZONTAL);
     }
     else
     {
-        // 右中垂直档：俯仰摇杆正常控制，同时取消未完成的折下流程。
+        // 右中垂直档：三步折叠回竖直；折叠完成后俯仰摇杆才生效。
         // 发射由另一块板控制；镜像原遥控锁存语义，仅用于云台连发补偿。
-        big_pitch_fold_state = BIG_PITCH_FOLD_VERTICAL;
-        gimbal_cmd->big_pitch_pose = GIMBAL_BIG_PITCH_VERTICAL;
         gimbal_cmd->burst_feedforward_enabled = UpdateBurstSelection(
             left, robot->rc_data[TEMP].rc.dial, 1);
-        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
+        if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+            gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
     }
 }
 

@@ -152,6 +152,27 @@ static float ClampFloat(float value, float min_value, float max_value)
     return value;
 }
 
+/* ---------------- 越限回位：只夹取 + 堵转超时 ----------------
+ * 越界后不再立即停机锁存：目标从实测位置按限速向窗口内移动，电机保持使能，
+ * 位置环自然把轴带回边界（上电时超出限位也能自动回位，不用手掰）。
+ * 只有"越界后长时间没有向窗口内靠近"才判堵转、停机锁存，保留机械保护。
+ * 每个轴一份运行时状态，互不干扰。 */
+static const uint32_t kAxisStallTimeoutMs = 800U;      // 越界后无进展多久判堵转
+static const float kAxisStallProgressRad = 0.02f;      // 认为"有进展"的最小靠近量
+static const float kAxisReturnSlewRadPerSec = 2.0f;    // 回位时目标的最大移动速度
+
+typedef struct {
+    uint32_t stall_since_ms;      // 0 = 当前未越界
+    float stall_best_out_rad;     // 越界期间离窗口的最近距离
+    float return_target_rad;      // 回位期间的目标（指令域）
+    uint8_t returning;            // 1 = 正在回位
+} AxisLimitRuntime_s;
+
+static AxisLimitRuntime_s small_yaw_runtime;
+static AxisLimitRuntime_s small_pitch_runtime;
+static AxisLimitRuntime_s small_pitch_imu_runtime;
+static AxisLimitRuntime_s big_pitch_runtime;
+
 static void __attribute__((optimize("no-finite-math-only"))) UpdateBigYawVirtualImu(void)
 {
     BigYawVirtualImuInstance *imu = &gimbal->big_yaw_virtual_imu;
@@ -194,31 +215,46 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigYawVirtual
 // fault:        该轴硬限位锁存标志
 // target_rad:   指令域目标，单位 rad；返回时夹到允许窗口
 static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_Config_s *limit,
-                                        float joint_rad, float feedback_rad, AxisLimit_State_e *fault,
-                                        float *target_rad)
+                                        AxisLimitRuntime_s *rt, float joint_rad, float feedback_rad,
+                                        AxisLimit_State_e *fault, float *target_rad)
 {
     // 反馈还没就绪时不做判断
     if (!(motor->dt > 0.0f) || !isfinite(joint_rad))
         return AXIS_LIMIT_OK;
 
-    // 硬限位：超过软限位 margin 后锁存零力矩，回到软限位内才恢复
-    if (joint_rad > limit->max_rad + limit->margin_rad ||
-        joint_rad < limit->min_rad - limit->margin_rad) {
-        if (*fault == AXIS_LIMIT_OK) {
-            ResetController(&motor->motor_controller);
-            DMMotorStop(motor);
-        }
-        *fault = AXIS_LIMIT_FAULT;
-        return AXIS_LIMIT_FAULT;
-    }
+    // >0 表示出软窗的距离
+    const float out_rad = fmaxf(joint_rad - limit->max_rad, limit->min_rad - joint_rad);
 
-    if (*fault == AXIS_LIMIT_FAULT) {
-        if (joint_rad <= limit->max_rad && joint_rad >= limit->min_rad && isfinite(feedback_rad)) {
-            ResetController(&motor->motor_controller);
-            *fault = AXIS_LIMIT_OK;
-            return AXIS_LIMIT_RECOVERED;
+    if (out_rad > 0.0f) {
+        // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
+        const uint32_t now = HAL_GetTick();
+        if (rt->stall_since_ms == 0U) {
+            rt->stall_since_ms = now;
+            rt->stall_best_out_rad = out_rad;
+        } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
+            rt->stall_best_out_rad = out_rad;
+            rt->stall_since_ms = now;
+        } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
+            if (*fault == AXIS_LIMIT_OK) {
+                ResetController(&motor->motor_controller);
+                DMMotorStop(motor);
+                LOGERROR("[gimbal] axis stall: joint=%.1fdeg window=[%.1f, %.1f]deg",
+                         joint_rad * RAD_2_DEGREE, limit->min_rad * RAD_2_DEGREE,
+                         limit->max_rad * RAD_2_DEGREE);
+            }
+            *fault = AXIS_LIMIT_FAULT;
+            return AXIS_LIMIT_FAULT;
         }
-        return AXIS_LIMIT_FAULT;
+    } else {
+        rt->stall_since_ms = 0U;
+        if (*fault == AXIS_LIMIT_FAULT) {
+            if (isfinite(feedback_rad)) {
+                ResetController(&motor->motor_controller);
+                *fault = AXIS_LIMIT_OK;
+                return AXIS_LIMIT_RECOVERED;
+            }
+            return AXIS_LIMIT_FAULT;
+        }
     }
 
     // 软限位需要有效的指令域反馈才能把关节窗口映射过去
@@ -235,9 +271,21 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
         cmd_min_rad = feedback_rad + joint_rad - limit->max_rad;
         cmd_max_rad = feedback_rad + joint_rad - limit->min_rad;
     }
+    const float cmd_target = ClampFloat(*target_rad, cmd_min_rad, cmd_max_rad);
 
-    // 直接夹指令，防止在限位外继续累积
-    *target_rad = ClampFloat(*target_rad, cmd_min_rad, cmd_max_rad);
+    if (out_rad > 0.0f) {
+        // 越界回位：目标从实测出发按限速移向窗口内，避免大角度越限时猛冲。
+        const float step_rad = kAxisReturnSlewRadPerSec * 0.001f;
+        if (!rt->returning) {
+            rt->returning = 1U;
+            rt->return_target_rad = feedback_rad;
+        }
+        rt->return_target_rad += ClampFloat(cmd_target - rt->return_target_rad, -step_rad, step_rad);
+        *target_rad = rt->return_target_rad;
+    } else {
+        rt->returning = 0U;
+        *target_rad = cmd_target;
+    }
     return AXIS_LIMIT_OK;
 }
 
@@ -250,36 +298,57 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
  * max_rad <= min_rad 视为不限，直接放行（用于整段关闭）。
  */
 static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_rad, float max_rad,
-                                            float margin_rad, float imu_rad, AxisLimit_State_e *fault,
-                                            float *target_rad)
+                                            AxisLimitRuntime_s *rt, float imu_rad,
+                                            AxisLimit_State_e *fault, float *target_rad)
 {
-    // 反馈还没就绪、参数没填或 IMU 数据非法时不做判断
+    // 参数没填、反馈未就绪或 IMU 数据非法时不做判断
     if (!(max_rad > min_rad) || !(motor->dt > 0.0f) || !isfinite(imu_rad))
         return AXIS_LIMIT_OK;
 
-    // 硬限位：超过软限位 margin 后锁存零力矩，回到软限位内才恢复
-    if (imu_rad > max_rad + margin_rad || imu_rad < min_rad - margin_rad) {
-        if (*fault == AXIS_LIMIT_OK) {
-            ResetController(&motor->motor_controller);
-            DMMotorStop(motor);
-            LOGERROR("[gimbal] small pitch IMU limit: %.1fdeg (window=[%.1f, %.1f]deg), motor stopped",
-                     imu_rad * RAD_2_DEGREE, min_rad * RAD_2_DEGREE, max_rad * RAD_2_DEGREE);
-        }
-        *fault = AXIS_LIMIT_FAULT;
-        return AXIS_LIMIT_FAULT;
-    }
+    const float out_rad = fmaxf(imu_rad - max_rad, min_rad - imu_rad);
 
-    if (*fault == AXIS_LIMIT_FAULT) {
-        if (imu_rad <= max_rad && imu_rad >= min_rad) {
+    if (out_rad > 0.0f) {
+        // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
+        const uint32_t now = HAL_GetTick();
+        if (rt->stall_since_ms == 0U) {
+            rt->stall_since_ms = now;
+            rt->stall_best_out_rad = out_rad;
+        } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
+            rt->stall_best_out_rad = out_rad;
+            rt->stall_since_ms = now;
+        } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
+            if (*fault == AXIS_LIMIT_OK) {
+                ResetController(&motor->motor_controller);
+                DMMotorStop(motor);
+                LOGERROR("[gimbal] small pitch IMU stall: %.1fdeg window=[%.1f, %.1f]deg",
+                         imu_rad * RAD_2_DEGREE, min_rad * RAD_2_DEGREE, max_rad * RAD_2_DEGREE);
+            }
+            *fault = AXIS_LIMIT_FAULT;
+            return AXIS_LIMIT_FAULT;
+        }
+    } else {
+        rt->stall_since_ms = 0U;
+        if (*fault == AXIS_LIMIT_FAULT) {
             ResetController(&motor->motor_controller);
             *fault = AXIS_LIMIT_OK;
             return AXIS_LIMIT_RECOVERED;
         }
-        return AXIS_LIMIT_FAULT;
     }
 
-    // 软限位：直接夹指令，防止在限位外继续累积
-    *target_rad = ClampFloat(*target_rad, min_rad, max_rad);
+    // 软限位：目标夹到窗口内；越界时从实测出发按限速回位。
+    const float cmd_target = ClampFloat(*target_rad, min_rad, max_rad);
+    if (out_rad > 0.0f) {
+        const float step_rad = kAxisReturnSlewRadPerSec * 0.001f;
+        if (!rt->returning) {
+            rt->returning = 1U;
+            rt->return_target_rad = imu_rad;
+        }
+        rt->return_target_rad += ClampFloat(cmd_target - rt->return_target_rad, -step_rad, step_rad);
+        *target_rad = rt->return_target_rad;
+    } else {
+        rt->returning = 0U;
+        *target_rad = cmd_target;
+    }
     return AXIS_LIMIT_OK;
 }
 
@@ -287,10 +356,18 @@ static float UpdateGimbalLimits(void)
 {
     INS_t *imu = gimbal->gimbal_IMU_data;
 
-    // 小 Yaw：指令域是 IMU Yaw，deg -> rad 后统一用 rad 限位
-    float target_rad = gimbal_ctrl_cmd->yaw * DEGREE_2_RAD;
+    // 小 Yaw：指令域是 IMU Yaw，deg -> rad 后统一用 rad 限位。
+    // 水平档（YAW_CENTER_IN_HORIZONTAL）把目标取成虚拟 IMU 角，使小 Yaw 关节保持中位，
+    // 水平档的瞄准由大 Yaw 单独完成；竖直档仍是操作手的 yaw 目标，行为不变。
+    const uint8_t yaw_center_mode =
+        YAW_CENTER_IN_HORIZONTAL && gimbal->big_yaw_virtual_imu.config.enable &&
+        gimbal->big_yaw_virtual_imu.valid &&
+        gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL;
+    const float yaw_target_deg =
+        yaw_center_mode ? gimbal->big_yaw_virtual_imu.YawTotalAngle : gimbal_ctrl_cmd->yaw;
+    float target_rad = yaw_target_deg * DEGREE_2_RAD;
     AxisLimit_State_e state = ApplyAxisLimit(gimbal->small_yaw_motor, &gimbal->small_yaw_limit,
-        gimbal->small_yaw_motor->measure.total_angle, imu->YawTotalAngle * DEGREE_2_RAD,
+        &small_yaw_runtime, gimbal->small_yaw_motor->measure.total_angle, imu->YawTotalAngle * DEGREE_2_RAD,
         &gimbal->small_yaw_hard_fault, &target_rad);
     const float small_yaw_target_deg = state == AXIS_LIMIT_RECOVERED ? imu->YawTotalAngle : target_rad * RAD_2_DEGREE;
     if (!gimbal->big_yaw_virtual_imu.config.enable && state != AXIS_LIMIT_FAULT)
@@ -300,7 +377,7 @@ static float UpdateGimbalLimits(void)
     const float imu_pitch_rad = imu->PitchTotalAngle * DEGREE_2_RAD;
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
-        gimbal->small_pitch_motor->measure.total_angle, imu_pitch_rad,
+        &small_pitch_runtime, gimbal->small_pitch_motor->measure.total_angle, imu_pitch_rad,
         &gimbal->small_pitch_hard_fault, &target_rad);
     if (state != AXIS_LIMIT_FAULT) {
         if (state == AXIS_LIMIT_RECOVERED)
@@ -308,7 +385,7 @@ static float UpdateGimbalLimits(void)
         state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
             gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg * DEGREE_2_RAD : 0.0f,
             gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg * DEGREE_2_RAD : 0.0f,
-            gimbal->small_pitch_imu_limit_margin_deg * DEGREE_2_RAD, imu_pitch_rad,
+            &small_pitch_imu_runtime, imu_pitch_rad,
             &gimbal->small_pitch_hard_fault, &target_rad);
         if (state != AXIS_LIMIT_FAULT)
             gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
@@ -343,8 +420,8 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     const Gimbal_Big_Pitch_Pose_e pose = gimbal_ctrl_cmd->big_pitch_pose;
     float target_rad = pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE;
     if (!DaemonIsOnline(motor->daemon) || !(motor->dt > 0.0f) || !isfinite(measured_rad) ||
-        ApplyAxisLimit(motor, limit, measured_rad, measured_rad, &gimbal->big_pitch_hard_fault,
-                       &target_rad) == AXIS_LIMIT_FAULT) {
+        ApplyAxisLimit(motor, limit, &big_pitch_runtime, measured_rad, measured_rad,
+                       &gimbal->big_pitch_hard_fault, &target_rad) == AXIS_LIMIT_FAULT) {
         DMMotorStop(motor);
         if (big_pitch_transition.state != BIG_PITCH_IDLE && gimbal->big_pitch_hard_fault == AXIS_LIMIT_OK)
             ResetController(controller);
@@ -359,15 +436,16 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
 
     const uint8_t waiting = big_pitch_transition.state == BIG_PITCH_WAITING_FOR_SWITCH;
     if (waiting && pose == big_pitch_transition.initial_pose) {
-        // 使能后先保持实测位置，切档后才开始姿态运动。限位外等待期间保持停机。
+        // 使能后先保持实测位置，切档后才开始姿态运动。
         if (measured_rad < limit->min_rad || measured_rad > limit->max_rad) {
-            DMMotorStop(motor);
+            // 越限不保持也不停机：转成 RETURNING，由下面按边界缓动回位。
+            big_pitch_transition.state = BIG_PITCH_RETURNING;
         } else {
             const float hold_rad = motor->stop_flag == MOTOR_STOP ? measured_rad : controller->pid_ref;
             DMMotorSetPIDRef(motor, hold_rad);
             DMMotorEnable(motor);
+            return;
         }
-        return;
     }
 
     BigPitchTransitionState next_state = BIG_PITCH_TRACKING;
@@ -687,6 +765,9 @@ static void UpdateSmallPitchFeedback(void)
 // 放在 UpdateGimbalLimits() 之前：0 若超出小 Pitch 的行程窗口，由限位夹到边界，不会撞限位。
 static void HoldPitchTargetLevel(void)
 {
+    // 折叠流程（机器人层三步折叠）正在直接控制小 Pitch 目标，这里不要覆盖。
+    if (gimbal_ctrl_cmd->pitch_hold_active)
+        return;
     if (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
         gimbal_ctrl_cmd->pitch = 0.0f;
 }
