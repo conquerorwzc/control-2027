@@ -41,6 +41,39 @@
 #define FRICTION_GEAR_RATIO     1.0f
 #define BENCH_DEG2RAD           0.0174533f
 
+/* ==================== 拨盘: 达妙 DM-J4310 ====================
+ * 拨盘电机已从 M3508 + C620 换成达妙 DM-J4310(2EC), MIT 力矩模式, 接 CAN1.
+ * 驱动层直接给力矩(N·m), 角度/转速/力矩全部用达妙自己的量纲:
+ *   measure.total_angle: rad(多圈累计)   measure.velocity: rad/s   measure.torque: N·m
+ * 所以原来那套"电流原始值 -> 安培 -> 3508 输出轴力矩 -> 再乘外级减速比"的换算整段作废.
+ *
+ * ID 与 sentry_gimbal 的 J4310 保持一致: master 0x00(反馈帧), slave 0x01(控制帧).
+ * 总线上如果再挂第二台 4310, 需要改成 0x01/0x02 这类组合, 并同步下面两个宏 */
+#define DM_LOADER_CAN          (&hcan1)
+#define DM_LOADER_MASTER_ID    0x04u
+#define DM_LOADER_SLAVE_ID     0x03u
+
+/* 电机角 / 拨盘角 传动比: 4310 输出轴与拨盘 1:1 直连 -> 1.0f
+ * 一发拨盘转 360/6 = 60°(六齿盘), 电机角 = 60° × 本比值.
+ * 以后如果 4310 装到原减速箱输入端, 或者拨盘齿数变了, 只改这一个比值即可,
+ * 下面 STEP/TRIM 的角度都跟着变. 实机标定方法: 手转拨盘一整圈, 看
+ * bench_dbg.loader_angle 变了多少 rad, 比值 = 2π / 该角度 */
+#define DM_LOADER_REDUCTION    1.0f
+#define DM_LOADER_STEP_DEG     (60.0f * DM_LOADER_REDUCTION)  // 一发对应的电机角(度)
+#define DM_LOADER_STEP_RAD     (DM_LOADER_STEP_DEG * BENCH_DEG2RAD)  // 同上, rad(驱动层量纲)
+#define DM_LOADER_ARRIVE_RAD   0.04f  // 到位判定(rad, 约 2.3°): 上一发走到这个误差内才放行下一发
+
+/* 拨盘串级环: 位置环输出 rad/s, 速度环输出 N·m.
+ * 4310 额定 3 N·m / 峰值 7 N·m, 拨盘先限 4 N·m, 卡弹时不至于把弹丸直接压碎;
+ * 6 rad/s 对应拨盘 344°/s, 一发 60° 约 0.17s 走完, 比原来 3508 的 6000° 走 500ms 快不少.
+ * 调到"走一发不冲、松手不抖"就先动这两个限幅, 再动 PID. */
+#define DM_LOADER_MAX_SPEED_RPS  6.0f
+#define DM_LOADER_MAX_TORQUE_NM  4.0f
+
+/* 连发节拍(ms): 每 DM_LOADER_BURST_MS 走一发, 还要等上一发真正到位.
+ * 单发和退一发靠左摇杆回中锁, 不吃这个节拍 */
+#define DM_LOADER_BURST_MS       500u
+
 /* ==================== 云台 pitch: 达妙 DM-J4310 ====================
  * 和拨盘那台是总线上的两台电机, ID 必须错开:
  *   拨盘: slave 0x01 / master 0x03
@@ -68,15 +101,24 @@
 #define PITCH_STICK_STEP_DEG (-0.00008f)  // 纵轴: 满杆 660 → 每帧 -0.396°(C板换向后取负)
 
 /*==================== 摇杆归一化 ====================
- * DBUS 摇杆原始量程 ±660, 上面的死区宏也是原始量纲.
- * 死区内视为 0, 死区外把 [deadband, 660] 重新线性映射到 (0, 1] */
-#define BENCH_STICK_FULL_SCALE 660.0f
+ * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
+ * BenchStickNorm() 归一化后输出 -1~1: 死区内为 0, 死区外把
+ * [deadband, 660] 重新线性映射到 (0, 1], 保证推到底正好 ±1 */
 #define BENCH_STICK_FULL_SCALE 660.0f
 
 /*==================== 左摇杆向上: 退一发 ====================
  * 与发弹阈值对称: 上推 +300 触发, 回落 |x| < 150 才允许下一次 */
 #define STICK_UP_THRESHOLD 300
 #define STICK_UP_RELEASE_THRESHOLD 150
+
+/*==================== 左摇杆左右: 拨盘角度微调 ====================
+ * 位置式: 摇杆偏转量映射成角度偏移, 按住时拨盘按比例挪, 松手停在当前偏移。
+ * 每推一次都以当前实际角重新取起点, 所以反复推不会越积越远。
+ * 单位统一用"拨盘输出轴角度", robot.c 里再乘 DM_LOADER_REDUCTION 和 DEGREE_2_RAD 换成电机角。
+ * 行程与发弹的 60° 无关, 只是微调这一轴自己的行程上限。 */
+#define LOADER_TRIM_DEADBAND       60.0f   // 左摇杆水平原始死区(±660 量纲)
+#define LOADER_TRIM_MAX_OFFSET_DEG 60.0f   // 满杆行程(拨盘 度), 嫌范围大就调小, 如 12° = 1/5 发
+#define LOADER_TRIM_SLEW_DPS       60.0f   // 目标角爬升率(拨盘 度/秒), 越小越慢越柔
 
 /*==================== 右拨杆 ====================
  * 现在云台是 IMU 反馈 + 摇杆直接累加目标角(原来台架的写法), 右拨杆不参与云台控制;
@@ -213,6 +255,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           },                                         \
   })
 
+/* 拨盘电机选择: 1 = 达妙 DM(台架调试用, robot.c 的 BenchLoaderTask 驱动)
+ *               0 = 原 DJI M3508 + C620, 由 shoot_standard 组件正常控制 */
+#define USE_DM_LOADER 0
 
 // ===============拨盘===============
 #define LOADER_MOTOR_CONFIG(handle, id, direction)                     \
@@ -253,6 +298,49 @@ static Gimbal_Init_Config_s gimbal_init_config = {
           },                                                           \
   })
 
+// ===============拨盘: 达妙 DM-J4310 ===============
+// 由 robot.c 的 BenchLoaderTask() 直接驱动(角度环 + 速度环 -> 力矩), 不再经过 shoot 组件.
+// 单位: 角度 rad, 转速 rad/s, 力矩 N·m.
+static Motor_Init_Config_s dm_loader_motor_config = {
+    .controller_param_init_config =
+        {
+            .angle_PID =
+                {
+                    .Kp = 18.0f,  // 位置误差(rad) -> 转速目标(rad/s)
+                    .Ki = 0.0f,
+                    .Kd = 0.0f,
+                    .DeadBand = 0.0f,
+                    .MaxOut = DM_LOADER_MAX_SPEED_RPS,
+                },
+            .speed_PID =
+                {
+                    .Kp = 0.6f,  // 转速误差(rad/s) -> 力矩(N·m)
+                    .Ki = 0.1f,
+                    .Kd = 0.0f,
+                    .DeadBand = 0.0f,
+                    .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
+                    .IntegralLimit = 1.5f,  // N·m
+                    .MaxOut = DM_LOADER_MAX_TORQUE_NM,
+                },
+        },
+    .controller_setting_init_config =
+        {
+            .angle_feedback_source = MOTOR_FEED,
+            .speed_feedback_source = MOTOR_FEED,
+            .outer_loop_type = ANGLE_LOOP,
+            .close_loop_type = SPEED_LOOP | ANGLE_LOOP,
+            // 实机发现拨盘转向反了就把下面两行都改成 REVERSE
+            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+            .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
+        },
+    .motor_type = J4310,
+    .can_init_config =
+        {
+            .can_handle = DM_LOADER_CAN,
+            .tx_id = DM_LOADER_SLAVE_ID,
+            .rx_id = DM_LOADER_MASTER_ID,
+        },
+};
 
 static Shoot_Init_Config_s shoot_init_config = {
     .shoot_param =
@@ -279,11 +367,11 @@ static Shoot_Init_Config_s shoot_init_config = {
     .friction_motor_config[0] = FRICTION_MOTOR_CONFIG(&hcan1, 1, MOTOR_DIRECTION_NORMAL),
     .friction_motor_config[1] = FRICTION_MOTOR_CONFIG(&hcan1, 2, MOTOR_DIRECTION_NORMAL),
     .friction_motor_config[2] = FRICTION_MOTOR_CONFIG(&hcan1, 3, MOTOR_DIRECTION_NORMAL),
-    /* 拨盘: DJI M3508 + C620, 挂 CAN1 id 4(0x200 组帧第 4 字节).
-     * shoot_standard 的 ShootInit() 会初始化它, ShootTask() 按 load_mode 驱动:
-     *   上档 LOAD_STOP / 中档 LOAD_1_BULLET / 下档 LOAD_BURSTFIRE.
-     * 一发 = 输出轴 60° × 减速比 100 = 6000° 电机角(见下面 shoot_param).
-     * 停火档不驱动拨盘(LOAD_STOP), 保持原地. */
-
+    /* 拨盘已经换成 DM-J4310(见上面 dm_loader_motor_config), 这台 3508 只是占位:
+     * shoot_standard 的 ShootInit()/ShootTask() 一定会初始化并每帧操作它的 loader_motor,
+     * 结构体里不给配置就编不过, 所以留一份"合法但物理上不存在"的 M3508 配置.
+     * 占位项挂 CAN1 id 4(0x200 组帧第 4 字节), 台架上没有这只电机, 收不到反馈 -> 守护进程
+     * 判离线, 输出恒为 0, 对总线和另外三只摩擦轮没有影响.
+     * robot.c 每帧都把 load_mode 拉回 LOAD_STOP, 保证不会给占位电机下发角度目标. */
     .loader_motor_config = LOADER_MOTOR_CONFIG(&hcan1, 4, MOTOR_DIRECTION_NORMAL),   // 3508 拨盘, CAN id 4
 };
