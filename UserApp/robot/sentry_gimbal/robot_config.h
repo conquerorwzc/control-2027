@@ -1,5 +1,6 @@
 #pragma once
 
+#include "can_comm.h"
 #include "gimbal.h"
 #include "shoot.h"
 #include "general_def.h"
@@ -10,6 +11,40 @@
 #if (defined(ONE_BOARD) + defined(CHASSIS_BOARD) + defined(GIMBAL_BOARD)) != 1
 #error "Select exactly one board type."
 #endif
+
+// ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
+//   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
+//   2026-12-09 正对位置实测 total_angle = -0.516326904 rad，换算 -29.5834°。
+#define ALIGN_DEG (-29.5834f)
+#define BIG_YAW_VIRTUAL_IMU_ENABLE 1
+#define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
+
+/* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，N*m，速度 PID 之后叠加）：
+ * 仅用于旧控制路径，虚拟 IMU 模式不叠加这项前馈。
+ * 不再用 tanh(v) / tanh(ref) 连续补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
+ * 实测会把噪声放大成低速抖动；固定方向、固定大小没有这个问题。
+ * 日志粗估低速摩擦 0.45~0.68 N*m，速度环自身已提供一部分，先从 0.15 起。
+ * 所有运行参数在 GimbalInstance 里是 volatile，Ozone 可在线改写做 A/B。 */
+#define BIG_YAW_FRICTION_FF_ENABLE 0
+#define BIG_YAW_FRICTION_NM 0.25f
+#define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
+
+/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 ±limit。
+ * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
+ *   软限位 —— 目标夹到 ±limit_deg；
+ *   硬故障 —— 实测 IMU 角超过 limit_deg + margin_deg 时零力矩锁存，回到 ±limit_deg 内自动恢复。
+ * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
+ * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
+ *       会把枪口抬高，如果竖直档需要超过 limit_deg，把限位放宽或关闭本项。 */
+#define SMALL_PITCH_IMU_LIMIT_ENABLE 1
+#define SMALL_PITCH_IMU_LIMIT_DEG 45.0f
+#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
+
+// 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
+#define BOARD_TX_ID 0x10
+#define BOARD_RX_ID 0x11
+// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
+#define BOARD_COMM_PERIOD_MS 10.0f
 
 // DJI 驱动把反馈 rpm 转为 °/s，速度目标也必须乘以 6。
 #define FRICTION_SPEED_MIN_RPM 0.0f
@@ -44,7 +79,7 @@
         },                                                           \
         .motor_type = M2006,                                         \
         .can_init_config = {                                        \
-            .can_handle = &hcan1,                                    \
+            .can_handle = &hcan2,                                    \
             .tx_id = (id),                                          \
         },                                                           \
     }
@@ -124,33 +159,26 @@ static Shoot_Init_Config_s shoot_init_config = {
         },
         .motor_type = J4310,
         .can_init_config = {
-            .can_handle = &hcan2,
+            .can_handle = &hcan1,
             .tx_id = 0x01,
             .rx_id = 0x00,
         },
+        .tx_period_ms = 2,  // CAN1 负载高，拨弹盘降到 500 Hz
     },
 };
 
-// ID 5/6/7：控制帧 0x1FF 的字节 0..5，反馈分别为 0x205/0x206/0x207。
-// 请勿与同一 CAN1 上使用这些反馈 ID 的设备重复注册。
+// C610 ID 5/8/7：控制帧 0x1FF，反馈分别为 0x205/0x208/0x207（均在 CAN2）。
+// 请勿与同一 CAN2 上使用这些反馈 ID 的设备重复注册。
 
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
-| 大 Yaw：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
+| 大 Yaw：DM-J4310 | 虚拟 IMU 累计航向，deg | 电机速度，rad/s | DM 力矩指令 |
 | 大 Pitch：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
 | 小 Yaw：DM-J4310 | IMU 累计 Yaw，° | `Gyro[2]`，rad/s | DM 力矩指令，N*m |
 | 小 Pitch：DM-J4310 | IMU Pitch，° | `Gyro[0]`，rad/s | DM 力矩指令 |
  *
  */
-/*todo:现在四轴云台发射后低头可能诊断原因
-1.后坐力太大导致加速度计超量程，导致imu的速度和角度一定程度回传不准
-2.结构强度问题（这个等加工件出来会好很多）
-todo：1.四轴云台在上了实际负载之后可以重新调参（速位双环都要调，用vofa接无线烧录器回传数据，让ai去分析数据调参，尽量贴近真实工况调参，不懂的来问dqc）
-todo：考虑不用imu作为回传值，而是通过标定水平点，根据大小pitch的编码器组合值来判断枪口朝向作为小pitch位置环，速度也可以用电机速度（4310应该还算准），不保证一定有用但是可以试试
-todo: 2.大小pitch可以做前馈，根据单发连发给不同的值（注意做一下限幅，现在驱动层好像没限幅住速度环前馈）
-todo：3.发射也要重新调参+前馈逻辑（单发连发两套参数+逻辑，可以试试辨识一下单发从拨弹盘到位到摩擦轮掉速的相位差之类的然后精准补偿或者其他思路）
-todo：！！！！！！多和ai对话探讨思路
-*/
+
 #if 1 // 启用云台初始化配置。
 static Gimbal_Init_Config_s gimbal_init_config = {
     .big_pitch_motor_config =
@@ -158,10 +186,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0x02,
                     .rx_id = 0x12,
                 },
+            .tx_period_ms = 2,  // CAN1 负载高，大 Pitch 降到 500 Hz
             .controller_param_init_config =
                 {
                     .speed_PID =
@@ -177,7 +206,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 90.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
@@ -194,16 +223,19 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
-                    .tx_id = 0x01,
-                    .rx_id = 0x02,
+                    .can_handle = &hcan2,
+                    // 拨弹盘也移到了 CAN1 且占用 CAN ID 0x01，大 Pitch 的命令 ID 又是 0x02，
+                    // 与小 Pitch 原反馈 ID 0x02 冲突；小 Pitch 改为 0x03 / Master 0x13。
+                    .tx_id = 0x03,
+                    .rx_id = 0x13,
                 },
+            .tx_period_ms = 2,  // CAN1 负载高，小 Pitch 降到 500 Hz
             .controller_param_init_config =
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 1.8f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -213,7 +245,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.8f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益
+                            .Kp = 0.2f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -229,32 +261,34 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan2,
+                    .can_handle = &hcan1,
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
+            .tx_period_ms = 2,  // CAN1 负载高，大 Yaw 降到 500 Hz
             .controller_param_init_config =
                 {
 
                     .speed_PID =
                         {
-                            .Kp = 0.81f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 4.63f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.2f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 5.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 0.35f,  // N*m，积分输出限幅
+                            .IntegralLimit = 0.1f,  // N*m，积分输出限幅
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
                         {
-                            .Kp = 20.0f,                    // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Kd = 0.0f,                     // (rad/s)/(rad/s)，无量纲，角度误差微分增益
-                            .Ki = 0.0f,                     // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .DeadBand = 0.0f,              // rad，角度误差死区
+                            // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
+                            .Kp = 0.3f,        //0.8
+                            .Kd = 0.0f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
+                            .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
-                            .IntegralLimit = 0.05f,         // rad/s，积分输出限幅
+                            .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit,  // 无量纲，优化功能位标志
                         },
                 },
@@ -266,7 +300,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = &hcan1,
+                    .can_handle = &hcan2,
                     .tx_id = 0X0D,
                     .rx_id = 0X0C
                 },
@@ -297,6 +331,23 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
     .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
+    .big_yaw_virtual_imu = {
+        .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
+        .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
+        .motor_yaw_direction = BIG_YAW_MOTOR_YAW_DIRECTION,
+    },
+    .big_yaw_friction_config =
+        {
+            .enable = BIG_YAW_FRICTION_FF_ENABLE,
+            .magnitude_nm = BIG_YAW_FRICTION_NM,
+            .slew_nm_s = BIG_YAW_FRICTION_SLEW_NM_S,
+        },
+    .small_pitch_imu_limit =
+        {
+            .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
+            .limit_deg = SMALL_PITCH_IMU_LIMIT_DEG,
+            .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
+        },
     .gravity_config =
         {
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
@@ -315,7 +366,55 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = -90.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00168097997f, -0.00281717977f, 0.000636175042f},
+            .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
+        },
+    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用。
+    .big_yaw_lock_angle_PID =
+        {
+            .Kp = 20.0f,                    // 1/s，角度误差(rad)到目标速度(rad/s)
+            .Ki = 0.0f,
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 25.0f,
+            .IntegralLimit = 0.15f,
+            .Improve = PID_Integral_Limit,
+        },
+    .big_yaw_lock_speed_PID =
+        {
+            .Kp = 0.6f,
+            .Ki = 10.0f,
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 7.0f,
+            .IntegralLimit = 0.1f,
+            .Output_LPF_RC = 0.002f,
+            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
         },
 };
 #endif
+
+// 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
+static CANComm_Init_Config_s comm_config = {
+    .recv_data_len = 24,
+    .send_data_len = 24,
+    .daemon_count = 1000, // 1000 * 10ms = 10s 无数据判定离线
+    .can_config = {
+        .can_handle = &hcan1,
+        .tx_id = BOARD_TX_ID,
+        .rx_id = BOARD_RX_ID,
+        .id = NULL,  // 将在 CANCommInit 中设置为实例指针
+    },
+};
+
+// 仅作为 24 字节发送缓冲使用，不做 CAN 注册。
+static CANInstance board_can_comm_data = {
+    .can_handle = &hcan1,
+    .tx_id = BOARD_TX_ID,
+    .rx_id = BOARD_RX_ID,
+    .txconf = {
+        .StdId = BOARD_TX_ID,
+        .IDE = CAN_ID_STD,
+        .RTR = CAN_RTR_DATA,
+        .DLC = 0x08,
+    },
+};
