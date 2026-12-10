@@ -902,7 +902,10 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
 #endif
     if (gimbal->big_yaw_virtual_imu.config.enable) {
-        gimbal->big_yaw_motor->motor_settings.feedforward_flag &= ~(SPEED_FEEDFORWARD | CURRENT_FEEDFORWARD);
+        // 虚拟 IMU 模式仍需要速度前馈：小陀螺反向补偿（BIG_YAW_CHASSIS_SPIN_FF_*）就靠它，
+        // 之前这里把 SPEED_FEEDFORWARD 一起关掉，导致 speed_rad_s 算出来但驱动从不读取。
+        // 摩擦前馈只服务旧编码器路径，虚拟 IMU 模式继续关闭。
+        gimbal->big_yaw_motor->motor_settings.feedforward_flag &= ~CURRENT_FEEDFORWARD;
     }
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
