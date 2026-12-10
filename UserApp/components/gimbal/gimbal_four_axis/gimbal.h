@@ -13,6 +13,11 @@
 // #define UP_ANGLE (-0.40f)
 #define UP_ANGLE (0.10f)
 #define DOWN_ANGLE (1.154f)
+/* 躺下（平放档）时枪口 IMU 的 PitchTotalAngle 实测值，单位 deg。
+ * 枪口水平的真实姿态不是 0°（安装/零位偏差约 0.27°），平放档的小 Pitch 目标
+ * 用它而不是 0；大 Pitch 的目标是编码器坐标的 DOWN_ANGLE，两者共同定义"躺下"。
+ * 重新标定：平放档把枪口摆到水平，读 INS.PitchTotalAngle 填这里。 */
+#define HORIZONTAL_PITCH_DEG (0.2736f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
  * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；

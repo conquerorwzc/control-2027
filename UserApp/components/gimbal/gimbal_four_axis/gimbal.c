@@ -683,12 +683,12 @@ static void UpdateSmallPitchFeedback(void)
     gimbal->small_pitch_feedback.rate_rad_s = gimbal->gimbal_IMU_data->Gyro[0];
 }
 
-// 平放档（含从竖直折下的整个过程）把枪口 IMU 俯仰目标钉在 0°，遥控俯仰在此状态下不生效。
-// 放在 UpdateGimbalLimits() 之前：0 若超出小 Pitch 的行程窗口，由限位夹到边界，不会撞限位。
+// 平放档（含从竖直折下的整个过程）把枪口 IMU 俯仰目标钉在水平实测值，遥控俯仰在此状态下不生效。
+// 放在 UpdateGimbalLimits() 之前：目标若超出小 Pitch 的行程窗口，由限位夹到边界，不会撞限位。
 static void HoldPitchTargetLevel(void)
 {
     if (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
-        gimbal_ctrl_cmd->pitch = 0.0f;
+        gimbal_ctrl_cmd->pitch = HORIZONTAL_PITCH_DEG;
 }
 
 GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
@@ -847,9 +847,9 @@ void GimbalTask(void)
         ResetController(&gimbal->big_yaw_motor->motor_controller);
         ResetController(&gimbal->small_yaw_motor->motor_controller);
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
-        // 平放档使能时直接以水平为目标，避免先按当前俯仰值再被拉回 0 的多余摆动。
+        // 平放档使能时直接以水平实测角为目标，避免先按当前俯仰值再被拉回的多余摆动。
         gimbal_ctrl_cmd->pitch = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
-                                     ? 0.0f
+                                     ? HORIZONTAL_PITCH_DEG
                                      : gimbal->gimbal_IMU_data->PitchTotalAngle;
 #if !BIG_YAW_LOCK_ENABLE
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
