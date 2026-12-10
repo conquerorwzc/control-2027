@@ -167,9 +167,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .flag = 1,
         .scale = {1.0f, 1.0f, 1.0f},
         .offset_flag = 1,
-        .GyroOffset = {0.00168246974f, -0.000472124811f, 0.00124955166f},
-        .Yaw = 0.0f,
-        .Pitch = 0.0f,
+        .GyroOffset = {0.00156922964f, -0.000417903706f, 0.00119031977f},
+        .Yaw = 180.0f,
+        .Pitch = 180.0f,
         .Roll = 0.0f,
     },
     /* 重力补偿
