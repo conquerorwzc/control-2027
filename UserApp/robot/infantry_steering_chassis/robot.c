@@ -61,9 +61,6 @@ static void CalcOffsetAngle() {
   }
   // 转换为底盘相对所选平移正向的偏角。
   chassis_ctrl_cmd->offset_angle = -delta;
-  // 只由小 Yaw 偏角给出的平移正朝向（小陀螺时用）：δ 是小 Yaw 相对中位的偏角，
-  // 正负号与 offset_angle 保持一致（顺时针为正）。
-  chassis_ctrl_cmd->small_yaw_offset_angle = -(float)rx->small_yaw_delta_x10 * 0.1f;
 }
 
 /**

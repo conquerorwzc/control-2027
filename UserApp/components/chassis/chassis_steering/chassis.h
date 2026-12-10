@@ -58,8 +58,6 @@ typedef struct
     float wz; // 偏航角速度指令，跟随 PID 会在此基础上叠加反馈
     Chassis_Mode_e chassis_mode;
     float offset_angle; // 底盘相对所选平移正向的偏角，顺时针为正，单位：度
-    float small_yaw_offset_angle; // 仅由小 Yaw 偏角给出的平移正朝向，deg，顺时针为正；
-                                  // 小陀螺时用它当平移正向（大 Yaw 在自转中绕线，不适合做参考）
     uint8_t big_yaw_lock_enable; // 锁定模式下正面跟随当前枪口，不自动选正反面
     int chassis_speed_buff;
     uint16_t max_power;  // 经过超电策略处理后的底盘功率预算

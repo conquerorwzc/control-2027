@@ -671,10 +671,11 @@ static void ApplyChassisMode(void) {
         break;
 
     case CHASSIS_ROTATE:
-        // 小陀螺：底盘在自转，大 Yaw 随之绕线，不适合当平移参考。
-        // 平移正朝向直接取小 Yaw 偏角（头相对大 Yaw 框架的方向），
-        // 既不叠加 FK_Wz（会和云台算出的偏角重复），也不用大 Yaw 合成角。
-        chassis_ctrl_cmd->offset_angle = chassis_ctrl_cmd->small_yaw_offset_angle;
+        // 小陀螺：平移正方向 = 枪口朝向。
+        // CalcOffsetAngle() 每周期用"大 Yaw 关节角 + 小 Yaw 偏角"算出"头相对底盘"的
+        // 朝向，它随底盘自转反向变化，正好等于世界系里固定的枪口方向，直接用它即可。
+        //   - 不能再减 FK_Wz：会和云台算出的偏角重复，变成按 2ω 旋转；
+        //   - 也不能只用小 Yaw 偏角：它不随底盘自转变化，推杆方向会跟着车体一起转。
         break;
 
     case CHASSIS_FREE:
