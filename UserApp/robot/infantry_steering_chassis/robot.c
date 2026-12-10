@@ -61,6 +61,9 @@ static void CalcOffsetAngle() {
   }
   // 转换为底盘相对所选平移正向的偏角。
   chassis_ctrl_cmd->offset_angle = -delta;
+  // 只由小 Yaw 偏角给出的平移正朝向（小陀螺时用）：δ 是小 Yaw 相对中位的偏角，
+  // 正负号与 offset_angle 保持一致（顺时针为正）。
+  chassis_ctrl_cmd->small_yaw_offset_angle = -(float)rx->small_yaw_delta_x10 * 0.1f;
 }
 
 /**
@@ -309,6 +312,13 @@ static void Chassis_CANCommSend() {
 #endif
   tx.robot_id = (uint8_t)ref->GameRobotState.robot_id;
   tx.super_cap_mode = (uint8_t)robot->chassis->super_cap_mode;
+  // 实测自转速度（四轮正解），供云台大 Yaw 做小陀螺反向补偿；夹到 int16 防溢出。
+  float wz_report = FK_Wz;
+  if (wz_report > 32767.0f)
+    wz_report = 32767.0f;
+  else if (wz_report < -32767.0f)
+    wz_report = -32767.0f;
+  tx.chassis_yaw_rate = (int16_t)wz_report;
   CANCommSend(can_comm_instance, (uint8_t *)&tx);
 }
 
