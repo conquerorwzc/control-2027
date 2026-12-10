@@ -876,11 +876,15 @@ void GimbalTask(void)
     UpdatePitchFeedforward();
 
 #if !BIG_YAW_LOCK_ENABLE
-    // 大 Yaw 速度前馈：头部的 Yaw 角速度直接抬高速度环目标(rad/s)，
-    // 让小 Yaw 关节不用去吃"头部正在转"这部分转角；小 Yaw 锁限位时置 0，避免拖着走。
+    // 大 Yaw 速度前馈由两部分相加：
+    //   1) 头部世界角速度：让大 Yaw 先跟住"头部在转"，位置环只修残差；
+    //   2) 底盘自转角速度：小陀螺时底盘在转，大 Yaw 必须反向跟着转，
+    //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点。
+    // 小 Yaw 锁限位时置 0，避免拖着走。
     gimbal->big_yaw_feedforward.speed_rad_s =
         (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
-            ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2])
+            ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
+               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz)
             : 0.0f;
 #else
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;

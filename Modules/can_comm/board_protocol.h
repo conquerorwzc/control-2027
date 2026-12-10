@@ -30,7 +30,9 @@ typedef struct {
     uint16_t super_cap_voltage_x100;  // cap_v * 100
     uint8_t robot_id;
     uint8_t super_cap_mode;
-    uint8_t reserved[12];
+    int16_t chassis_yaw_rate;  // [14..15] 底盘实测自转角速度（与 wz 同单位、同号），
+                               // 供云台大 Yaw 做小陀螺反向补偿；旧底盘不发时读到 0。
+    uint8_t reserved[10];
 } ChassisToGimbal_s;
 
 #pragma pack()

@@ -20,6 +20,16 @@
 #define YAW_SPEED_FF_RATIO 0.95f
 #define YAW_SPEED_FF_SIGN (-1.0f)
 
+/* 小陀螺（底盘自转）反向补偿：底盘以 ω 自转时，大 Yaw 必须反向跟着转，
+ * 否则小 Yaw 关节被一点点吃掉、枪口看起来"歪一点"。
+ *   speed_ff += GAIN * SIGN * chassis_rotate_wz
+ * chassis_rotate_wz 由底盘板经反向报文送来（wz 单位），GAIN 负责把它折算成 rad/s，
+ * 所以 GAIN 的单位是 rad/s per wz 单位，只能实测标定；SIGN 决定方向。
+ * 标定：小陀螺档让车转，GAIN 从 0 逐步加到 0.001~0.002，直到大 Yaw 不再被带偏；
+ *       若大 Yaw 反而朝同一方向越跑越远，把 SIGN 取负。 */
+#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0f
+#define BIG_YAW_CHASSIS_SPIN_FF_SIGN (+1.0f)
+
 /* 小 Pitch 反馈源选择（诊断开关）
  * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
  * 1 = 用大小 Pitch 编码器线性叠加折算出一份"语义等于 IMU Pitch(deg) / Gyro[0](rad/s)"的反馈，
