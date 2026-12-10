@@ -37,7 +37,8 @@
  * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
  *       会把枪口抬高，如果竖直档需要超过 limit_deg，把限位放宽或关闭本项。 */
 #define SMALL_PITCH_IMU_LIMIT_ENABLE 1
-#define SMALL_PITCH_IMU_LIMIT_DEG 45.0f
+#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-45.0f)
+#define SMALL_PITCH_IMU_LIMIT_MAX_DEG (45.0f)
 #define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
 
 // 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
@@ -345,7 +346,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .small_pitch_imu_limit =
         {
             .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
-            .limit_deg = SMALL_PITCH_IMU_LIMIT_DEG,
+            .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
+            .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
             .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
         },
     .gravity_config =

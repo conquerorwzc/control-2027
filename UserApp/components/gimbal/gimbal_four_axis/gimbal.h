@@ -12,7 +12,7 @@
 #endif
 // #define UP_ANGLE (-0.40f)
 #define UP_ANGLE (0.10f)
-#define DOWN_ANGLE (1.187f)
+#define DOWN_ANGLE (1.154f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
  * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；
@@ -141,12 +141,14 @@ typedef struct {
 
 /* 小 Pitch 的 IMU 反馈限位（命令域就是 IMU Pitch，单位 deg）。
  * 与编码器窗口 small_pitch_limit 串联使用，两者取交集，谁先到谁生效：
- *   - 软限位：目标夹到 ±limit_deg；
- *   - 硬故障：实测 IMU 角超出 ±(limit_deg + margin_deg) 时锁存零力矩，回到 ±limit_deg 内自动恢复。
- * enable = 0 时整段跳过，保持原行为。参数由机器人层配置。 */
+ *   - 软限位：目标夹到 [min_deg, max_deg]；
+ *   - 硬故障：实测 IMU 角超出 [min_deg - margin, max_deg + margin] 时锁存零力矩，
+ *     回到 [min_deg, max_deg] 内自动恢复。
+ * enable = 0 或 max_deg <= min_deg 时整段跳过，保持原行为。参数由机器人层配置。 */
 typedef struct {
     uint8_t enable;    // 1 = 开启
-    float limit_deg;   // 限位半角，对称 ±limit_deg，单位 deg；<= 0 视为不限
+    float min_deg;     // 软限位下限，单位 deg（通常为负）
+    float max_deg;     // 软限位上限，单位 deg
     float margin_deg;  // 超出软限位多少后判硬故障，单位 deg
 } ImuPitchLimit_Init_Config_s;
 
@@ -196,9 +198,10 @@ typedef struct {
     AxisLimit_Config_s small_yaw_limit;
     AxisLimit_Config_s small_pitch_limit;
     AxisLimit_Config_s big_pitch_limit;
-    // 小 Pitch 的 IMU 反馈限位（±limit_deg）。参数在 GimbalInit() 时由机器人层拷入，Ozone 可在线改。
+    // 小 Pitch 的 IMU 反馈限位 [min_deg, max_deg]。参数在 GimbalInit() 时由机器人层拷入，Ozone 可在线改。
     volatile uint8_t small_pitch_imu_limit_enable;
-    volatile float small_pitch_imu_limit_deg;
+    volatile float small_pitch_imu_limit_min_deg;
+    volatile float small_pitch_imu_limit_max_deg;
     volatile float small_pitch_imu_limit_margin_deg;
     AxisLimit_State_e small_yaw_hard_fault;
     AxisLimit_State_e small_pitch_hard_fault;

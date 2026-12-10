@@ -242,34 +242,35 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
 }
 
 /**
- * @brief 小 Pitch 的 IMU 反馈限位：命令域就是 IMU Pitch，对称窗口 ±limit_rad。
+ * @brief 小 Pitch 的 IMU 反馈限位：命令域就是 IMU Pitch，非对称窗口 [min_rad, max_rad]。
  *
  * 和 ApplyAxisLimit() 的编码器窗口串联使用，两者取交集：编码器窗口先夹一次，
  * 这里再按 IMU 实测夹一次。硬故障判据用实测 IMU 角（不是编码器角），越过
- * limit + margin 锁存零力矩，回到 ±limit 以内自动恢复，语义与编码器窗口一致。
- * limit_rad <= 0 视为不限，直接放行（用于整段关闭）。
+ * min - margin / max + margin 锁存零力矩，回到窗口内自动恢复，语义与编码器窗口一致。
+ * max_rad <= min_rad 视为不限，直接放行（用于整段关闭）。
  */
-static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float limit_rad, float margin_rad,
-                                            float imu_rad, AxisLimit_State_e *fault, float *target_rad)
+static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_rad, float max_rad,
+                                            float margin_rad, float imu_rad, AxisLimit_State_e *fault,
+                                            float *target_rad)
 {
     // 反馈还没就绪、参数没填或 IMU 数据非法时不做判断
-    if (limit_rad <= 0.0f || !(motor->dt > 0.0f) || !isfinite(imu_rad))
+    if (!(max_rad > min_rad) || !(motor->dt > 0.0f) || !isfinite(imu_rad))
         return AXIS_LIMIT_OK;
 
     // 硬限位：超过软限位 margin 后锁存零力矩，回到软限位内才恢复
-    if (imu_rad > limit_rad + margin_rad || imu_rad < -limit_rad - margin_rad) {
+    if (imu_rad > max_rad + margin_rad || imu_rad < min_rad - margin_rad) {
         if (*fault == AXIS_LIMIT_OK) {
             ResetController(&motor->motor_controller);
             DMMotorStop(motor);
-            LOGERROR("[gimbal] small pitch IMU limit: %.1fdeg (limit=%.1fdeg), motor stopped",
-                     imu_rad * RAD_2_DEGREE, limit_rad * RAD_2_DEGREE);
+            LOGERROR("[gimbal] small pitch IMU limit: %.1fdeg (window=[%.1f, %.1f]deg), motor stopped",
+                     imu_rad * RAD_2_DEGREE, min_rad * RAD_2_DEGREE, max_rad * RAD_2_DEGREE);
         }
         *fault = AXIS_LIMIT_FAULT;
         return AXIS_LIMIT_FAULT;
     }
 
     if (*fault == AXIS_LIMIT_FAULT) {
-        if (imu_rad <= limit_rad && imu_rad >= -limit_rad) {
+        if (imu_rad <= max_rad && imu_rad >= min_rad) {
             ResetController(&motor->motor_controller);
             *fault = AXIS_LIMIT_OK;
             return AXIS_LIMIT_RECOVERED;
@@ -278,7 +279,7 @@ static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float limit_
     }
 
     // 软限位：直接夹指令，防止在限位外继续累积
-    *target_rad = ClampFloat(*target_rad, -limit_rad, limit_rad);
+    *target_rad = ClampFloat(*target_rad, min_rad, max_rad);
     return AXIS_LIMIT_OK;
 }
 
@@ -305,7 +306,8 @@ static float UpdateGimbalLimits(void)
         if (state == AXIS_LIMIT_RECOVERED)
             target_rad = imu_pitch_rad;  // 恢复时重同步，避免目标跳变
         state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
-            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_deg * DEGREE_2_RAD : 0.0f,
+            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg * DEGREE_2_RAD : 0.0f,
+            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg * DEGREE_2_RAD : 0.0f,
             gimbal->small_pitch_imu_limit_margin_deg * DEGREE_2_RAD, imu_pitch_rad,
             &gimbal->small_pitch_hard_fault, &target_rad);
         if (state != AXIS_LIMIT_FAULT)
@@ -711,7 +713,8 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     // 小 Pitch 的 IMU 反馈限位：参数从机器人层拷到 instance，Ozone 之后可直接改写。
     gimbal->small_pitch_imu_limit_enable = gimbal_init_config->small_pitch_imu_limit.enable;
-    gimbal->small_pitch_imu_limit_deg = gimbal_init_config->small_pitch_imu_limit.limit_deg;
+    gimbal->small_pitch_imu_limit_min_deg = gimbal_init_config->small_pitch_imu_limit.min_deg;
+    gimbal->small_pitch_imu_limit_max_deg = gimbal_init_config->small_pitch_imu_limit.max_deg;
     gimbal->small_pitch_imu_limit_margin_deg = gimbal_init_config->small_pitch_imu_limit.margin_deg;
 
     // IMU 闭环轴的指令域方向：编码器 total_angle 增大时，IMU 角度增大填 +1，减小填 -1。

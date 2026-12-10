@@ -35,9 +35,11 @@
  *   硬故障 —— 实测 IMU 角超过 limit_deg + margin_deg 时零力矩锁存，回到 ±limit_deg 内自动恢复。
  * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
  * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
- *       会把枪口抬高，如果竖直档需要超过 limit_deg，把限位放宽或关闭本项。 */
+ *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。
+ * 窗口非对称：[MIN, MAX]，原值为对称的 ±45°。 */
 #define SMALL_PITCH_IMU_LIMIT_ENABLE 1
-#define SMALL_PITCH_IMU_LIMIT_DEG 45.0f
+#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-15.0f)
+#define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
 #define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
 
 // 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
@@ -271,8 +273,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 
                     .speed_PID =
                         {
-                            .Kp = 0.2f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.8f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 80.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -283,8 +285,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.3f,        //0.8
-                            .Kd = 0.0f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Kp = 0.4f,        //0.8
+                            .Kd = 0.003f,                    // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
@@ -345,7 +347,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .small_pitch_imu_limit =
         {
             .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
-            .limit_deg = SMALL_PITCH_IMU_LIMIT_DEG,
+            .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
+            .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
             .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
         },
     .gravity_config =
