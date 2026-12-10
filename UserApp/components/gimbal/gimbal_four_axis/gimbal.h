@@ -16,8 +16,10 @@
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
  * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；
- * SIGN 按实车标定（+1/-1），填反会让大 Yaw 反向拖着枪口走。 */
-#define YAW_SPEED_FF_RATIO 0.95f
+ * SIGN 按实车标定（+1/-1），填反会让大 Yaw 反向拖着枪口走。
+ * ★ 当前临时置 0：只验小陀螺反向补偿，避免两条前馈同时上线互相干扰。
+ *   小陀螺补偿稳定后再加回 0.95（若转云台出现抖/过冲，从 0.3 起逐步加）。 */
+#define YAW_SPEED_FF_RATIO 0.0f
 #define YAW_SPEED_FF_SIGN (-1.0f)
 
 /* 小陀螺（底盘自转）反向补偿：底盘以 ω 自转时，大 Yaw 必须反向跟着转，
@@ -26,8 +28,11 @@
  * chassis_rotate_wz 由底盘板经反向报文送来（wz 单位），GAIN 负责把它折算成 rad/s，
  * 所以 GAIN 的单位是 rad/s per wz 单位，只能实测标定；SIGN 决定方向。
  * 标定：小陀螺档让车转，GAIN 从 0 逐步加到 0.001~0.002，直到大 Yaw 不再被带偏；
- *       若大 Yaw 反而朝同一方向越跑越远，把 SIGN 取负。 */
-#define BIG_YAW_CHASSIS_SPIN_FF_GAIN +1.0f
+ *       若大 Yaw 反而朝同一方向越跑越远，把 SIGN 取负。
+ * ★ 量级：chassis_rotate_wz 是原始 wz 单位（小陀螺满速约 5000），不是 rad/s。
+ *   1 圈/秒 = 6.28 rad/s → GAIN ≈ 6.28 / 5000 ≈ 0.0013。
+ *   填 1.0 会给出 5000 rad/s 的速度目标，电机直接满力顶死，切勿这么填。 */
+#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0013f
 #define BIG_YAW_CHASSIS_SPIN_FF_SIGN (+1.0f)
 
 /* 水平档小 Yaw 保持中位：1 = 水平档把小 Yaw 目标取成虚拟 IMU 角，使关节回到中位，
