@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "bsp_dwt.h"
+#include "board_protocol.h"
 #include "daemon.h"
 #include "general_def.h"
 #include "robot_config.h"
@@ -13,6 +14,8 @@ static RobotInstance robot_instance;
 static RobotInstance *robot = &robot_instance;
 
 CANCommInstance *can_comm_instance = NULL;
+// 底盘 -> 云台 的反向报文，CANCommGet() 拿到后一直有效。
+static const ChassisToGimbal_s *chassis_rx = NULL;
 static Int16ToBytes transmit_data;
 
 //连发模式切换
@@ -277,11 +280,20 @@ void RobotInit(void)
     robot->gimbal = GimbalInit(&gimbal_init_config);
     robot->shoot = ShootInit(&shoot_init_config);
     can_comm_instance = CANCommInit(&comm_config);
+    // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
+    chassis_rx = (const ChassisToGimbal_s *)CANCommGet(can_comm_instance);
     VofaInit();
 }
 
 void RobotCMDTask(void)
 {
+    // 底盘自转速度先落到指令里，GimbalTask 每周期都要用它算速度前馈；
+    // 底盘离线时指针为空或数据为 0，前馈自然是 0。
+    if (chassis_rx != NULL && CANCommIsOnline(can_comm_instance))
+        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = (float)chassis_rx->chassis_yaw_rate;
+    else
+        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = 0.0f;
+
     RemoteControlSet();
 }
 
