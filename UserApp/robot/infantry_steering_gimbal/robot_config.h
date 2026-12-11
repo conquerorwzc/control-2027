@@ -270,11 +270,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .tx_period_ms = 5,  // 大 Yaw 降到 200 Hz，给 CAN1 让出带宽
             .controller_param_init_config =
                 {
-
+//TODO：大YAW参数目前无法确认这是12/11极限版本
                     .speed_PID =
                         {
-                            .Kp = 0.8f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 50.0f,             // N*m/rad，速度误差积分增益
+                            .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 30.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -285,9 +285,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.4f,        //0.8
-                            .Kd = 0.001f,                    // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Kp = 0.35f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
+                            .Kd = 0.001f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
                             .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
