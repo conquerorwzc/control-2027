@@ -805,11 +805,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     AxisLimit_Config_s *small_yaw_limit_config = &gimbal->small_yaw_limit;
     small_yaw_limit_config->direction = (-1.0f);//优先标定确保IMU和电机方向对应
-    // 2026-12-11 窗口 = 编码器中位 ±45°：中位 -1.1556797 rad，
-    //   下限 = -1.1556797 - 0.78539816 = -1.94108，
-    //   上限 = -1.1556797 + 0.78539816 = -0.37028。
-    small_yaw_limit_config->min_rad = (-1.94108f);
-    small_yaw_limit_config->max_rad = (-0.37028f);
+    // 2026-12-11 窗口 = 编码器中位 ±45°：中位 -0.1520176 rad，
+    //   下限 = -0.1520176 - 0.78539816 = -0.93741576，
+    //   上限 = -0.1520176 + 0.78539816 = 0.63338056。
+    small_yaw_limit_config->min_rad = (-0.93742f);
+    small_yaw_limit_config->max_rad = (0.63338f);
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;

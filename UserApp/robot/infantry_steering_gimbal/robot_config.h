@@ -14,8 +14,8 @@
 
 // ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-//   2026-12-11 重新实测 total_angle = -1.1556797 rad，换算 -66.2156°。
-#define ALIGN_DEG (-66.2156f)
+//   2026-12-11 重新实测 total_angle = -0.1520176 rad，换算 -8.7100°。
+#define ALIGN_DEG (-8.7100f)
 #define BIG_YAW_VIRTUAL_IMU_ENABLE 1
 #define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
 
@@ -285,7 +285,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.35f,        //0.8
+                            .Kp = 0.45f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
                             .Kd = 0.001f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位

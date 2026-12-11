@@ -32,8 +32,8 @@
  * ★ 量级：chassis_rotate_wz 是原始 wz 单位（小陀螺满速约 5000），不是 rad/s。
  *   1 圈/秒 = 6.28 rad/s → GAIN ≈ 6.28 / 5000 ≈ 0.0013。
  *   填 1.0 会给出 5000 rad/s 的速度目标，电机直接满力顶死，切勿这么填。 */
-#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0013f
-#define BIG_YAW_CHASSIS_SPIN_FF_SIGN (+1.0f)
+#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0005f
+#define BIG_YAW_CHASSIS_SPIN_FF_SIGN (-1.0f)
 
 /* 水平档小 Yaw 保持中位：1 = 水平档把小 Yaw 目标取成虚拟 IMU 角，使关节回到中位，
  * 水平档的瞄准由大 Yaw 单独完成（精度只靠大 Yaw）；0 = 两轴共同瞄准（原行为）。
