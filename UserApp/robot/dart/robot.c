@@ -11,7 +11,8 @@
  * 当前装配阶段 DART_LOADER_ONLY=1: 只初始化装填舵机(上电输出 135°),
  * 其他机构不注册/不运行; 改回 0 即恢复原有全功能。
  *
- * 操作映射见 robot_config.h 底部说明。
+ * 参数全部来自 robot_config.h 的 dart_robot_init_config(唯一的数值来源),
+ * 这里只做遥控器解析、安全逻辑与命令分发; 操作映射见 robot_config.h 底部说明。
  */
 #include "robot.h"
 
@@ -28,9 +29,9 @@ static RobotInstance* robot = NULL;
 static LoaderDartInstance* loader = NULL;
 /* 调试用装填舵机 1 的目标角(deg): 调试器直接改写 x, 下一周期 RobotTask 就会生效。
  * volatile 防止编译器把"只读变量"优化成常量; 调完请删掉这段调试代码,
- * 让装填舵机回到 LoaderDartInit() 的 DART_LOADER_INIT_DEG(135°) 默认角。 */
-float x = DART_LOADER_INIT_DEG;
-float y = DART_LOADER_INIT_DEG;
+ * 让装填舵机回到 LoaderDartInit() 的装配对位角(robot_config.h 的 loader.pwm.init_deg)默认角。 */
+float x = 0.0f;
+float y = 0.0f;
 #if !DART_LOADER_ONLY
 static ShootDartInstance* shoot = NULL;
 static GimbalDartInstance* gimbal = NULL;
@@ -45,8 +46,8 @@ static uint8_t sw_left_last = RC_SW_OFF;  // 左开关上一帧(任务侧边沿�
 #if !DART_LOADER_ONLY
 /* 摇杆/拨轮归一化 [-1, 1], 带死区 */
 static float StickToNorm(int16_t stick) {
-  if (fabsf((float)stick) <= (float)DART_RC_DEADZONE) return 0.0f;
-  return (float)stick / (float)DART_STICK_FULL;
+  if (fabsf((float)stick) <= (float)dart_robot_init_config.rc_deadzone) return 0.0f;
+  return (float)stick / (float)dart_robot_init_config.rc_stick_full;
 }
 
 
@@ -93,7 +94,7 @@ static void RCCommandUpdate(void) {
   RC_ctrl_t* rc = &rc_data[TEMP];
 
   // 左摇杆水平 -> yaw 角速度(两档一致)
-  GimbalDartSetYawRate(gimbal, StickToNorm(rc->rc.rocker_l_) * DART_YAW_SENSITIVITY_DPS);
+  GimbalDartSetYawRate(gimbal, StickToNorm(rc->rc.rocker_l_) * dart_robot_init_config.yaw_rate_full_scale_dps);
 
   // 右摇杆竖直 -> 扳机丝杆(两档同轴): 正常档 = 射力微调; 调试档 = 点动
   float screw_stick = StickToNorm(rc->rc.rocker_r1);
@@ -104,16 +105,16 @@ static void RCCommandUpdate(void) {
     // 右摇杆水平 = 舵机角度增量(松手即停, 防松手跳变误触发)
     float servo_stick = StickToNorm(rc->rc.rocker_r_);
     if (servo_stick != 0.0f) {
-      ShootDartAdjustServoAngle(shoot, servo_stick * DART_SERVO_ADJ_DPS * DART_TASK_DT_S);
+      ShootDartAdjustServoAngle(shoot, servo_stick * shoot->servo.adj_dps * dart_robot_init_config.task_dt_s);
     }
     // 左摇杆竖直 = 同步带点动(上推=储能方向); 右摇杆竖直 = 丝杆点动(上推=射力增大)
-    ShootDartSetDebug(shoot, true, StickToNorm(rc->rc.rocker_l1) * DART_DEBUG_BELT_MAX_SPEED_DPS,
-                         screw_stick * DART_DEBUG_SCREW_MAX_SPEED_DPS);
+    ShootDartSetDebug(shoot, true, StickToNorm(rc->rc.rocker_l1) * shoot->debug.belt_max_speed_dps,
+                         screw_stick * shoot->debug.screw_max_speed_dps);
   } else {
     ShootDartSetDebug(shoot, false, 0.0f, 0.0f);
     // 右摇杆竖直 -> 射力(丝杆位置)微调, 仅 IDLE 生效(shoot 内部约束: READY 时扳机带载锁着平台)
     if (screw_stick != 0.0f) {
-      ShootDartAdjustScrewPos(shoot, screw_stick * DART_SCREW_ADJ_DPS * DART_TASK_DT_S);
+      ShootDartAdjustScrewPos(shoot, screw_stick * shoot->screw.adj_dps * dart_robot_init_config.task_dt_s);
     }
   }
 
@@ -138,24 +139,65 @@ static void RCCommandUpdate(void) {
 }
 #endif /* !DART_LOADER_ONLY */
 
+/* 配置自洽性检查: 浮点参数无法用编译期断言(_Static_assert 只吃整型常量表达式),
+ * 因此上电时统一检查一次: 配置写错立刻报错, 而不是让机构带着错参数乱动。 */
+static void CheckConfig(void) {
+  const DartRobot_Init_Config_s* c = &dart_robot_init_config;
+  bool ok = true;
+
+  if (!(c->shoot.screw.pos_max_deg > c->shoot.screw.pos_min_deg)) {
+    LOGERROR("[dart] config: screw force range invalid (min %d >= max %d)", (int)c->shoot.screw.pos_min_deg,
+             (int)c->shoot.screw.pos_max_deg);
+    ok = false;
+  }
+  if (!(c->shoot.belt_travel.charge_deg > c->shoot.belt_cali.backoff_deg)) {
+    LOGERROR("[dart] config: belt charge travel (%d) must exceed home/release position (%d)",
+             (int)c->shoot.belt_travel.charge_deg, (int)c->shoot.belt_cali.backoff_deg);
+    ok = false;
+  }
+  if (!(c->gimbal.soft_limit_deg > c->gimbal.lead_limit_deg)) {
+    LOGERROR("[dart] config: yaw soft limit (%d) must exceed lead limit (%d)", (int)c->gimbal.soft_limit_deg,
+             (int)c->gimbal.lead_limit_deg);
+    ok = false;
+  }
+  if (!(c->loader.lift.delta_max_deg >= 0.0f)) {
+    LOGERROR("[dart] config: lift delta_max_deg must be >= 0");
+    ok = false;
+  }
+  if (!(c->loader.pwm.angle_max_deg > c->loader.pwm.angle_min_deg) ||
+      !(c->shoot.servo.angle_max_deg > c->shoot.servo.angle_min_deg)) {
+    LOGERROR("[dart] config: servo angle range invalid");
+    ok = false;
+  }
+  if (!ok) {
+    LOGERROR("[dart] config check FAILED: fix robot_config.h before running the robot");
+  } else {
+    LOGINFO("[dart] config check ok");
+  }
+}
+
 void RobotInit(void) {
+  CheckConfig();
   robot = (RobotInstance*)zmalloc(sizeof(RobotInstance));
   robot->robot_mode = ROBOT_POWER_ON;
+  // 调试变量的初值取自配置(文件级静态初始化不能用非常量表达式, 故在此赋值)
+  x = dart_robot_init_config.loader.pwm.init_deg;
+  y = x;
 
 #if DART_LOADER_ONLY
-  // 装配阶段: 只初始化装填舵机(上电即输出 DART_LOADER_INIT_DEG);
+  // 装配阶段: 只初始化装填舵机(上电即输出 loader.pwm.init_deg);
   // 同步带/丝杆/扳机舵机/yaw 一律不注册, 上电不会自动校准、电机不出力矩
-  loader = LoaderDartInit();
+  loader = LoaderDartInit(&dart_robot_init_config.loader);
   robot->loader = loader;
   LOGINFO("[dart] loader-only mode: 3 loading servos at %d deg, other mechanisms disabled",
-          (int)DART_LOADER_INIT_DEG);
+          (int)dart_robot_init_config.loader.pwm.init_deg);
 #else
-  rc_data = RemoteControlInit(DART_RC_UART);
+  rc_data = RemoteControlInit(dart_robot_init_config.rc_uart);
   robot->rc_data = rc_data;
 
-  gimbal = GimbalDartInit();
-  shoot = ShootDartInit();
-  loader = LoaderDartInit();
+  gimbal = GimbalDartInit(&dart_robot_init_config.gimbal);
+  shoot = ShootDartInit(&dart_robot_init_config.shoot);
+  loader = LoaderDartInit(&dart_robot_init_config.loader);
   robot->gimbal = gimbal;
   robot->shoot = shoot;
   robot->loader = loader;

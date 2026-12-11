@@ -6,6 +6,11 @@
  *   - shoot  (shoot/shoot_dart):   同步带 x2 + 扳机丝杆 + 扳机舵机的状态机;
  *   - gimbal (gimbal/gimbal_dart): 发射架 yaw;
  *   - loader (loader/loader_dart): 装填机构, 3x PWM 舵机(TIM1 CH2/3/4)。
+ *
+ * 分层约定:
+ *   - 三个组件各自暴露 *_Init_Config_s, 本层用 DartRobot_Init_Config_s 聚合;
+ *   - 所有数值集中在 robot_config.h(唯一的静态配置对象 dart_robot_init_config);
+ *   - 组件不反向依赖本层, 本层也不依赖组件内部实现。
  */
 #pragma once
 
@@ -19,6 +24,25 @@ typedef enum {
   ROBOT_POWER_ON = 0,      // 使能运行
   ROBOT_EMERGENCY_STOP,    // 失能/急停(右开关下档或遥控器离线)
 } Robot_Mode_e;
+
+/**
+ * @brief 飞镖架机器人级初始化配置: 聚合三个执行层组件的配置 + 遥控器等机器人自身参数
+ */
+typedef struct {
+  /* ---- 执行层组件配置 ---- */
+  GimbalDart_Init_Config_s gimbal;  // 发射架 yaw
+  ShootDart_Init_Config_s shoot;    // 同步带 + 扳机丝杆 + 扳机舵机
+  LoaderDart_Init_Config_s loader;  // 装填机构: 剪叉升降 + 储存轨道挡块
+
+  /* ---- 遥控器与输入映射(机器人层自有) ---- */
+  UART_HandleTypeDef* rc_uart;   // DR16 串口: F407 huart3 / H7 huart5
+  uint16_t rc_deadzone;          // 摇杆死区
+  uint16_t rc_stick_full;        // 摇杆满行程
+  float yaw_rate_full_scale_dps; // 满杆 yaw 角速度 (deg/s)
+
+  /* ---- 任务 ---- */
+  float task_dt_s;  // RobotTask 标称周期 (s)
+} DartRobot_Init_Config_s;
 
 /* 机器人主实例 */
 typedef struct {
