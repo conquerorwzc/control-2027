@@ -96,8 +96,10 @@ Dual-board communication is via CAN (shared bus — watch out for ID conflicts a
 
 ## Style & naming
 
-- `.clang-format`: Google style, 120 cols, 4-space indent, no tabs
-- `.clangd`: ClangTidy with `performance-*`, `modernize-*`, `clang-analyzer-*`, plus identifier naming rules.
+- **格式化以 `.clang-format` 为准**: Google 基风格, 120 列, 2 空格缩进, K&R 大括号, 无 Tab。IDEA/CLion 与 VSCode 都读这个文件, 不要在代码里手工改格式与它对着干。
+- **唯一允许的人工排版区**: 大块"指定初始化器"配置表(如 `robot_config.h` 的参数表)用 `// clang-format off` … `// clang-format on` 包住, 内部保持"字段 = {" 贴在一起、每层 2 格的写法。
+  原因: clang-format 对"指定初始化器里的大括号"固定拆行(第 2 层起必断), 而这些表是纯数据表, 可读性优先于机器排版。表以外的所有代码一律走格式化工具。
+- `.clangd`: ClangTidy with `performance-*`, `modernize-*`, `clang-analyzer-*`, plus identifier naming rules。ClangTidy 只在本地 IDE 提示, **不是 CI 门禁**; 但命名规则要照着写。
 
 ### Naming conventions (enforced by ClangTidy — different from typical C)
 

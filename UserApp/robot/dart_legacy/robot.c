@@ -11,16 +11,14 @@ RobotInstance* robot = NULL;
 static DartInstance* dart = NULL;
 static RC_ctrl_t* rc_data = NULL;
 
-bool IsInDeadzone(int16_t value) {
-  return (abs(value) < RC_DEADZONE);
-}    //死区检测
+bool IsInDeadzone(int16_t value) { return (abs(value) < RC_DEADZONE); }  // 死区检测
 
 float MapStickToSpeed(int16_t stick_value, float max_speed) {
   if (IsInDeadzone(stick_value)) {
     return 0.0f;
   }
   return ((float)stick_value / 660.0f) * max_speed;
-}     //映射摇杆值到电机速度
+}  // 映射摇杆值到电机速度
 
 void DartInit(void) {
   // 内存分配与清零: zmalloc 在 user_lib.c 中定义，它会自动执行 memset 清零
@@ -33,8 +31,8 @@ void DartInit(void) {
 
   // 初始化 垂直推杆 (M2006)
   // 这里的PID配置包含了 PID_ErrorHandle，用于校准时的堵转检测
-//  Motor_Init_Config_s vert_conf = PUSH_ROD_CONFIG(&hcan1, PUSH_VERT_ID, MOTOR_DIRECTION_NORMAL);
-//  dart->vertical_pushrod = DJIMotorInit(&vert_conf);
+  //  Motor_Init_Config_s vert_conf = PUSH_ROD_CONFIG(&hcan1, PUSH_VERT_ID, MOTOR_DIRECTION_NORMAL);
+  //  dart->vertical_pushrod = DJIMotorInit(&vert_conf);
   Motor_Init_Config_s vert_conf = PUSH_VERT_CONFIG(&hcan1, PUSH_VERT_ID, MOTOR_DIRECTION_NORMAL);
   dart->vertical_pushrod = DJIMotorInit(&vert_conf);
   // 初始化 水平推杆 (M2006)
@@ -60,9 +58,9 @@ void DartInit(void) {
   dart->friction_motor[3] = DJIMotorInit(&fric_rd_conf);
 
   /* ================= 状态机初始值 ================= */
-  dart->current_mode = DART_MODE_DEBUG;      // 上电默认调试，防误触
-  dart->calibration_step = CALI_STEP_IDLE;   // 校准闲置
-  dart->is_calibrated = false;               // 未校准
+  dart->current_mode = DART_MODE_DEBUG;     // 上电默认调试，防误触
+  dart->calibration_step = CALI_STEP_IDLE;  // 校准闲置
+  dart->is_calibrated = false;              // 未校准
 
   // 初始命令清零
   dart->dart_ctrl_cmd.fire_command = false;
@@ -73,7 +71,6 @@ void DartInit(void) {
   dart->is_hori_blocked = false;
   dart->hori_block_position = 0.0f;
   dart->fric_base_speed = FRIC_BASE_MIN_SPEED;
-
 }
 
 void RobotInit(void) {
@@ -86,7 +83,7 @@ void RobotInit(void) {
 
   // 3. 初始化飞镖系统
   DartInit();
-  robot->dart = dart; // 关联指针
+  robot->dart = dart;  // 关联指针
   robot->robot_mode = ROBOT_POWER_ON;
   DJIMotorOuterLoop(dart->horizontal_pushrod, SPEED_LOOP);
   DJIMotorSetPIDRef(dart->horizontal_pushrod, 0);
@@ -95,7 +92,7 @@ void RobotInit(void) {
 }
 
 /* 检查电机是否堵转 (用于校准) */
-static bool IsMotorBlocked(DJIMotorInstance *motor) {
+static bool IsMotorBlocked(DJIMotorInstance* motor) {
   if (motor == NULL) return false;
   // 读取底层PID错误状态
   if (motor->motor_controller.speed_PID.ERRORHandler.ERRORType == PID_MOTOR_BLOCKED_ERROR) {
@@ -106,7 +103,6 @@ static bool IsMotorBlocked(DJIMotorInstance *motor) {
   }
   return false;
 }
-
 
 /* 状态机逻辑 */
 void DartStateMachineUpdate(void) {
@@ -142,9 +138,9 @@ void DartStateMachineUpdate(void) {
   // 上档：自动打弹
   else if (switch_is_up(rc_data->rc.switch_right)) {
     if (dart->is_calibrated) {
-      dart->current_mode = DART_MODE_AUTO_FIRE; // 只有校准过才允许自动打弹
+      dart->current_mode = DART_MODE_AUTO_FIRE;  // 只有校准过才允许自动打弹
     } else {
-      dart->current_mode = DART_MODE_CALIBRATING; // 否则强制去校准
+      dart->current_mode = DART_MODE_CALIBRATING;  // 否则强制去校准
     }
   }
 }
@@ -153,36 +149,34 @@ void DartStateMachineUpdate(void) {
 static float yaw_current_target = 0.0f;
 /* 调试模式： */
 void DartDebugModeHandler(void) {
-  if (rc_data == NULL) return;// 检查指针有效性 (防止空指针)
-  DJIMotorEnable(dart->yaw_motor); //因为在cali里写了yaw轴失能代码，回到debug里需要使能
+  if (rc_data == NULL) return;      // 检查指针有效性 (防止空指针)
+  DJIMotorEnable(dart->yaw_motor);  // 因为在cali里写了yaw轴失能代码，回到debug里需要使能
   int16_t stick_val = rc_data->rc.rocker_l_;
-//   --- 1. Yaw 轴 (左摇杆左右 rocker_l_) ---
-//   使用“增量式”位置控制：推杆增加角度，回中保持角度
+  //   --- 1. Yaw 轴 (左摇杆左右 rocker_l_) ---
+  //   使用“增量式”位置控制：推杆增加角度，回中保持角度
   float angle_inc = ((float)stick_val / 66.0f) * YAW_SENSITIVITY;
   yaw_current_target -= angle_inc;
   float current_angle = dart->yaw_motor->measure.total_angle;
   float max_lead_angle = 15.0f;
   if (yaw_current_target > current_angle + max_lead_angle) {
     yaw_current_target = current_angle + max_lead_angle;
-  }
-  else if (yaw_current_target < current_angle - max_lead_angle) {
+  } else if (yaw_current_target < current_angle - max_lead_angle) {
     yaw_current_target = current_angle - max_lead_angle;
   }
   VAL_LIMIT(yaw_current_target, -5000.0f, 5000.0f);
   DJIMotorOuterLoop(dart->yaw_motor, ANGLE_LOOP);
   DJIMotorSetPIDRef(dart->yaw_motor, yaw_current_target);
 
-
   // --- 2. 垂直推杆 (左摇杆上下 rocker_l1) ---
- // 速度环控制
+  // 速度环控制
   float vert_speed = MapStickToSpeed(rc_data->rc.rocker_l1, DART_PUSHROD_MAX_SPEED);
   DJIMotorOuterLoop(dart->vertical_pushrod, SPEED_LOOP);
   DJIMotorSetPIDRef(dart->vertical_pushrod, vert_speed);
 
   // 角度环测试（操作方法：先进校准模式，确定零点切debug）
-//    float vert_fire_target_debug = dart->vert_zero_ecd + CALI_BACK_OFFSET + 676000;//+往上，-往下719000650000
-//      DJIMotorOuterLoop(dart->vertical_pushrod, ANGLE_LOOP);
-//      DJIMotorSetPIDRef(dart->vertical_pushrod, vert_fire_target_debug);
+  //    float vert_fire_target_debug = dart->vert_zero_ecd + CALI_BACK_OFFSET + 676000;//+往上，-往下719000650000
+  //      DJIMotorOuterLoop(dart->vertical_pushrod, ANGLE_LOOP);
+  //      DJIMotorSetPIDRef(dart->vertical_pushrod, vert_fire_target_debug);
 
   // --- 3. 水平推杆 (右摇杆左右 rocker_r_) ---
   // 速度环控制
@@ -195,17 +189,15 @@ void DartDebugModeHandler(void) {
   //    DJIMotorOuterLoop(dart->horizontal_pushrod, ANGLE_LOOP);
   //    DJIMotorSetPIDRef(dart->horizontal_pushrod, hori_fire_target_debug);
 
-
   // --- 4. 摩擦轮 (右摇杆上下 rocker_r1) ---
   // 速度环控制，四个轮子同步
   float fric_speed = MapStickToSpeed(rc_data->rc.rocker_r1, DART_FRICTION_MAX_SPEED);
 
-  for(int i=0; i<4; i++) {
+  for (int i = 0; i < 4; i++) {
     DJIMotorOuterLoop(dart->friction_motor[i], SPEED_LOOP);
     DJIMotorSetPIDRef(dart->friction_motor[i], fric_speed);
   }
 }
-
 
 /* 校准模式处理 */
 static void DartCalibrationHandler(void) {
@@ -214,7 +206,6 @@ static void DartCalibrationHandler(void) {
     DJIMotorStop(dart->yaw_motor);
     // 重置Yaw目标值到当前位置
     yaw_current_target = dart->yaw_motor->measure.total_angle;
-
   }
   switch (dart->calibration_step) {
       // --- 【关键修复】IDLE 状态：打扫战场，清除一切残留 ---
@@ -286,15 +277,13 @@ static void DartCalibrationHandler(void) {
       // 必须至少运行500ms才允许判断完成
       uint32_t elapsed_time = HAL_GetTick() - vert_back_start_time;
 
-      if (elapsed_time > 1500 &&
-          (vert_error < CALI_POS_THRESHOLD ||
-           vert_speed_actual < CALI_SPEED_THRESHOLD)) {
+      if (elapsed_time > 1500 && (vert_error < CALI_POS_THRESHOLD || vert_speed_actual < CALI_SPEED_THRESHOLD)) {
         // 完成回退
         DJIMotorOuterLoop(dart->vertical_pushrod, SPEED_LOOP);
         DJIMotorSetPIDRef(dart->vertical_pushrod, 0);
         dart->vertical_pushrod->motor_controller.angle_PID.MaxOut = saved_vert_angle_maxout;
         dart->calibration_step = CALI_STEP_HORI_PUSH;
-        vert_back_start_time = 0; // 重置计时器
+        vert_back_start_time = 0;  // 重置计时器
       }
       break;
 
@@ -304,7 +293,7 @@ static void DartCalibrationHandler(void) {
       dart->horizontal_pushrod->motor_controller.speed_PID.IntegralLimit = 500.0f;
 
       DJIMotorOuterLoop(dart->horizontal_pushrod, SPEED_LOOP);
-      DJIMotorSetPIDRef(dart->horizontal_pushrod, -CALI_SPEED); // 确认方向是否正确
+      DJIMotorSetPIDRef(dart->horizontal_pushrod, -CALI_SPEED);  // 确认方向是否正确
 
       DJIMotorOuterLoop(dart->vertical_pushrod, SPEED_LOOP);
       DJIMotorSetPIDRef(dart->vertical_pushrod, 0);
@@ -322,8 +311,6 @@ static void DartCalibrationHandler(void) {
         // 恢复PID状态
         dart->horizontal_pushrod->motor_controller.speed_PID.MaxOut = 16000.0f;
         dart->horizontal_pushrod->motor_controller.speed_PID.IntegralLimit = 3000.0f;
-
-
       }
       break;
 
@@ -357,10 +344,8 @@ static void DartCalibrationHandler(void) {
       dart->is_calibrated = true;
       // 校准完成，自动切回 Ready 模式
       // 重置角度环的Ref，使其与当前位置一致
-      dart->horizontal_pushrod->motor_controller.angle_PID.Ref =
-          dart->horizontal_pushrod->measure.total_angle;
-      dart->vertical_pushrod->motor_controller.angle_PID.Ref =
-          dart->vertical_pushrod->measure.total_angle;
+      dart->horizontal_pushrod->motor_controller.angle_PID.Ref = dart->horizontal_pushrod->measure.total_angle;
+      dart->vertical_pushrod->motor_controller.angle_PID.Ref = dart->vertical_pushrod->measure.total_angle;
       dart->vertical_pushrod->motor_controller.speed_PID.MaxOut = 15000.0f;
       dart->current_mode = DART_MODE_AUTO_READY;
       break;
@@ -372,9 +357,9 @@ void DartAutoFireHandler(void) {
   if (rc_data == NULL) return;
 
   // ========== 【遥控器输入处理】 ==========
-  int16_t stick_right_y = rc_data->rc.rocker_r1; // 右摇杆垂直 (控制运行/暂停)
-  int16_t stick_left_x  = rc_data->rc.rocker_l_; // 左摇杆水平 (Yaw瞄准)
-  int16_t stick_left_y  = rc_data->rc.rocker_l1; // 左摇杆垂直 (摩擦轮微调)
+  int16_t stick_right_y = rc_data->rc.rocker_r1;  // 右摇杆垂直 (控制运行/暂停)
+  int16_t stick_left_x = rc_data->rc.rocker_l_;   // 左摇杆水平 (Yaw瞄准)
+  int16_t stick_left_y = rc_data->rc.rocker_l1;   // 左摇杆垂直 (摩擦轮微调)
 
   // 安全检查：必须已校准
   if (!dart->is_calibrated || dart->vert_zero_ecd == 0.0f) {
@@ -401,15 +386,13 @@ void DartAutoFireHandler(void) {
     float max_lead_angle = 15.0f;
     if (yaw_current_target > current_angle + max_lead_angle) {
       yaw_current_target = current_angle + max_lead_angle;
-    }
-    else if (yaw_current_target < current_angle - max_lead_angle) {
+    } else if (yaw_current_target < current_angle - max_lead_angle) {
       yaw_current_target = current_angle - max_lead_angle;
     }
     VAL_LIMIT(yaw_current_target, -5000.0f, 5000.0f);
     DJIMotorOuterLoop(dart->yaw_motor, ANGLE_LOOP);
     DJIMotorSetPIDRef(dart->yaw_motor, yaw_current_target);
   }
-
 
   // --- 摩擦轮速度微调 (始终有效) ---
   static uint32_t last_speed_adjust_time = 0;
@@ -427,9 +410,9 @@ void DartAutoFireHandler(void) {
   static uint32_t step_start_time = 0;
   static uint32_t pause_timer = 0;
   static uint8_t last_mode = 255;
-  static bool step_completed = false; // 作为完成标志以判断能否进入下一个状态
-  static bool was_running = false;  // 用于判断是否仍在运行，确保每次运行的时候都开始重新计时
-  static bool just_started_running = false; // 是否刚刚开始运行
+  static bool step_completed = false;        // 作为完成标志以判断能否进入下一个状态
+  static bool was_running = false;           // 用于判断是否仍在运行，确保每次运行的时候都开始重新计时
+  static bool just_started_running = false;  // 是否刚刚开始运行
 
   // 模式切换时重置状态
   if (last_mode != dart->current_mode) {
@@ -457,8 +440,8 @@ void DartAutoFireHandler(void) {
   // 向前推：运行
   // 向后拨：暂停
   // 回中：保持当前状态（不前进也不重置）
-  bool should_run = (stick_right_y > RC_DEADZONE);    // 向前推
-  bool should_pause = (stick_right_y < -RC_DEADZONE); // 向后拨
+  bool should_run = (stick_right_y > RC_DEADZONE);     // 向前推
+  bool should_pause = (stick_right_y < -RC_DEADZONE);  // 向后拨
 
   just_started_running = (should_run && !was_running);
   was_running = should_run;
@@ -471,7 +454,7 @@ void DartAutoFireHandler(void) {
     if (dart->current_step == PUSH_UP_RIGHT || dart->current_step == PUSH_UP_LEFT) {
       fric_speed = dart->fric_base_speed;  // 发射速度
     }
-    for(int i=0; i<4; i++) {
+    for (int i = 0; i < 4; i++) {
       DJIMotorOuterLoop(dart->friction_motor[i], SPEED_LOOP);
       DJIMotorSetPIDRef(dart->friction_motor[i], fric_speed);
     }
@@ -497,8 +480,9 @@ void DartAutoFireHandler(void) {
 
           bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_top_target) < 500.0f) &&
                                       (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 500.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 500.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
           if (elapsed_time > 200 && vertical_in_position && horizontal_in_position) {
@@ -536,10 +520,12 @@ void DartAutoFireHandler(void) {
           DJIMotorOuterLoop(dart->horizontal_pushrod, ANGLE_LOOP);
           DJIMotorSetPIDRef(dart->horizontal_pushrod, hori_right_target);
 
-          bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 500.0f) &&
-                                      (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 500.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool vertical_in_position =
+            (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 500.0f) &&
+            (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 500.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
 
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
@@ -578,10 +564,12 @@ void DartAutoFireHandler(void) {
           DJIMotorOuterLoop(dart->horizontal_pushrod, ANGLE_LOOP);
           DJIMotorSetPIDRef(dart->horizontal_pushrod, hori_left_target);
 
-          bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 750.0f) &&
-                                      (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 750.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool vertical_in_position =
+            (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 750.0f) &&
+            (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 750.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
           if (elapsed_time > 200 && vertical_in_position && horizontal_in_position) {
@@ -621,8 +609,9 @@ void DartAutoFireHandler(void) {
 
           bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_top_target) < 500.0f) &&
                                       (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 500.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 500.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
 
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
@@ -661,10 +650,12 @@ void DartAutoFireHandler(void) {
           DJIMotorOuterLoop(dart->horizontal_pushrod, ANGLE_LOOP);
           DJIMotorSetPIDRef(dart->horizontal_pushrod, hori_left_target);
 
-          bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 500.0f) &&
-                                      (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 500.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool vertical_in_position =
+            (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 500.0f) &&
+            (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_left_target) < 500.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
 
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
@@ -703,10 +694,12 @@ void DartAutoFireHandler(void) {
           DJIMotorOuterLoop(dart->horizontal_pushrod, ANGLE_LOOP);
           DJIMotorSetPIDRef(dart->horizontal_pushrod, hori_right_target);
 
-          bool vertical_in_position = (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 750.0f) &&
-                                      (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
-          bool horizontal_in_position = (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 750.0f) &&
-                                        (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
+          bool vertical_in_position =
+            (abs(dart->vertical_pushrod->measure.total_angle - vert_bottom_target) < 750.0f) &&
+            (abs(dart->vertical_pushrod->measure.speed_aps) < 50.0f);
+          bool horizontal_in_position =
+            (abs(dart->horizontal_pushrod->measure.total_angle - hori_right_target) < 750.0f) &&
+            (abs(dart->horizontal_pushrod->measure.speed_aps) < 50.0f);
 
           uint32_t elapsed_time = HAL_GetTick() - step_start_time;
 
@@ -748,9 +741,9 @@ void DartAutoFireHandler(void) {
     // 向后拨摇杆时暂停
 
     // 摩擦轮：怠速
-    for(int i=0; i<4; i++) {
+    for (int i = 0; i < 4; i++) {
       DJIMotorOuterLoop(dart->friction_motor[i], SPEED_LOOP);
-      DJIMotorSetPIDRef(dart->friction_motor[i], 1000.0f); // 怠速
+      DJIMotorSetPIDRef(dart->friction_motor[i], 1000.0f);  // 怠速
     }
 
     // 推杆：给0速度，停在当前位置
@@ -767,9 +760,9 @@ void DartAutoFireHandler(void) {
 
     // 摩擦轮：保持当前速度（如果是运行状态）或怠速（如果是暂停状态）
     // 这里我们简单处理为怠速
-    for(int i=0; i<4; i++) {
+    for (int i = 0; i < 4; i++) {
       DJIMotorOuterLoop(dart->friction_motor[i], SPEED_LOOP);
-      DJIMotorSetPIDRef(dart->friction_motor[i], 1000.0f); // 怠速
+      DJIMotorSetPIDRef(dart->friction_motor[i], 1000.0f);  // 怠速
     }
 
     // 推杆：保持当前位置（给0速度）
@@ -811,7 +804,7 @@ void RobotTask(void) {
         DJIMotorSetPIDRef(dart->yaw_motor, yaw_current_target);
       }
       // 摩擦轮保持怠速或停止
-      for(int i=0; i<4; i++) DJIMotorSetPIDRef(dart->friction_motor[i], 0);
+      for (int i = 0; i < 4; i++) DJIMotorSetPIDRef(dart->friction_motor[i], 0);
       break;
 
     case DART_MODE_AUTO_FIRE:
@@ -823,7 +816,7 @@ void RobotTask(void) {
       DJIMotorStop(dart->yaw_motor);
       DJIMotorStop(dart->vertical_pushrod);
       DJIMotorStop(dart->horizontal_pushrod);
-      for(int i=0; i<4; i++) DJIMotorStop(dart->friction_motor[i]);
+      for (int i = 0; i < 4; i++) DJIMotorStop(dart->friction_motor[i]);
       break;
 
     default:

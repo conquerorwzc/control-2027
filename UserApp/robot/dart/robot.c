@@ -36,8 +36,8 @@ float y = 0.0f;
 static ShootDartInstance* shoot = NULL;
 static GimbalDartInstance* gimbal = NULL;
 static RC_ctrl_t* rc_data = NULL;
-static bool rc_was_online = true;   // 用于失联/恢复边沿提示
-static bool was_debug_mode = false; // 用于进入调试档边沿提示
+static bool rc_was_online = true;         // 用于失联/恢复边沿提示
+static bool was_debug_mode = false;       // 用于进入调试档边沿提示
 static uint8_t sw_left_last = RC_SW_OFF;  // 左开关上一帧(任务侧边沿检测)
 /* @note 边沿必须在任务侧自己记: rc 模块的 TEMP/LAST 在串口回调里解析完立即互相拷贝,
  * 任务侧读到的 TEMP==LAST, 用它做开关边沿检测永远不触发(踩过: 一键储能无声无息) */
@@ -49,7 +49,6 @@ static float StickToNorm(int16_t stick) {
   if (fabsf((float)stick) <= (float)dart_robot_init_config.rc_deadzone) return 0.0f;
   return (float)stick / (float)dart_robot_init_config.rc_stick_full;
 }
-
 
 /* 使能/失能与急停: 右开关下档或遥控器离线即全部停机
  * 调试档(右开关上)使能时不自动校准: 上电即可在 IDLE 点动验方向,
@@ -109,7 +108,7 @@ static void RCCommandUpdate(void) {
     }
     // 左摇杆竖直 = 同步带点动(上推=储能方向); 右摇杆竖直 = 丝杆点动(上推=射力增大)
     ShootDartSetDebug(shoot, true, StickToNorm(rc->rc.rocker_l1) * shoot->debug.belt_max_speed_dps,
-                         screw_stick * shoot->debug.screw_max_speed_dps);
+                      screw_stick * shoot->debug.screw_max_speed_dps);
   } else {
     ShootDartSetDebug(shoot, false, 0.0f, 0.0f);
     // 右摇杆竖直 -> 射力(丝杆位置)微调, 仅 IDLE 生效(shoot 内部约束: READY 时扳机带载锁着平台)
@@ -223,7 +222,7 @@ void RobotTask(void) {
   if (shoot == NULL || gimbal == NULL || rc_data == NULL || loader == NULL) return;
 
   DartBuzzerService();  // 校准 BGM 分段补队(组曲长, 须周期调用)
-  SafetyUpdate();  // 失能/急停优先于一切控制
+  SafetyUpdate();       // 失能/急停优先于一切控制
   if (shoot->enabled) RCCommandUpdate();
 
   ShootDartTask(shoot);

@@ -17,9 +17,8 @@
 /* 舵机角度 -> 占空比: 角度线性映射到脉宽, 脉宽/周期即占空比 */
 static float ServoAngleToDuty(const ShootDartInstance* inst, float angle_deg) {
   float span = inst->servo.angle_max_deg - inst->servo.angle_min_deg;
-  float pulse_us = inst->servo.pulse_min_us +
-                   (angle_deg - inst->servo.angle_min_deg) *
-                       (inst->servo.pulse_max_us - inst->servo.pulse_min_us) / span;
+  float pulse_us = inst->servo.pulse_min_us + (angle_deg - inst->servo.angle_min_deg) *
+                                                (inst->servo.pulse_max_us - inst->servo.pulse_min_us) / span;
   return (pulse_us * 1e-6f) / inst->servo.period_s;
 }
 
@@ -77,9 +76,9 @@ static void ResetStallState(ShootDartInstance* inst) {
 
 /* 同步带位置移动的类型: 决定共模速度前馈用哪种规划 */
 typedef enum {
-  BELT_MOVE_NORMAL = 0, // 普通移动(故障保持等): 正常梯形规划
-  BELT_MOVE_HOME,       // 回撤到释放位: 靠近行程极限, 末段提前减速 + 低速爬行
-  BELT_MOVE_CHARGE,     // 储能拉拽: 经过"推块咬合区"时限速, 避免高速撞击
+  BELT_MOVE_NORMAL = 0,  // 普通移动(故障保持等): 正常梯形规划
+  BELT_MOVE_HOME,        // 回撤到释放位: 靠近行程极限, 末段提前减速 + 低速爬行
+  BELT_MOVE_CHARGE,      // 储能拉拽: 经过"推块咬合区"时限速, 避免高速撞击
 } Dart_Belt_Move_e;
 
 /* 前馈目标速度 -> 按加速度限幅平滑输出(梯形规划的"斜坡"环节)
@@ -140,7 +139,7 @@ static float BeltHomeFeedforward(ShootDartInstance* inst, float pos_err, float v
 }
 
 /* 同步带共模/差模控制(每周期唯一出口)
- *   差模: 两侧位置差 θ0−θ1 ∝ 两侧皮带张力差(见 robot_config.h), 低通+死区后 PD+I,
+ *   差模: 两侧位置差 θ0−θ1 ∝ 两侧皮带张力差(见 robot_config.h 的 belt_control 配置), 低通+死区后 PD+I,
  *         输出电流偏置 u -> 机0 前馈 −u / 机1 前馈 +u(叠加在速度环输出之后, 不写速度环积分,
  *         因此不会被积分限幅单边裁掉); 阻尼取实测相对速度, 不对位置求导。
  *   共模: v_common = 速度前馈 v_ff + 位置修正 P(只补小误差), 两台同一速度给定 -> 出力均担。
@@ -230,8 +229,7 @@ static void SetBeltSpeed(ShootDartInstance* inst, float speed_dps) {
  * @note 只作用于沿储能方向(正方向)运动; 回撤反向经过该区间不受影响(此时推块已脱离滑台)。 */
 static float BeltChargeSpeedLimit(ShootDartInstance* inst, float v_lim) {
   float pos = 0.5f * (inst->belt.pos_rel[0] + inst->belt.pos_rel[1]);  // 两侧相对零点的平均位置
-  float brake_start = inst->belt.engage_pos_deg - inst->belt.engage_half_deg -
-                      inst->belt.engage_margin_deg;
+  float brake_start = inst->belt.engage_pos_deg - inst->belt.engage_half_deg - inst->belt.engage_margin_deg;
   float zone_hi = inst->belt.engage_pos_deg + inst->belt.engage_half_deg;
   float cap;
   if (pos < brake_start) {
@@ -322,7 +320,7 @@ static void EnterFault(ShootDartInstance* inst) {
   SetServoAngle(inst, inst->servo.catch_deg);  // 回卡位角保持扣住
   if (inst->belt.zero_valid) {
     inst->belt.hold_pos = 0.5f * ((inst->belt.motor[0]->measure.total_angle - inst->belt.zero_offset[0]) +
-                                   (inst->belt.motor[1]->measure.total_angle - inst->belt.zero_offset[1]));
+                                  (inst->belt.motor[1]->measure.total_angle - inst->belt.zero_offset[1]));
   } else {
     inst->belt.hold_pos = 0.0f;
   }
@@ -353,8 +351,9 @@ static void StartCalibration(ShootDartInstance* inst, uint32_t now) {
   LOGINFO("[dart] start zero calibration (belt + screw)");
   if (from_fault) {
     // 故障后重新校准同样会移动整个扳机: 操作手必须先确认已卸压
-    LOGWARNING("[dart] recalibrating from FAULT: ensure the platform is NOT locked by the trigger (spring unloaded) "
-               "before proceeding - screw calibration moves the whole trigger");
+    LOGWARNING(
+      "[dart] recalibrating from FAULT: ensure the platform is NOT locked by the trigger (spring unloaded) "
+      "before proceeding - screw calibration moves the whole trigger");
   }
 }
 
@@ -388,7 +387,8 @@ static Screw_Drive_Result_e ScrewDriveToZero(ShootDartInstance* inst, uint32_t n
       return SCREW_DRIVE_NO_MOTION;  // 一直没动: 可能本来就在限位上, 也可能卡死, 由调用方区分
     }
   }
-  if (inst->screw.cali_max_travel_deg > 0.0f && travel > inst->screw.cali_max_travel_deg) return SCREW_DRIVE_OVER_TRAVEL;
+  if (inst->screw.cali_max_travel_deg > 0.0f && travel > inst->screw.cali_max_travel_deg)
+    return SCREW_DRIVE_OVER_TRAVEL;
   if (inst->screw.moved &&
       CheckStall(&inst->screw.stall, motor, now, inst->screw.cali_stall_speed_dps, inst->screw.cali_stall_ms)) {
     return SCREW_DRIVE_STALLED;
@@ -405,7 +405,7 @@ static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
       if (now - inst->step_start_ms > inst->belt.start_grace_ms) {  // 起步宽限, 防速度没上来就误判
         for (int i = 0; i < 2; i++) {
           if (CheckStall(&inst->belt.stall[i], inst->belt.motor[i], now, inst->belt.stall_speed_dps,
-                        inst->belt.stall_ms))
+                         inst->belt.stall_ms))
             inst->belt.stalled[i] = true;
         }
       }
@@ -552,8 +552,8 @@ static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
         inst->cali.step = CALI_STEP_SCREW_VERIFY_BACKOFF;
         inst->step_start_ms = now;
       } else {
-        LOGERROR("[dart] fault: screw zero not reproducible after %d retries (cand %d vs %d)", (int)inst->cali.verify_retry,
-                 (int)inst->screw.cand_zero, (int)zero_now);
+        LOGERROR("[dart] fault: screw zero not reproducible after %d retries (cand %d vs %d)",
+                 (int)inst->cali.verify_retry, (int)inst->screw.cand_zero, (int)zero_now);
         EnterFault(inst);
       }
       break;
@@ -571,9 +571,10 @@ static void HandleCalibrating(ShootDartInstance* inst, uint32_t now) {
         LOGINFO("[dart] calibration done (belt + screw): screw zero %d, force pos %d/%d deg, is_calibrated=1",
                 (int)inst->screw.zero_offset, (int)ScrewPosDeg(inst), (int)inst->screw.pos_deg);
       } else if (now - inst->step_start_ms > inst->screw.cali_timeout_ms) {
-        LOGERROR("[dart] fault: screw not reaching mid position (tgt %d, cur %d deg), check inst->screw.cali_direction "
-                 "/ inst->screw.pos_max_deg",
-                 (int)inst->screw.pos_deg, (int)ScrewPosDeg(inst));
+        LOGERROR(
+          "[dart] fault: screw not reaching mid position (tgt %d, cur %d deg), check inst->screw.cali_direction "
+          "/ inst->screw.pos_max_deg",
+          (int)inst->screw.pos_deg, (int)ScrewPosDeg(inst));
         EnterFault(inst);
       }
       break;
@@ -595,8 +596,8 @@ static void HandleCharging(ShootDartInstance* inst, uint32_t now) {
         inst->charge.step = CHARGE_STEP_DRIVE;
         inst->step_start_ms = now;
       } else if (now - inst->step_start_ms > inst->screw.settle_timeout_ms) {
-        LOGERROR("[dart] fault: screw not in position before charge (tgt %d, cur %d, tol %d)",
-                 (int)inst->screw.pos_deg, (int)ScrewPosDeg(inst), (int)inst->screw.pos_tol_deg);
+        LOGERROR("[dart] fault: screw not in position before charge (tgt %d, cur %d, tol %d)", (int)inst->screw.pos_deg,
+                 (int)ScrewPosDeg(inst), (int)inst->screw.pos_tol_deg);
         EnterFault(inst);
       }
       break;
@@ -623,8 +624,10 @@ static void HandleCharging(ShootDartInstance* inst, uint32_t now) {
         }
         if (stalled) {
           // 两侧同时顶死: 离目标近 = 拉到机械末端(正常完成); 离目标远 = 真卡滞/超行程(故障)
-          float err0 = fabsf((inst->belt.zero_offset[0] + inst->belt.charge_deg) - inst->belt.motor[0]->measure.total_angle);
-          float err1 = fabsf((inst->belt.zero_offset[1] + inst->belt.charge_deg) - inst->belt.motor[1]->measure.total_angle);
+          float err0 =
+            fabsf((inst->belt.zero_offset[0] + inst->belt.charge_deg) - inst->belt.motor[0]->measure.total_angle);
+          float err1 =
+            fabsf((inst->belt.zero_offset[1] + inst->belt.charge_deg) - inst->belt.motor[1]->measure.total_angle);
           float err_max = err0 > err1 ? err0 : err1;
           if (err_max < inst->belt.end_tol_deg) {
             uint32_t elapsed_ms = now - inst->step_start_ms;
@@ -735,8 +738,7 @@ static void HandleCommand(ShootDartInstance* inst, uint32_t now) {
         DartBuzzerCmdRejected();
       } else {
         LOGWARNING("[dart] charge ignored: state=%d (need IDLE=%d), is_calibrated=%d, recovery_retract=%d",
-                   (int)inst->state, (int)DART_STATE_IDLE, inst->is_calibrated ? 1 : 0,
-                   inst->recovery_retract ? 1 : 0);
+                   (int)inst->state, (int)DART_STATE_IDLE, inst->is_calibrated ? 1 : 0, inst->recovery_retract ? 1 : 0);
         DartBuzzerCmdRejected();
       }
       break;
@@ -770,8 +772,8 @@ static void MonitorBeltSync(ShootDartInstance* inst, uint32_t now) {
   float pos1 = inst->belt.pos_rel[1];
   if (fabsf(pos0 - pos1) > inst->belt.sync_warn_deg && now - inst->belt.sync_warn_ms > inst->sync_warn_period_ms) {
     inst->belt.sync_warn_ms = now;
-    LOGERROR("[dart] belt motors sync deviation exceeded: %d deg (L %d, R %d, thr %d)", (int)(pos0 - pos1),
-             (int)pos0, (int)pos1, (int)inst->belt.sync_warn_deg);
+    LOGERROR("[dart] belt motors sync deviation exceeded: %d deg (L %d, R %d, thr %d)", (int)(pos0 - pos1), (int)pos0,
+             (int)pos1, (int)inst->belt.sync_warn_deg);
   }
   // 运动时 1Hz 打同步状态: ff/v=前馈与共模给定, posdiff=扣零点位置差(∝张力差), err/u/si=差模环
   if (fabsf(inst->belt.v_common_dps) > inst->belt.sync_log_min_speed_dps &&
@@ -870,13 +872,13 @@ static void ApplyDebugMove(ShootDartInstance* inst, float dt_s, uint32_t now) {
       int pos_l = (int)(inst->belt.zero_valid ? inst->belt.pos_rel[0] : belt_l->measure.total_angle);
       int pos_r = (int)(inst->belt.zero_valid ? inst->belt.pos_rel[1] : belt_r->measure.total_angle);
       LOGINFO("[dart] debug spd %d/%d pos %d/%d posdiff %d err %d cur %d/%d iout %d", (int)belt_l->measure.speed_aps,
-              (int)belt_r->measure.speed_aps, pos_l, pos_r,
-              (int)pos_diff, (int)follow_err, (int)belt_l->measure.real_current, (int)belt_r->measure.real_current,
+              (int)belt_r->measure.speed_aps, pos_l, pos_r, (int)pos_diff, (int)follow_err,
+              (int)belt_l->measure.real_current, (int)belt_r->measure.real_current,
               (int)belt_l->motor_controller.speed_PID.Iout);
-      LOGINFO("[dart] debug sync ff %d v %d posdiff %d ref %d u %d si %d add %d/%d rel_speed %d", (int)inst->belt.v_ff_dps,
-              (int)inst->belt.v_common_dps, (int)inst->belt.pos_diff, (int)inst->belt.diff_ref, (int)inst->belt.sync_u,
-              (int)inst->belt.sync_i, (int)inst->belt.add_current[0], (int)inst->belt.add_current[1],
-              (int)(belt_l->measure.speed_aps - belt_r->measure.speed_aps));
+      LOGINFO("[dart] debug sync ff %d v %d posdiff %d ref %d u %d si %d add %d/%d rel_speed %d",
+              (int)inst->belt.v_ff_dps, (int)inst->belt.v_common_dps, (int)inst->belt.pos_diff,
+              (int)inst->belt.diff_ref, (int)inst->belt.sync_u, (int)inst->belt.sync_i, (int)inst->belt.add_current[0],
+              (int)inst->belt.add_current[1], (int)(belt_l->measure.speed_aps - belt_r->measure.speed_aps));
     }
   }
 }
@@ -1021,12 +1023,12 @@ ShootDartInstance* ShootDartInit(const ShootDart_Init_Config_s* cfg) {
 
   // 扳机舵机: 上电即输出卡位角(保持扣住发射平台)
   PWM_Init_Config_s servo_conf = {
-      .htim = cfg->servo.htim,
-      .channel = cfg->servo.channel,
-      .period = inst->servo.period_s,
-      .dutyratio = ServoAngleToDuty(inst, inst->servo.catch_deg),
-      .callback = NULL,
-      .id = inst,
+    .htim = cfg->servo.htim,
+    .channel = cfg->servo.channel,
+    .period = inst->servo.period_s,
+    .dutyratio = ServoAngleToDuty(inst, inst->servo.catch_deg),
+    .callback = NULL,
+    .id = inst,
   };
   inst->servo.pwm = PWMRegister(&servo_conf);
   inst->servo.angle_deg = inst->servo.catch_deg;
@@ -1039,13 +1041,13 @@ ShootDartInstance* ShootDartInit(const ShootDart_Init_Config_s* cfg) {
 
   // 共模位置环(pi 输出 = 速度给定)。Iout 不参与(纯 P), DeadBand = 0
   PID_Init_Config_s belt_common_cfg = {
-      .Kp = inst->belt.pos_kp,
-      .Ki = 0.0f,
-      .Kd = 0.0f,
-      .MaxOut = inst->belt.max_speed_dps,
-      .IntegralLimit = 0.0f,
-      .DeadBand = 0.0f,
-      .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,
+    .Kp = inst->belt.pos_kp,
+    .Ki = 0.0f,
+    .Kd = 0.0f,
+    .MaxOut = inst->belt.max_speed_dps,
+    .IntegralLimit = 0.0f,
+    .DeadBand = 0.0f,
+    .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral,
   };
   PIDInit(&inst->belt.common_pid, &belt_common_cfg);
 
@@ -1144,8 +1146,8 @@ void ShootDartTask(ShootDartInstance* inst) {
   inst->task_dt_s = dt_s;  // 实测周期(所有滤波器用它)
   // 两侧相对零点的位置(0=释放方向硬限位, 正=储能方向); 未校准时为 0
   for (int i = 0; i < 2; i++) {
-    inst->belt.pos_rel[i] = inst->belt.zero_valid ? inst->belt.motor[i]->measure.total_angle - inst->belt.zero_offset[i]
-                                                  : 0.0f;
+    inst->belt.pos_rel[i] =
+      inst->belt.zero_valid ? inst->belt.motor[i]->measure.total_angle - inst->belt.zero_offset[i] : 0.0f;
   }
 
   // 校准完成前严格限制同步带/丝杆力矩(所有模式生效), 防止卡死损坏
@@ -1156,9 +1158,9 @@ void ShootDartTask(ShootDartInstance* inst) {
     inst->belt.motor[i]->motor_controller.speed_PID.IntegralLimit = belt_ilim;
   }
   inst->screw.motor->motor_controller.speed_PID.MaxOut =
-      inst->is_calibrated ? inst->screw.max_out : inst->screw.cali_max_out;
+    inst->is_calibrated ? inst->screw.max_out : inst->screw.cali_max_out;
   inst->screw.motor->motor_controller.speed_PID.IntegralLimit =
-      inst->is_calibrated ? inst->screw.integral_limit : inst->screw.cali_integral_limit;
+    inst->is_calibrated ? inst->screw.integral_limit : inst->screw.cali_integral_limit;
   // 丝杆位置环输出限幅 = 最大速度; 丝杆校准的回退/回中位两步用各自更低的限速(每周期覆盖, 无需手动恢复)
   float screw_v_max = inst->screw.max_speed_dps;
   if (inst->state == DART_STATE_CALIBRATING) {
@@ -1227,7 +1229,7 @@ void ShootDartTask(ShootDartInstance* inst) {
         break;
     }
     if (inst->state != DART_STATE_FIRING) SetServoAngle(inst, inst->servo.catch_deg);  // 非发射时舵机保持卡位
-    if (inst->state != DART_STATE_CALIBRATING) ApplyScrewPosition(inst);  // 校准中由状态机控制丝杆
+    if (inst->state != DART_STATE_CALIBRATING) ApplyScrewPosition(inst);               // 校准中由状态机控制丝杆
   }
 
   MonitorBeltSync(inst, now);

@@ -17,12 +17,12 @@
 /* ---- 单发短音(毫赫兹 / ms) ---- */
 static void PlayTone(uint32_t freq_millihz, uint16_t duration_ms, uint8_t velocity) {
   Buzzer_Tone_Config_s tone = {
-      .frequency_millihz = freq_millihz,
-      .duration_ms = duration_ms,
-      .silence_ms = 0,
-      .count = 1,
-      .velocity = velocity,
-      .voice = kBuzzerVoiceBright,
+    .frequency_millihz = freq_millihz,
+    .duration_ms = duration_ms,
+    .silence_ms = 0,
+    .count = 1,
+    .velocity = velocity,
+    .voice = kBuzzerVoiceBright,
   };
   BuzzerPlayTone(&tone, NULL);
 }
@@ -30,39 +30,39 @@ static void PlayTone(uint32_t freq_millihz, uint16_t duration_ms, uint8_t veloci
 /* ---- 多音序列 ---- */
 /* 校准开始: Do-Mi-So 渐高, "启动"感 */
 static const Buzzer_Note_s kCaliStartNotes[] = {
-    {261626, 24, 90, &kBuzzerVoiceSoft},
-    {329628, 24, 100, &kBuzzerVoiceSoft},
-    {391995, 40, 110, &kBuzzerVoiceBright},
-    {0, 16, 0, NULL},
+  {261626, 24, 90, &kBuzzerVoiceSoft},
+  {329628, 24, 100, &kBuzzerVoiceSoft},
+  {391995, 40, 110, &kBuzzerVoiceBright},
+  {0, 16, 0, NULL},
 };
 static const Buzzer_Score_s kCaliStartScore = {
-    .notes = kCaliStartNotes,
-    .note_count = sizeof(kCaliStartNotes) / sizeof(kCaliStartNotes[0]),
-    .bpm = 180,
+  .notes = kCaliStartNotes,
+  .note_count = sizeof(kCaliStartNotes) / sizeof(kCaliStartNotes[0]),
+  .bpm = 180,
 };
 
 /* 校准完成: Mi-So 上行, "就绪"感 */
 static const Buzzer_Note_s kCaliDoneNotes[] = {
-    {329628, 28, 100, &kBuzzerVoiceSoft},
-    {391995, 48, 115, &kBuzzerVoiceBright},
-    {0, 12, 0, NULL},
+  {329628, 28, 100, &kBuzzerVoiceSoft},
+  {391995, 48, 115, &kBuzzerVoiceBright},
+  {0, 12, 0, NULL},
 };
 static const Buzzer_Score_s kCaliDoneScore = {
-    .notes = kCaliDoneNotes,
-    .note_count = sizeof(kCaliDoneNotes) / sizeof(kCaliDoneNotes[0]),
-    .bpm = 180,
+  .notes = kCaliDoneNotes,
+  .note_count = sizeof(kCaliDoneNotes) / sizeof(kCaliDoneNotes[0]),
+  .bpm = 180,
 };
 
 /* 储能完成: So-Do' 上行, 比校准完成更亮, 提示"可以发射" */
 static const Buzzer_Note_s kChargeDoneNotes[] = {
-    {391995, 28, 105, &kBuzzerVoiceSoft},
-    {523251, 52, 120, &kBuzzerVoiceBright},
-    {0, 12, 0, NULL},
+  {391995, 28, 105, &kBuzzerVoiceSoft},
+  {523251, 52, 120, &kBuzzerVoiceBright},
+  {0, 12, 0, NULL},
 };
 static const Buzzer_Score_s kChargeDoneScore = {
-    .notes = kChargeDoneNotes,
-    .note_count = sizeof(kChargeDoneNotes) / sizeof(kChargeDoneNotes[0]),
-    .bpm = 180,
+  .notes = kChargeDoneNotes,
+  .note_count = sizeof(kChargeDoneNotes) / sizeof(kChargeDoneNotes[0]),
+  .bpm = 180,
 };
 
 void DartBuzzerEnableOk(void) { PlayTone(880000, 50, 90); }
@@ -71,24 +71,24 @@ void DartBuzzerDisable(void) {
   DartBuzzerCaliBgmStop();  // 失能/急停即停 BGM
   // 只提示失能, 不清持续指示(失联指示由 RC 恢复清除, 故障指示由校准恢复清除)
   Buzzer_Tone_Config_s tone = {
-      .frequency_millihz = 440000,
-      .duration_ms = 70,
-      .silence_ms = 50,
-      .count = 2,
-      .velocity = 95,
-      .voice = kBuzzerVoiceNormal,
+    .frequency_millihz = 440000,
+    .duration_ms = 70,
+    .silence_ms = 50,
+    .count = 2,
+    .velocity = 95,
+    .voice = kBuzzerVoiceNormal,
   };
   BuzzerPlayTone(&tone, NULL);
 }
 
 void DartBuzzerDebugMode(void) {
   Buzzer_Tone_Config_s tone = {
-      .frequency_millihz = 1174659,  // D6
-      .duration_ms = 40,
-      .silence_ms = 40,
-      .count = 2,
-      .velocity = 85,
-      .voice = kBuzzerVoiceBright,
+    .frequency_millihz = 1174659,  // D6
+    .duration_ms = 40,
+    .silence_ms = 40,
+    .count = 2,
+    .velocity = 85,
+    .voice = kBuzzerVoiceBright,
   };
   BuzzerPlayTone(&tone, NULL);
 }

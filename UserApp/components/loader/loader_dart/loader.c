@@ -18,8 +18,8 @@
  * 与 shoot_dart 的扳机舵机同一套映射; 换舵机行程/脉宽只改机器人层配置 */
 static float ServoAngleToDuty(const LoaderDartInstance* inst, float angle_deg) {
   float span = inst->angle_max_deg - inst->angle_min_deg;
-  float pulse_us = inst->pulse_min_us +
-                   (angle_deg - inst->angle_min_deg) * (inst->pulse_max_us - inst->pulse_min_us) / span;
+  float pulse_us =
+    inst->pulse_min_us + (angle_deg - inst->angle_min_deg) * (inst->pulse_max_us - inst->pulse_min_us) / span;
   return (pulse_us * 1e-6f) / inst->period_s;
 }
 
@@ -114,12 +114,12 @@ LoaderDartInstance* LoaderDartInit(const LoaderDart_Init_Config_s* cfg) {
   for (uint8_t i = 0; i < DART_LOADER_SERVO_CNT; i++) {
     /* 定时器/通道只在初始化时用一次 */
     PWM_Init_Config_s servo_conf = {
-        .htim = cfg->pwm.htim,
-        .channel = cfg->pwm.channels[i],
-        .period = inst->period_s,
-        .dutyratio = ServoAngleToDuty(inst, cfg->pwm.init_deg),
-        .callback = NULL,
-        .id = inst,
+      .htim = cfg->pwm.htim,
+      .channel = cfg->pwm.channels[i],
+      .period = inst->period_s,
+      .dutyratio = ServoAngleToDuty(inst, cfg->pwm.init_deg),
+      .callback = NULL,
+      .id = inst,
     };
     inst->servo[i].pwm = PWMRegister(&servo_conf);
     inst->servo[i].angle_deg = -1.0f;  // 无效值: 保证下面第一次 WriteServo 必定写 PWM
@@ -213,8 +213,8 @@ void LoaderDartTask(LoaderDartInstance* inst) {
   // 运动中 500ms 打一次状态(标定用): delta 与两侧实际输出角度
   if (moving && now - inst->log_ms >= 500u) {
     inst->log_ms = now;
-    LOGINFO("[dart] loader moving: lift delta %d/%d deg (CH2 %d, CH3 %d), stopper %d/%d deg",
-            (int)inst->lift_delta_cur, (int)inst->lift_delta_target, (int)inst->servo[DART_LOADER_SERVO_1].angle_deg,
+    LOGINFO("[dart] loader moving: lift delta %d/%d deg (CH2 %d, CH3 %d), stopper %d/%d deg", (int)inst->lift_delta_cur,
+            (int)inst->lift_delta_target, (int)inst->servo[DART_LOADER_SERVO_1].angle_deg,
             (int)inst->servo[DART_LOADER_SERVO_2].angle_deg, (int)inst->stopper_angle_cur,
             (int)inst->stopper_angle_target);
   }
@@ -228,8 +228,8 @@ void LoaderDartSetLiftDelta(LoaderDartInstance* inst, float delta_deg) {
   uint32_t now = (uint32_t)DWT_GetTimeline_ms();
   if (fabsf(clamped - delta_deg) > 1e-3f && now - inst->warn_ms > 1000u) {
     inst->warn_ms = now;
-    LOGWARNING("[dart] loader lift delta %d clamped to %d (range [%d, %d], check lift calibration)",
-               (int)delta_deg, (int)clamped, (int)inst->lift_delta_min, (int)inst->lift_delta_max);
+    LOGWARNING("[dart] loader lift delta %d clamped to %d (range [%d, %d], check lift calibration)", (int)delta_deg,
+               (int)clamped, (int)inst->lift_delta_min, (int)inst->lift_delta_max);
   }
 
   if (inst->lift_override) {

@@ -26,9 +26,9 @@
  */
 typedef struct {
   Motor_Init_Config_s yaw_motor_config;  // M2006 yaw 电机配置(CAN/方向/速度环+角度环 PID)
-  float lead_limit_deg;                   // 目标角相对当前角的超前限幅 (deg): 防目标跑飞
-  float soft_limit_deg;                   // 相对开机位置的软限位 (deg)
-  float task_dt_s;                        // 标称任务周期 (s): 实测周期异常时的回退值
+  float lead_limit_deg;                  // 目标角相对当前角的超前限幅 (deg): 防目标跑飞
+  float soft_limit_deg;                  // 相对开机位置的软限位 (deg)
+  float task_dt_s;                       // 标称任务周期 (s): 实测周期异常时的回退值
 } GimbalDart_Init_Config_s;
 
 /* 云台(yaw)实例 */
@@ -40,9 +40,9 @@ typedef struct {
   float yaw_rate_cmd_dps;  // yaw 角速度指令 (deg/s), 由任务积分成角度目标
 
   /* ---- 运行期参数(Init 时从配置分发到实例, 不留配置副本) ---- */
-  float lead_limit_deg;    // 目标角超前限幅 (deg)
-  float soft_limit_deg;    // 相对开机位置的软限位 (deg)
-  float task_dt_s;         // 标称任务周期 (s)
+  float lead_limit_deg;  // 目标角超前限幅 (deg)
+  float soft_limit_deg;  // 相对开机位置的软限位 (deg)
+  float task_dt_s;       // 标称任务周期 (s)
 
   bool enabled;      // 遥控器使能标志(失能即停机)
   uint32_t last_ms;  // 上次任务时间戳, 用于角速度指令积分

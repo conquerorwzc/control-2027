@@ -21,8 +21,8 @@
 
 /* 机器人模式 */
 typedef enum {
-  ROBOT_POWER_ON = 0,      // 使能运行
-  ROBOT_EMERGENCY_STOP,    // 失能/急停(右开关下档或遥控器离线)
+  ROBOT_POWER_ON = 0,    // 使能运行
+  ROBOT_EMERGENCY_STOP,  // 失能/急停(右开关下档或遥控器离线)
 } Robot_Mode_e;
 
 /**
@@ -35,10 +35,10 @@ typedef struct {
   LoaderDart_Init_Config_s loader;  // 装填机构: 剪叉升降 + 储存轨道挡块
 
   /* ---- 遥控器与输入映射(机器人层自有) ---- */
-  UART_HandleTypeDef* rc_uart;   // DR16 串口: F407 huart3 / H7 huart5
-  uint16_t rc_deadzone;          // 摇杆死区
-  uint16_t rc_stick_full;        // 摇杆满行程
-  float yaw_rate_full_scale_dps; // 满杆 yaw 角速度 (deg/s)
+  UART_HandleTypeDef* rc_uart;    // DR16 串口: F407 huart3 / H7 huart5
+  uint16_t rc_deadzone;           // 摇杆死区
+  uint16_t rc_stick_full;         // 摇杆满行程
+  float yaw_rate_full_scale_dps;  // 满杆 yaw 角速度 (deg/s)
 
   /* ---- 任务 ---- */
   float task_dt_s;  // RobotTask 标称周期 (s)

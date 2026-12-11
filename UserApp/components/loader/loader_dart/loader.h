@@ -46,40 +46,40 @@ typedef enum {
  * @brief 装填舵机 PWM 与角度映射(三个通道共用一套映射)
  */
 typedef struct {
-  TIM_HandleTypeDef* htim;    // PWM 定时器
-  uint32_t channels[3];       // 三个装填舵机通道(顺序即 DartLoaderServo_e)
-  float period_s;             // PWM 周期 (s): 50Hz, 与扳机舵机同 TIM 须 PSC/ARR 一致
-  float pulse_min_us;         // 角度下限对应脉宽 (us)
-  float pulse_max_us;         // 角度上限对应脉宽 (us)
-  float angle_min_deg;        // 舵机机械角度下限 (deg)
-  float angle_max_deg;        // 舵机机械角度上限 (deg)
-  float init_deg;             // 装配对位角 (deg)
+  TIM_HandleTypeDef* htim;  // PWM 定时器
+  uint32_t channels[3];     // 三个装填舵机通道(顺序即 DartLoaderServo_e)
+  float period_s;           // PWM 周期 (s): 50Hz, 与扳机舵机同 TIM 须 PSC/ARR 一致
+  float pulse_min_us;       // 角度下限对应脉宽 (us)
+  float pulse_max_us;       // 角度上限对应脉宽 (us)
+  float angle_min_deg;      // 舵机机械角度下限 (deg)
+  float angle_max_deg;      // 舵机机械角度上限 (deg)
+  float init_deg;           // 装配对位角 (deg)
 } DartLoader_Pwm_Init_Config_s;
 
 /**
  * @brief 剪叉镜像升降: 唯一状态量是相对水平位的偏移量 delta
  */
 typedef struct {
-  float center_deg;           // 平台水平位 (deg, 两侧同角, 舵盘安装位)
-  float dir[2];               // [0]CH2 [1]CH3: delta 增大时的转向(对置: 一正一负)
-  float trim_deg[2];          // [0]CH2 [1]CH3: 不对称修正(等量镜像仍不水平时填)
-  float up_delta_deg;         // 储存轨道高度对应的 delta
-  float down_delta_deg;       // 发射轨道高度对应的 delta
-  float delta_max_deg;        // |delta| 机械上限; 0 = 未标定(只按舵机行程兜底)
-  float rate_dps;             // delta 斜坡速率 (deg/s)
-  uint32_t settle_ms;         // 升降到位稳定时间 (ms, 开环舵机自身滞后)
-  float eps_deg;              // delta 到位判据 (deg)
+  float center_deg;      // 平台水平位 (deg, 两侧同角, 舵盘安装位)
+  float dir[2];          // [0]CH2 [1]CH3: delta 增大时的转向(对置: 一正一负)
+  float trim_deg[2];     // [0]CH2 [1]CH3: 不对称修正(等量镜像仍不水平时填)
+  float up_delta_deg;    // 储存轨道高度对应的 delta
+  float down_delta_deg;  // 发射轨道高度对应的 delta
+  float delta_max_deg;   // |delta| 机械上限; 0 = 未标定(只按舵机行程兜底)
+  float rate_dps;        // delta 斜坡速率 (deg/s)
+  uint32_t settle_ms;    // 升降到位稳定时间 (ms, 开环舵机自身滞后)
+  float eps_deg;         // delta 到位判据 (deg)
 } DartLoader_Lift_Init_Config_s;
 
 /**
  * @brief 储存轨道挡块(与升降相互独立)
  */
 typedef struct {
-  float lock_deg;             // 锁止角 (deg): 挡住再下一发
-  float open_deg;             // 放行角 (deg): 只放一发
-  float rate_dps;             // 挡块斜坡速率 (deg/s, 放行后要迅速回锁)
-  uint32_t settle_ms;         // 挡块到位稳定时间 (ms)
-  float eps_deg;              // 挡块到位判据 (deg)
+  float lock_deg;      // 锁止角 (deg): 挡住再下一发
+  float open_deg;      // 放行角 (deg): 只放一发
+  float rate_dps;      // 挡块斜坡速率 (deg/s, 放行后要迅速回锁)
+  uint32_t settle_ms;  // 挡块到位稳定时间 (ms)
+  float eps_deg;       // 挡块到位判据 (deg)
 } DartLoader_Stopper_Init_Config_s;
 
 /**
