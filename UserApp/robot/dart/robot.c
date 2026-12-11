@@ -15,7 +15,6 @@
  */
 #include "robot.h"
 
-#include "bsp_debug.h"
 #include "bsp_log.h"
 #include "dart_buzzer.h"
 #include "gimbal.h"
@@ -24,11 +23,6 @@
 #include "robot_config.h"
 #include "shoot.h"
 #include "user_lib.h"
-
-#if DEBUG_STREAM_ENABLE
-#include "bsp_dwt.h"  // ch7 任务周期抖动: DWT_GetTimeline_ms()
-#include "usart.h"    // 调试串口 huart1 (USART1 PA9/PB7, 921600, TX=DMA2_Stream7/CH4)
-#endif
 
 static RobotInstance* robot = NULL;
 static LoaderDartInstance* loader = NULL;
@@ -55,79 +49,6 @@ static float StickToNorm(int16_t stick) {
   return (float)stick / (float)DART_STICK_FULL;
 }
 
-#if DEBUG_STREAM_ENABLE
-/* 遥控开关档位 -> [-1, 0, 1]: 上=+1 / 中=0 / 下=-1; 断连(RC_SW_OFF)按中位 0 处理。
- * DR16 原始值是离散档位 RC_SW_UP=1 / RC_SW_DOWN=2 / RC_SW_MID=3 / RC_SW_OFF=0,
- * 不是连续量, 不能线性换算, 这里按档位显式映射, 上位机看到的是真正的 -1/0/1。 */
-static float SwitchToNorm(uint8_t sw) {
-  if (switch_is_up(sw)) return 1.0f;
-  if (switch_is_down(sw)) return -1.0f;
-  return 0.0f;  // 中档或遥控断连
-}
-
-/* ================= 调试数据流接线 (DEBUG_STREAM_ENABLE=0 时整段编译消失, 零开销) =================
- * 把本任务作用域内的真实信号喂进 JustFloat 32 通道, 经 USART1 DMA 回传 Lissio 看波形。
- * 只读 shoot/gimbal/rc_data/robot 这些本任务已有的实例, 不引入任何新的跨模块依赖;
- * 通道对照表(枚举/含义)见 Bsp/debug/bsp_debug.h 的 DEBUG_CH_LIST, 顺序即上位机解析顺序。 */
-static void DebugTelemetryUpdate(void) {
-  float now = DWT_GetTimeline_ms();
-
-  /* 任务周期抖动: 每次调用都测, 与下面的发布门限无关
-   * (否则测到的是发布周期而非任务周期, 抖动会恒等于门限值) */
-  static float last_ms = 0.0f;
-  float period_ms = (last_ms > 0.0f) ? (now - last_ms) : 1000.0f * DART_TASK_DT_S;
-  last_ms = now;
-
-  /* 发布速率由 DebugStreamPublish() 内部按 DebugStreamSetMinIntervalMs() 限速(默认 500Hz/2ms)。
-   * 每周期更新通道值, 发布时刻统一快照, 保证一帧内 32 个通道是同一时刻的。 */
-
-  // ch0..ch15: 同步带(2xM3508) 速度/位置/张力差/均流全景
-  DebugStreamSet(DEBUG_CH_BELT_M0_SPEED, shoot->belt.motor[0]->measure.speed_aps);
-  DebugStreamSet(DEBUG_CH_BELT_M1_SPEED, shoot->belt.motor[1]->measure.speed_aps);
-  DebugStreamSet(DEBUG_CH_BELT_V_COMMON, shoot->belt.v_common_dps);
-  DebugStreamSet(DEBUG_CH_BELT_POS0, shoot->belt.pos_rel[0]);
-  DebugStreamSet(DEBUG_CH_BELT_POS1, shoot->belt.pos_rel[1]);
-  DebugStreamSet(DEBUG_CH_BELT_POS_DIFF, shoot->belt.pos_diff);
-  DebugStreamSet(DEBUG_CH_BELT_SYNC_U, shoot->belt.sync_u);
-  DebugStreamSet(DEBUG_CH_BELT_I_DIFF, shoot->belt.i_diff_filt);
-  DebugStreamSet(DEBUG_CH_BELT_M0_CURRENT, (float)shoot->belt.motor[0]->measure.real_current);
-  DebugStreamSet(DEBUG_CH_BELT_M1_CURRENT, (float)shoot->belt.motor[1]->measure.real_current);
-  DebugStreamSet(DEBUG_CH_BELT_M0_PID_OUT, shoot->belt.motor[0]->motor_controller.speed_PID.Output);
-  DebugStreamSet(DEBUG_CH_BELT_M0_PID_ERR, shoot->belt.motor[0]->motor_controller.speed_PID.Err);
-  DebugStreamSet(DEBUG_CH_BELT_COMMON_REF, shoot->belt.common_ref);
-  DebugStreamSet(DEBUG_CH_BELT_TENSION_TRIM, shoot->belt.tension_trim);
-  DebugStreamSet(DEBUG_CH_BELT_BALANCE, shoot->belt.balance_deg);
-  DebugStreamSet(DEBUG_CH_BELT_STALLED, shoot->belt.stalled[0] ? 1.0f : 0.0f);
-
-  // ch16..ch18: 扳机丝杆 + 扳机舵机
-  DebugStreamSet(DEBUG_CH_SCREW_SPEED, shoot->screw.motor->measure.speed_aps);
-  DebugStreamSet(DEBUG_CH_SCREW_POS, shoot->screw.pos_deg);
-  DebugStreamSet(DEBUG_CH_SERVO_ANGLE, shoot->servo.angle_deg);
-
-  // ch19..ch24: yaw 目标/实际/指令/速度环
-  DebugStreamSet(DEBUG_CH_YAW_TARGET, gimbal->yaw_angle_target);
-  DebugStreamSet(DEBUG_CH_YAW_ACTUAL, gimbal->yaw_motor->measure.total_angle);
-  DebugStreamSet(DEBUG_CH_YAW_RATE_CMD, gimbal->yaw_rate_cmd_dps);
-  DebugStreamSet(DEBUG_CH_YAW_SPEED, gimbal->yaw_motor->measure.speed_aps);
-  DebugStreamSet(DEBUG_CH_YAW_PID_OUT, gimbal->yaw_motor->motor_controller.speed_PID.Output);
-  DebugStreamSet(DEBUG_CH_YAW_PID_ERR, gimbal->yaw_motor->motor_controller.speed_PID.Err);
-
-  // ch25..ch28: 遥控摇杆/开关(归一化)
-  DebugStreamSet(DEBUG_CH_RC_STICK_L, StickToNorm(rc_data[TEMP].rc.rocker_l_));
-  DebugStreamSet(DEBUG_CH_RC_STICK_R1, StickToNorm(rc_data[TEMP].rc.rocker_r1));
-  DebugStreamSet(DEBUG_CH_RC_SWITCH_L, SwitchToNorm(rc_data[TEMP].rc.switch_left));
-  DebugStreamSet(DEBUG_CH_RC_SWITCH_R, SwitchToNorm(rc_data[TEMP].rc.switch_right));
-
-  // ch29: 机器人模式(0=使能, 1=急停)
-  DebugStreamSet(DEBUG_CH_ROBOT_MODE, (float)robot->robot_mode);
-  // ch30: RobotTask 任务周期抖动(ms), 实测周期 - 标称周期
-  DebugStreamSet(DEBUG_CH_TASK_JITTER_MS, period_ms - 1000.0f * DART_TASK_DT_S);
-  // ch31: 丢帧计数(float32 整数精度到 2^24=1677 万, 正常远小于该值; 仅可视化用途)
-  DebugStreamSet(DEBUG_CH_DROP_COUNT, (float)DebugStreamGetDropCount());
-
-  DebugStreamPublish();  // 非阻塞: DMA 忙则丢弃本帧并计入 drop_count, 绝不拖慢控制任务
-}
-#endif /* DEBUG_STREAM_ENABLE */
 
 /* 使能/失能与急停: 右开关下档或遥控器离线即全部停机
  * 调试档(右开关上)使能时不自动校准: 上电即可在 IDLE 点动验方向,
@@ -239,10 +160,6 @@ void RobotInit(void) {
   robot->shoot = shoot;
   robot->loader = loader;
 
-#if DEBUG_STREAM_ENABLE
-  DebugStreamInit(&huart1);  // 调试数据流: USART1(PA9/PB7, 921600) -> Lissio, 帧格式见 bsp_debug.h
-  DebugStreamText("[dart] debug stream up, %d channels", DEBUG_CHANNEL_CNT);  // 文本行示例(夹在数值帧间)
-#endif
   LOGINFO("[dart] robot init done");
 #endif /* DART_LOADER_ONLY */
 }
@@ -276,8 +193,5 @@ void RobotTask(void) {
     GimbalDartTask(gimbal);
   }
 
-#if DEBUG_STREAM_ENABLE
-  DebugTelemetryUpdate();  // 调试数据流示例: 快照本周期信号发往 Lissio (非阻塞, 忙则丢帧)
-#endif
 #endif /* DART_LOADER_ONLY */
 }
