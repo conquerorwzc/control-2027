@@ -150,7 +150,7 @@ Follow [PR_CI使用说明.md](PR_CI使用说明.md), sections 3.2 and 3.3.
 - **`assign-layer-reviewers.yml`** — 非 Draft PR 自动按改动路径贴层级标签并请求审查人: `Bsp/**`→`area:bsp`, `Modules/**`→`area:modules`, `UserApp/**`→`area:userapp`, 其余路径→`area:other`。
 - **`auto-pull.yml`** — 目标分支 push 后, Windows 自托管 Runner 只对本机该分支引用做**快进**; 分支被 worktree 检出或本地已分叉时安全失败, 需人工处理。
 
-开发分支要定期同步 master: `git fetch origin && git merge origin/master`。共享分支优先用 `merge`, 不要 rebase 后强推。
+**PR 目标分支是 `dev`**(集成分支, 各机器人 PR 都提到这里); `master` 是它下游的稳定分支。开发分支要定期同步 dev: `git fetch origin && git merge origin/dev`。共享分支优先用 `merge`, 不要 rebase 后强推。
 
 ## Documentation
 

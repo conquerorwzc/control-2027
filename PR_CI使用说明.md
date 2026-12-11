@@ -52,13 +52,14 @@ gh auth status
 
 ## 3. 标准开发流程
 
-### 3.1 从最新 `master` 创建开发分支
+### 3.1 从最新 `dev` 创建开发分支
 
-不要直接在 `master` 上开发或向其强制推送。
+`dev` 是集成分支(各机器人的 PR 都提到这里), `master` 是它下游的稳定分支。
+不要直接在 `dev` / `master` 上开发或向其强制推送。
 
 ```powershell
-git switch master
-git pull --ff-only origin master
+git switch dev
+git pull --ff-only origin dev
 git switch -c <开发分支名>
 ```
 
@@ -84,13 +85,13 @@ git push -u origin <开发分支名>
 
 在 GitHub 的 **Pull requests → New pull request** 中选择：
 
-- base：`master`
+- base：`dev`
 - compare：开发分支
 
 也可以使用 GitHub CLI：
 
 ```powershell
-gh pr create --base master --head <开发分支名> --fill
+gh pr create --base dev --head <开发分支名> --fill
 ```
 
 PR 描述至少应包含：
@@ -175,12 +176,12 @@ Codex 审查会消耗 Codex 使用额度。可在 [Codex Usage](https://chatgpt.
 
 如果有多条问题，建议明确优先级或逐条处理，不要只写“全部修复”而不说明行为边界。
 
-### 6.2 解决与 `master` 的合并冲突
+### 6.2 解决与 `dev` 的合并冲突
 
 当 PR 显示 **Merge conflicts** 时，可以在 PR 中评论：
 
 ```text
-@codex resolve the merge conflicts with master. Preserve the intended behavior of this branch, run the available build checks, and push the conflict-resolution commit to this pull request.
+@codex resolve the merge conflicts with dev. Preserve the intended behavior of this branch, run the available build checks, and push the conflict-resolution commit to this pull request.
 ```
 
 Codex 需要对仓库具有写入权限，才能把修复提交推送到 PR 分支。完成后必须再次检查 **Files changed**、构建结果和关键控制逻辑。
@@ -190,7 +191,7 @@ Codex 需要对仓库具有写入权限，才能把修复提交推送到 PR 分�
 ```powershell
 git fetch origin
 git switch <开发分支名>
-git merge origin/master
+git merge origin/dev
 # 解决冲突并完成验证
 git add <已解决的文件>
 git commit
@@ -206,7 +207,7 @@ git push origin <开发分支名>
 - 必要的 CI Checks 已通过；
 - 人工审查和 Codex 审查中的阻塞问题已处理；
 - 已完成本地编译，并清楚标注实机测试状态；
-- PR 的 base 确实是 `master`。
+- PR 的 base 确实是 `dev`。
 
 确认无误后，可以在 GitHub 点击 **Merge pull request**，或使用：
 
@@ -237,12 +238,12 @@ gh pr merge <PR编号> --merge
 
 如果任意 worktree 正在检出 `master`、本地与远程已经分叉，或发现并发 Git 操作，工作流会安全失败并要求人工处理。
 
-因此，开发分支仍需定期同步 `master`：
+因此，开发分支仍需定期同步 `dev`：
 
 ```powershell
 git fetch origin
 git switch <开发分支名>
-git merge origin/master
+git merge origin/dev
 ```
 
 管理员关于自托管 Runner、`AUTO_PULL_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
