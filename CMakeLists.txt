@@ -27,10 +27,13 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 #set(ROBOT_TYPE "infantry_mecanum")
 # set(ROBOT_TYPE "sentry_omni_chassis")
 # set(ROBOT_TYPE "sentry_omni_gimbal")
+# set(ROBOT_TYPE "sentry_gimbal_demo")
+# set(ROBOT_TYPE "gimbal_test_demo")
 # set(ROBOT_TYPE "infantry_wheel_legged_sjtu")
- set(ROBOT_TYPE "dart")            # dart 发射架
+# set(ROBOT_TYPE "loader_test")
+# set(ROBOT_TYPE "sentry_friction")
 # set(ROBOT_TYPE "dart_legacy")     # 旧飞镖(摩擦轮+推杆)
-
+set(ROBOT_TYPE "dart")            # dart 发射架
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")
