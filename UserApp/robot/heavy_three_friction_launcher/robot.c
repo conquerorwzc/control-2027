@@ -114,7 +114,7 @@ static void RemoteControlSet(void) {
 
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
   gimbal_ctrl_cmd->yaw += (-0.0002f) * (float)rc_data[TEMP].rc.rocker_r_;
-  gimbal_ctrl_cmd->pitch += (-0.00014f)   * (float)rc_data[TEMP].rc.rocker_r1;
+  gimbal_ctrl_cmd->pitch += (0.00009f)   * (float)rc_data[TEMP].rc.rocker_r1;
 
   if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
     gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
@@ -132,14 +132,17 @@ static void RemoteControlSet(void) {
    * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
    * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
    * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段) */
-  /* 摩擦轮开关(上档停, 中/下档转) */
-  if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
+  /* 摩擦轮开关: 只有明确在中档/下档才开火.
+   * 断联时 switch_left 会变成 0(无效值), 之前写 else 会把它当成下档 -> 摩擦轮全速疯转 */
+  uint8_t sw_left = rc_data[TEMP].rc.switch_left;
+
+  if (switch_is_mid(sw_left) || switch_is_down(sw_left)) {
+    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
+    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
+  } else {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
-  } else {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
   }
 
   /* ---------------- 拨盘: 每帧先置 LOAD_STOP, 再按档位放行 ----------------
@@ -147,8 +150,8 @@ static void RemoteControlSet(void) {
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
 
   int16_t stick = rc_data[TEMP].rc.rocker_l1;
-  uint8_t stick_down = (stick <= -300);//左摇杆拨下以及回中的标准
-  uint8_t stick_up   = (stick >= -150);
+  uint8_t stick_down = (stick <= STICK_DOWN_THRESHOLD);   /* 下拨: 触发发弹 */
+  uint8_t stick_up   = (stick >= STICK_UP_THRESHOLD);      /* 上推退弹; 原来误用 -150, 中位也会触发 */
 
   /* 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成, 没走完不放行新触发 */
   if (loader_busy) {
@@ -156,22 +159,22 @@ static void RemoteControlSet(void) {
     if (delta >= LOADER_STEP_DONE_DEG) loader_busy = 0;
   }
 
-  if (switch_is_up(rc_data[TEMP].rc.switch_left)) {
-    /* 上档 = 停火: 保持 LOAD_STOP, 同时清掉到位阻塞(卡弹时人工复位) */
-    loader_busy = 0;
-  } else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
+  if (switch_is_mid(sw_left)) {
     /* 中档 = 单发: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
     if (stick_down && stick_armed && !loader_busy) {
       shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
       BenchMarkShot();
       stick_armed = 0;
     }
-  } else {
+  } else if (switch_is_down(sw_left)) {
     /* 下档 = 连发: 按住向下持续给连发, 节拍由 shoot.c 的 dead_time 控制 */
     if (stick_down && !loader_busy) {
       shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
       BenchMarkShot();
     }
+  } else {
+    /* 上档 / 无效值(断联是全 0): 停火, 并清掉到位阻塞(卡弹人工复位) */
+    loader_busy = 0;
   }
 
   /* 左摇杆上推 = 退一发(非停火档), 和单发共用回中锁 */

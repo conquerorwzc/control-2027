@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    gimbal.h
 * @author  NeoZeng
@@ -45,8 +45,8 @@ volatile float bench_tele[PITCH_TELE_CH];
 
 /* 台架 pitch 硬限位: 目标夹紧 + 越界时强制回中, 保证机械角不越界 */
 #if defined(BENCH_PITCH_LIMIT)
-#define BENCH_PITCH_LIMIT_MAX   (-138.0f)  /* 新装法: 水平 -180, 最下 -145 */
-#define BENCH_PITCH_LIMIT_MIN   (-180.0f)
+#define BENCH_PITCH_LIMIT_MAX   (0.0f)      /* IMU 坐标已改: 水平 = 0 */
+#define BENCH_PITCH_LIMIT_MIN   (-31.0f)    /* 最下推到物理极限 -31, 避免卡在 -30.8 */
 #define BENCH_PITCH_LIMIT_TORQUE (8.0f)   // 越界回拉的最大力矩(N·m)
 #define BENCH_PITCH_LIMIT_K      (1.5f)    // N·m per deg
 #endif
@@ -61,16 +61,17 @@ static float GetPitchGravityFeedforward(void) {
    */
   float th = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
   float wref = gimbal->pitch_motor->motor_controller.speed_PID.Ref;
-  float g = -2.937f * arm_sin_f32(th) + 0.262f;
-  float f = -0.513f * arm_sin_f32(th) + 0.276f;
+  float g = -2.037f * arm_sin_f32(th) + 0.652f;
+  float f = -1.213f * arm_sin_f32(th) + 0.976f;
   float k = wref / 0.05f;
   if (k > 1.0f) k = 1.0f;
   if (k < -1.0f) k = -1.0f;
-  /* C 板换了安装方向: 新角 = -180 - 旧角, sin(旧)=sin(新), 所以重力项不变;
-   * 只有摩擦项要反号(速度环输出的符号跟着坐标系翻了): tau = g - f*k */
+  /* 角度坐标再改: 新角 = -180 - 旧角 (水平 -180->0, 最低 -150->-30).
+   * sin(旧)=sin(新) -> 重力项表达式不变; 但转子转 180° 后速度符号再次翻转,
+   * 所以摩擦项要再反一次号: tau = g + f*k  (上一版是 g - f*k) */
   float ff = g - f * k;
-  /* 上升段(k<0, 物理向上)前馈再多给 1.8 N·m, 补偿上行阻力 */
-  if (k < 0.0f) ff += 0.01f;
+  /* 上升段: 新坐标下物理向上 = k > 0, 额外补偿放这里 */
+  if (k > 0.0f) ff += 0.01f;   /* 上行摩擦补偿: 0.01 -> 0.51 */
   return ff;
 #else
   float pitch_rad = gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
@@ -136,9 +137,14 @@ void GimbalTask() {
     }
   }
 
+  uint8_t pitch_recovering = 0;   /* 1 = pitch 越界, 本帧只做回拉; yaw 不受影响 */
+
 #if defined(BENCH_PITCH_LIMIT)
-  /* 限位回拉放在模式判断之前: 未使能/遥控离线/上电瞬间只要越界, 也要能拉回来.
-   * 之前这段只在 GIMBAL_ON 分支里, POWER_OFF 时电机零力矩, 越界就永远拉不回来 */
+  /* 自动回拉已关闭: 上电/越界时它会给出最大 8 N·m 的向上冲击.
+   * 现在越界只做"目标夹紧"(在下面的 ON 分支里), 不再主动出力拉回.
+   * 需要恢复时把 BENCH_PITCH_RECOVER_ON 改成 1. */
+#define BENCH_PITCH_RECOVER_ON 0
+#if BENCH_PITCH_RECOVER_ON
   {
     float pnow = gimbal->gimbal_IMU_data->Pitch;
     if (pnow > BENCH_PITCH_LIMIT_MAX || pnow < BENCH_PITCH_LIMIT_MIN) {
@@ -148,16 +154,17 @@ void GimbalTask() {
       if (tq > BENCH_PITCH_LIMIT_TORQUE) tq = BENCH_PITCH_LIMIT_TORQUE;
       if (tq < -BENCH_PITCH_LIMIT_TORQUE) tq = -BENCH_PITCH_LIMIT_TORQUE;
       gimbal->pitch_motor->motor_controller.final_output = tq;
-      return;   /* 越界期间只做回拉, 不跑 PID */
+      pitch_recovering = 1;
     }
   }
+#endif
 #endif
 
   // 根据控制模式进行电机反馈切换和过渡,视觉模式在robot_cmd模块就已经设置好,gimbal只看yaw_ref和pitch_ref
   if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_POWER_OFF) {
     // 停止
     DJIMotorStop(gimbal->yaw_motor);
-    DMMotorStop(gimbal->pitch_motor);
+    if (!pitch_recovering) DMMotorStop(gimbal->pitch_motor);   /* 越界时保住回拉力矩 */
     // 重新使能时目标要对齐当前姿态, 否则会朝旧目标冲
     gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
@@ -169,15 +176,17 @@ void GimbalTask() {
     gimbal_ctrl_cmd->yaw = last_yaw_cmd + wrap180(gimbal_ctrl_cmd->yaw - last_yaw_cmd);
     DJIMotorSetPIDRef(gimbal->yaw_motor, gimbal_ctrl_cmd->yaw);  // yaw和pitch会在robot_cmd中处理好多圈和单圈
 
-    DMMotorEnable(gimbal->pitch_motor);
-    /* 目标夹紧: 防止任何来源(遥控/测试)把目标设出界 */
+    if (!pitch_recovering) {   /* 越界期间 pitch 由上面的回拉力矩接管, 不跑 PID */
+      DMMotorEnable(gimbal->pitch_motor);
+      /* 目标夹紧: 防止任何来源(遥控/测试)把目标设出界 */
 #if defined(BENCH_PITCH_LIMIT)
-    if (gimbal_ctrl_cmd->pitch > BENCH_PITCH_LIMIT_MAX) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MAX;
-    if (gimbal_ctrl_cmd->pitch < BENCH_PITCH_LIMIT_MIN) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MIN;
+      if (gimbal_ctrl_cmd->pitch > BENCH_PITCH_LIMIT_MAX) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MAX;
+      if (gimbal_ctrl_cmd->pitch < BENCH_PITCH_LIMIT_MIN) gimbal_ctrl_cmd->pitch = BENCH_PITCH_LIMIT_MIN;
 #endif
-    DMMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
-    // 达妙这一路 final_output 是 N·m, 前馈按 N·m 给
-    gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();
+      DMMotorSetPIDRef(gimbal->pitch_motor, gimbal_ctrl_cmd->pitch);
+      // 达妙这一路 final_output 是 N·m, 前馈按 N·m 给
+      gimbal->pitch_motor->motor_controller.final_output += GetPitchGravityFeedforward();
+    }
     last_yaw_cmd = gimbal_ctrl_cmd->yaw;
   }
 

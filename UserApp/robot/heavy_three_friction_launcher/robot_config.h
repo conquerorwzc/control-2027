@@ -1,4 +1,4 @@
-﻿/**
+/**
 ******************************************************************************
 * @file    robot_config.h
 * @brief   重装三摩擦轮发射机构台架配置
@@ -19,8 +19,8 @@
 #endif
 
 // 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE -145.0f  /* 新装法: 最下 -145 */
-#define PITCH_MIN_ANGLE -180.0f  /* 新装法: 水平 -180 */
+#define PITCH_MAX_ANGLE 0.0f  /* 新装法: */
+#define PITCH_MIN_ANGLE -31.0f  /* 最下 = -31(与 gimbal.c 的 BENCH_PITCH_LIMIT_MIN 保持一致) */
 /* yaw 软限位, 按台架实际走线/机械范围调整 */
 #define YAW_SOFT_LIMIT 60.0f
 
@@ -132,7 +132,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp=  0.3f,
+                            .Kp=  3.0f,
                             .Ki = 0.0f,
                             .Kd=0.0f,//.Kd = 0.055f,
                             // dev 的 PID_Init_Config_s 已经没有 Kf 字段(前馈改由电机设置层处理),
@@ -140,12 +140,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.25f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                             .IntegralLimit = 5.0f,
-                            .MaxOut = 2.0f,
+                            .MaxOut = 6.0f,
                         },
                     .speed_PID =
                         {
-                            .Kp = -2000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
-                            .Ki = -10.0f,
+                            .Kp = -5000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
+                            .Ki = -20.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.02f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
@@ -175,22 +175,22 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 0.25f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
-                            .Ki = 0.1f,
-                            .Kd = 0.00f,
-                            .DeadBand = 0.1f,
+                            .Kp = 6.0f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
+                            .Ki = 3.0f,
+                            .Kd = 0.01f,
+                            .DeadBand = 0.2f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 3.0f,
-                            .MaxOut = 5.0f,  // rad/s, 约 57°/s
+                            .IntegralLimit = 10.0f,
+                            .MaxOut = 12.0f,  // rad/s, 约 57°/s
                         },
                     .speed_PID =
                         {
-                            .Kp = -0.5f,
-                            .Ki = -0.005f,  // N·m per (rad/s)/s
+                            .Kp = 0.2f,
+                            .Ki = 0.01f,  // N·m per (rad/s)/s
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                            .IntegralLimit = 0.1f,  // N·m
-                            .MaxOut = 4.0f,
+                            .IntegralLimit = 0.5f,  // N·m
+                            .MaxOut = 5.0f,
                         },
                 },
             .motor_type = J4310,
@@ -350,11 +350,11 @@ static Shoot_Init_Config_s shoot_init_config = {
             .num_per_circle = 6,                           // 拨盘一圈装载量
             .loader_direction = 1,                        // 拨盘旋转方向
             .friction_num = 3,                             // 摩擦轮数量
-            .friction_speed = 28300.0f,                    // 摩擦轮目标转速(速度环量纲是°/s: 25000°/s ≈ 4167rpm)
+            .friction_speed = 31100.0f,                    // 摩擦轮目标转速(速度环量纲是°/s: 25000°/s ≈ 4167rpm)
             // 摩擦轮转速限幅: shoot.c 的 LimitFrictionSpeedAbs 会把目标夹在 [min, max] 之间,
             .friction_speed_min = 20000.0f,                // 下限(°/s)
             .friction_speed_max = 40000.0f,                // 上限(°/s), 别超过电调能到的最高转速
-            .friction_coefficients = {1.0f, -1.0f, 1.10f}, // 三个摩擦轮的速度比例系数
+            .friction_coefficients = {1.2f, -1.0f, 0.8f}, // 三个摩擦轮的速度比例系数
             .deadtime_burstfire = 500,                     // 连发间隔(ms)
             .deadtime_onebullet = 700,                     // 单发间隔(ms), 台架调快一点好试手感
             .target_speed = 11.6f,                         // 目标弹速(m/s)

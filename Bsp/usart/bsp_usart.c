@@ -26,13 +26,23 @@ static USARTInstance *usart_instance[DEVICE_USART_CNT] = {NULL};
  *
  * @param _instance instance owned by module,模块拥有的串口实例
  */
+/**
+ * @brief 安全重启某个 USART 实例的 DMA 接收
+ *        必须先 Abort + 清错误标志, 否则 HAL 会因为 RxState 不是 READY 而返回错误,
+ *        接收就永久停摆(表现为遥控数据一直为 0)
+ */
+static void USARTRestartRx(USARTInstance *_instance)
+{
+    HAL_UART_AbortReceive(_instance->usart_handle);            /* 结束上一次 DMA/中断接收 */
+    __HAL_UART_CLEAR_OREFLAG(_instance->usart_handle);         /* 清溢出错误 */
+    _instance->usart_handle->ErrorCode = HAL_UART_ERROR_NONE;  /* 清错误码 */
+    HAL_UARTEx_ReceiveToIdle_DMA(_instance->usart_handle, _instance->recv_buff, _instance->recv_buff_size);
+    __HAL_DMA_DISABLE_IT(_instance->usart_handle->hdmarx, DMA_IT_HT);
+}
+
 void USARTServiceInit(USARTInstance *_instance)
 {
-    HAL_UARTEx_ReceiveToIdle_DMA(_instance->usart_handle, _instance->recv_buff, _instance->recv_buff_size);
-    // 关闭dma half transfer中断防止两次进入HAL_UARTEx_RxEventCallback()
-    // 这是HAL库的一个设计失误,发生DMA传输完成/半完成以及串口IDLE中断都会触发HAL_UARTEx_RxEventCallback()
-    // 我们只希望处理第一种和第三种情况,因此直接关闭DMA半传输中断
-    __HAL_DMA_DISABLE_IT(_instance->usart_handle->hdmarx, DMA_IT_HT);
+    USARTRestartRx(_instance);
 }
 
 USARTInstance *USARTRegister(USART_Init_Config_s *init_config)
@@ -110,8 +120,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
                 usart_instance[i]->module_callback();
                 memset(usart_instance[i]->recv_buff, 0, Size); // 接收结束后清空buffer,对于变长数据是必要的
             }
-            HAL_UARTEx_ReceiveToIdle_DMA(usart_instance[i]->usart_handle, usart_instance[i]->recv_buff, usart_instance[i]->recv_buff_size);
-            __HAL_DMA_DISABLE_IT(usart_instance[i]->usart_handle->hdmarx, DMA_IT_HT);
+            USARTRestartRx(usart_instance[i]);
             return; // break the loop
         }
     }
@@ -130,8 +139,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     {
         if (huart == usart_instance[i]->usart_handle)
         {
-            HAL_UARTEx_ReceiveToIdle_DMA(usart_instance[i]->usart_handle, usart_instance[i]->recv_buff, usart_instance[i]->recv_buff_size);
-            __HAL_DMA_DISABLE_IT(usart_instance[i]->usart_handle->hdmarx, DMA_IT_HT);
+            USARTRestartRx(usart_instance[i]);
             LOGWARNING("[bsp_usart] USART error callback triggered, instance idx [%d]", i);
             return;
         }

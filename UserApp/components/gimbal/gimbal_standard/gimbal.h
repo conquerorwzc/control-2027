@@ -34,6 +34,7 @@ typedef struct {
  * @brief 初始化云台,会被RobotInit()调用
  *
  */
+
 GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config);
 
 /**
