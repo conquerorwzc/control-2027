@@ -46,4 +46,6 @@
 
 开发分支不会自动包含新的 `master` 提交。需要时仍应手动执行 `git rebase master` 或 `git merge master`。
 
+注意区分两件事：本工作流只维护**维护者本机**的 `master` 引用，而各机器人的开发分支实际应与 **`dev`(集成分支)** 同步，PR 也提到 `dev`；`master` 是 `dev` 下游的稳定分支。开发分支同步 `dev` 用 `git fetch origin && git merge origin/dev`。
+
 > 安全提示：自托管 Runner 应仅用于受信任的仓库和分支。不要允许不受信任的工作流在存有敏感资料的个人机器上执行。
