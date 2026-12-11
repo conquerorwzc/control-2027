@@ -1,0 +1,2938 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>飞镖架控制逻辑仿真 · control-2026 dart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<style>
+:root{
+  --bg:#fafafa; --card:#ffffff; --line:#e7e7ec; --line-soft:#f1f1f5;
+  --ink:#14171e; --ink2:#3a4256; --muted:#7c7a72;
+  --accent:#3b82f6; --accent-soft:#eaf2ff;
+  --ok:#0f9d6e; --warn:#b7791f; --err:#d64545; --err-soft:#fdeeee;
+  --mono:'JetBrains Mono','SFMono-Regular',Menlo,Consolas,monospace;
+  --sans:'Outfit','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1360px;margin:0 auto;padding:24px 24px 72px}
+h1{font-size:26px;font-weight:600;letter-spacing:-.01em;margin:0 0 4px}
+h2{font-size:19px;font-weight:600;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+h2 svg{width:18px;height:18px;color:var(--accent)}
+h3{font-size:14px;font-weight:600;margin:0 0 2px}
+.sub{color:var(--muted);font-size:13px;margin:0}
+section{margin-top:40px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:0 2px 8px rgba(0,0,0,.04)}
+.grid{display:grid;gap:14px}
+.g-12{grid-template-columns:repeat(12,1fr)}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:1100px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}}
+@media(max-width:768px){.wrap{padding:16px 14px 56px}h1{font-size:22px}}
+.mono{font-family:var(--mono)}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-family:var(--mono);padding:2px 7px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);background:#fff;white-space:nowrap}
+.tag.ph{border-color:#f0d9a8;background:#fdf6e7;color:var(--warn)}
+.tag.ok{border-color:#bfe6d6;background:#eefaf4;color:var(--ok)}
+.tag.err{border-color:#f3c9c9;background:var(--err-soft);color:var(--err)}
+.cmdres{margin-top:8px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.5;background:#fff;color:var(--ink2)}
+.cmdres.ok{border-color:#bfe6d6;background:#eefaf4;color:var(--ok)}
+.cmdres.rej{border-color:#f3c9c9;background:var(--err-soft);color:var(--err)}
+button.dim{opacity:.45}
+.tag.acc{border-color:#c9dcff;background:var(--accent-soft);color:var(--accent)}
+button{font-family:inherit;font-size:13px;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:9px;padding:6px 11px;cursor:pointer;transition:all .15s}
+button:hover{border-color:#cfd3dd;background:#fcfcfe;transform:translateY(-1px);box-shadow:0 3px 10px rgba(0,0,0,.06)}
+button:active{transform:none;box-shadow:none}
+button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+button.pri:hover{background:#2f74e6}
+button.sm{padding:3px 8px;font-size:12px;border-radius:7px}
+button.on{background:var(--accent-soft);border-color:#b9d4ff;color:var(--accent)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line);padding:6px 12px}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--accent);color:#fff}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row.tight{gap:6px}
+.lbl{font-size:12px;color:var(--muted)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0;font-size:13px}
+.kv dt{color:var(--muted);white-space:nowrap}
+.kv dd{margin:0;font-family:var(--mono);text-align:right}
+.hr{height:1px;background:var(--line-soft);margin:12px 0}
+/* 摇杆 */
+.pad{width:104px;height:104px;border-radius:50%;border:1px solid var(--line);background:radial-gradient(circle at 50% 50%,#fff 0%,#f6f7fa 100%);position:relative;touch-action:none;cursor:grab}
+.pad .dot{width:30px;height:30px;border-radius:50%;background:var(--accent);opacity:.85;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 2px 8px rgba(59,130,246,.35)}
+.pad .ax{position:absolute;background:var(--line);left:50%;top:50%}
+.pad .ax.h{width:78%;height:1px;transform:translate(-50%,-50%)}
+.pad .ax.v{height:78%;width:1px;transform:translate(-50%,-50%)}
+.pad-wrap{display:flex;flex-direction:column;align-items:center;gap:4px}
+/* 机构视图 */
+.mech{width:100%;height:auto;display:block;background:#fcfcfd;border:1px solid var(--line-soft);border-radius:10px}
+.mech text{font-family:var(--sans);font-size:11px;fill:var(--muted)}
+.mech .num{font-family:var(--mono);font-size:10.5px;fill:var(--ink2)}
+/* 状态机步骤 */
+.steps{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.step{font-size:11.5px;font-family:var(--mono);padding:3px 8px;border-radius:7px;border:1px solid var(--line);color:var(--muted);background:#fff}
+.step.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:500}
+.step.done{border-color:#cfe9dd;background:#f2fbf7;color:var(--ok)}
+.step.bad{border-color:#f3c9c9;background:var(--err-soft);color:var(--err)}
+/* 示波器 */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+canvas.scope{width:100%;height:330px;display:block;border:1px solid var(--line-soft);border-radius:10px;background:#fff}
+/* 日志 */
+.log{height:330px;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:1.55;background:#fcfcfd;border:1px solid var(--line-soft);border-radius:10px;padding:8px 10px}
+.log div{white-space:pre-wrap;word-break:break-all;padding:1px 0}
+.log .t{color:#a8a8b3;margin-right:6px}
+.log .WARNING{color:var(--warn)}
+.log .ERROR{color:var(--err)}
+.log .INFO{color:var(--ink2)}
+/* 表格 */
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{border-bottom:1px solid var(--line-soft);padding:7px 8px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--ink2);font-size:12px;background:#fbfbfd;position:sticky;top:0}
+td.c,th.c{text-align:center}
+.tbl-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;max-height:560px}
+.cell{font-size:11.5px;line-height:1.45}
+.cell b{display:block;font-family:var(--mono);font-size:11px;margin-bottom:2px}
+.cell.acc{color:var(--ok)} .cell.rej{color:var(--err)} .cell.ign{color:var(--muted)} .cell.na{color:#b9b9c2}
+td.cur{background:var(--accent-soft)}
+th.cur{background:#dbe8ff;color:var(--accent)}
+td.click{cursor:pointer}
+td.click:hover{background:#f3f7ff}
+/* 参数 */
+.pgroup{border:1px solid var(--line);border-radius:12px;margin-bottom:10px;background:#fff;overflow:hidden}
+.pgroup>summary{cursor:pointer;padding:11px 14px;font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:10px;list-style:none}
+.pgroup>summary::-webkit-details-marker{display:none}
+.pgroup>summary .chev{width:14px;height:14px;color:var(--muted);transition:transform .15s}
+.pgroup[open]>summary .chev{transform:rotate(90deg)}
+.pgroup>summary small{font-weight:400;color:var(--muted);font-size:12px}
+.pgroup .body{padding:2px 14px 14px}
+.prow{display:grid;grid-template-columns:250px 1fr 96px;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line-soft)}
+.prow:first-child{border-top:0}
+.prow .name{font-family:var(--mono);font-size:11.5px;color:var(--ink);word-break:break-all}
+.prow .note{grid-column:1/-1;font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:-2px}
+.prow .val{font-family:var(--mono);font-size:12px;text-align:right}
+.prow .val span{color:var(--muted);font-size:11px}
+input[type=range]{width:100%;accent-color:var(--accent);height:18px}
+@media(max-width:900px){.prow{grid-template-columns:1fr 1fr}.prow .name{grid-column:1/-1}}
+.bench{display:grid;grid-template-columns:150px 1fr 76px;gap:10px;align-items:center;padding:5px 0}
+.bench-label{font-size:12.5px;color:var(--ink2)}
+.bench-track{height:14px;background:var(--line-soft);border-radius:6px;overflow:hidden}
+.bench-fill{height:100%;background:var(--accent);border-radius:6px}
+.bench-val{font-family:var(--mono);font-size:12px;text-align:right}
+.note-box{background:#fbfbfd;border:1px solid var(--line-soft);border-radius:10px;padding:11px 13px;font-size:12.5px;color:var(--ink2);line-height:1.6}
+.note-box b{color:var(--ink)}
+.note-box code{font-family:var(--mono);font-size:11.5px;background:#f1f1f5;padding:1px 4px;border-radius:4px}
+.warnbox{background:#fdf6e7;border:1px solid #f0d9a8;color:#7c5a12;border-radius:10px;padding:10px 13px;font-size:12.5px;line-height:1.55}
+.errbox{background:var(--err-soft);border:1px solid #f3c9c9;color:#9b2c2c;border-radius:10px;padding:10px 13px;font-size:12.5px;line-height:1.55}
+ul.tight{margin:6px 0 0;padding-left:18px}
+ul.tight li{margin:3px 0}
+.foot{margin-top:44px;color:var(--muted);font-size:12px;line-height:1.7}
+.hidden{display:none !important}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="row" style="justify-content:space-between;align-items:flex-start;gap:16px">
+    <div>
+      <h1>飞镖架控制逻辑仿真</h1>
+      <p class="sub">逐行对照 <span class="mono">shoot_dart/shoot.c</span> · <span class="mono">loader_dart/loader.c</span> · <span class="mono">robot/dart/robot.c</span> + <span class="mono">robot_config.h</span>。被控对象是近似模型（见「仿真对象假设」参数组），用来观察<b>指令响应</b>与<b>参数改动后果</b>，不能替代实车标定。</p>
+    </div>
+    <div class="row tight" style="flex-shrink:0">
+      <button id="btnRun" class="pri">暂停</button>
+      <button id="btnStep" class="sm">单步 1ms</button>
+      <div class="seg" id="speedSeg">
+        <button data-v="0.25">0.25×</button><button data-v="1" class="on">1×</button><button data-v="5">5×</button><button data-v="20">20×</button>
+      </div>
+      <button id="btnReset">复位上电</button>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <span class="tag" id="tagTime">t = 0.00 s</span>
+    <span class="tag" id="tagMode">—</span>
+    <span class="tag" id="tagState">—</span>
+    <span class="tag" id="tagCali">—</span>
+    <span class="tag" id="tagZero">—</span>
+  </div>
+</header>
+
+<div id="loaderOnlyBanner" class="warnbox" style="margin-top:14px">
+  <div class="row" style="justify-content:space-between">
+    <div id="bannerText"><b>当前 <span class="mono">DART_LOADER_ONLY = 1</span>（与固件一致）</b>：只初始化 3 个装填舵机（TIM1 CH2/3/4），同步带 / 丝杆 / 扳机舵机 / yaw 全部不注册、不出力矩，上电不会自动校准。</div>
+    <button id="btnFull" class="pri sm">切到全功能（=0）</button>
+  </div>
+</div>
+
+<!-- ============ 仿真台 ============ -->
+<section id="sim">
+  <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>仿真台</h2>
+  <p class="sub">左：遥控器与指令（等价于 <span class="mono">RCCommandUpdate()</span> + 各 <span class="mono">ShootDart*</span> / <span class="mono">LoaderDart*</span> 接口）。中：机构侧视。右：实时状态与状态机。</p>
+
+  <div class="grid g-12" style="margin-top:12px">
+    <!-- 遥控器 -->
+    <div class="card c3">
+      <h3>遥控器（DR16）</h3>
+      <div class="hr"></div>
+      <div class="lbl">右开关 <span class="mono">switch_right</span>：下=急停 / 中=使能+自动校准 / 上=调试档</div>
+      <div class="seg" id="swR" style="margin-top:5px;width:100%">
+        <button data-v="down" style="flex:1">下 急停</button><button data-v="mid" style="flex:1">中 使能</button><button data-v="up" style="flex:1">上 调试</button>
+      </div>
+      <div class="lbl" style="margin-top:11px">左开关 <span class="mono">switch_left</span>：下→中 = 储能（故障/未校准=重校）· 中→上 = 发射</div>
+      <div class="seg" id="swL" style="margin-top:5px;width:100%">
+        <button data-v="down" style="flex:1">下</button><button data-v="mid" style="flex:1">中</button><button data-v="up" style="flex:1">上</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnOnline" class="sm">遥控器在线</button>
+        <span class="lbl" id="swInfo"></span>
+      </div>
+      <div class="hr"></div>
+      <div class="row" style="justify-content:space-around">
+        <div class="pad-wrap">
+          <div class="pad" id="padL"><div class="ax h"></div><div class="ax v"></div><div class="dot"></div></div>
+          <div class="lbl">左摇杆<br><span class="mono">水平=yaw · 竖直=带点动</span></div>
+        </div>
+        <div class="pad-wrap">
+          <div class="pad" id="padR"><div class="ax h"></div><div class="ax v"></div><div class="dot"></div></div>
+          <div class="lbl">右摇杆<br><span class="mono">竖直=射力/丝杆 · 水平=舵机</span></div>
+        </div>
+      </div>
+      <div class="hr"></div>
+      <h3>直接指令（绕过遥控）</h3>
+      <div class="row tight" style="margin-top:6px">
+        <button class="sm" data-cmd="CALIBRATE">校准</button>
+        <button class="sm" data-cmd="CHARGE">储能</button>
+        <button class="sm" data-cmd="FIRE">发射</button>
+        <button class="sm" id="btnAdjScrewP">射力 +5°</button>
+        <button class="sm" id="btnAdjScrewN">射力 −5°</button>
+      </div>
+      <div id="shootModeNote" class="note-box hidden" style="margin-top:8px">当前是<b>装配模式（<span class="mono">DART_LOADER_ONLY=1</span>）</b>：同步带 / 丝杆 / 扳机未初始化，<b>校准、储能、发射、射力、遥控开关、自动装填都不会执行</b>。点上方「切到全功能（=0）」后再试。</div>
+      <div id="cmdResult" class="cmdres">最近指令：—（点任意按钮后这里会显示结果，或被忽略的原因）</div>
+      <div class="lbl" style="margin-top:11px">装填机构（P2）</div>
+      <div class="row tight" style="margin-top:5px">
+        <button class="sm" id="btnLiftUp">升降 UP</button>
+        <button class="sm" id="btnLiftDown">升降 DOWN</button>
+        <button class="sm" id="btnStopOpen">挡块放行</button>
+        <button class="sm" id="btnStopLock">挡块锁止</button>
+        <button class="sm" id="btnSafeHold">SafeHold</button>
+      </div>
+      <div id="liftNote" class="note-box hidden" style="margin-top:8px"></div>
+      <div class="row tight" style="margin-top:7px">
+        <span class="lbl">delta</span>
+        <input type="number" id="inpDelta" value="20" step="1" style="width:74px;padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-family:var(--mono);font-size:12px">
+        <button class="sm" id="btnSetDelta">SetLiftDelta</button>
+        <button class="sm" id="btnSetAll">三路 135°</button>
+      </div>
+      <div class="hr"></div>
+      <div class="lbl">调试变量 <span class="mono">x / y</span>（<span class="mono">DART_LOADER_DEBUG_JOG=1</span> 时每周期直接给 CH2/CH3）</div>
+      <div class="row tight" style="margin-top:5px">
+        <span class="lbl">x</span><input type="number" id="inpX" value="135" step="1" style="width:70px;padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-family:var(--mono);font-size:12px">
+        <span class="lbl">y</span><input type="number" id="inpY" value="135" step="1" style="width:70px;padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-family:var(--mono);font-size:12px">
+        <button class="sm" id="btnPair">成对 x=135+d / y=135−d</button>
+      </div>
+      <div class="lbl" style="margin-top:5px">d = <span class="mono" id="lblD">0</span>°（成对设置才保持平台水平）</div>
+      <div class="hr"></div>
+      <div class="lbl">自动装填时序（规划 P3/P4，固件未实现）</div>
+      <div class="row tight" style="margin-top:5px">
+        <button class="sm" id="btnAutoStart">启动装填</button>
+        <button class="sm" id="btnAutoFire">发射</button>
+        <span class="tag ph" id="tagAuto">DART_AUTO_LOAD_ENABLE=0</span>
+      </div>
+    </div>
+
+    <!-- 机构侧视 -->
+    <div class="card c5">
+      <div class="row" style="justify-content:space-between">
+        <h3>机构侧视（示意，非真实比例）</h3>
+        <span class="tag" id="tagMechNote">—</span>
+      </div>
+      <svg class="mech" id="mech" viewBox="0 0 780 400" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#dcdce4" stroke-width="2"/>
+          </pattern>
+        </defs>
+        <!-- 储存轨道 -->
+        <text x="300" y="42">储存轨道</text>
+        <line x1="290" y1="88" x2="760" y2="88" stroke="#c9ccd6" stroke-width="3"/>
+        <g id="gStorage"></g>
+        <!-- 挡块 -->
+        <g id="gStopper"><rect x="-6" y="-26" width="12" height="26" rx="2" fill="#64748b"/><circle cx="0" cy="0" r="3" fill="#334155"/></g>
+        <text x="300" y="120" id="tStopper" class="num"></text>
+        <!-- 剪叉 + 过渡台 -->
+        <g id="gScissor">
+          <line id="armA" x1="420" y1="292" x2="520" y2="200" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+          <line id="armB" x1="520" y1="292" x2="420" y2="200" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+          <circle id="armPivot" cx="470" cy="246" r="4" fill="#475569"/>
+        </g>
+        <g id="gPlatform">
+          <rect x="-90" y="0" width="180" height="9" rx="3" fill="#3b82f6" opacity=".85"/>
+          <rect id="platDart" x="-38" y="-13" width="76" height="12" rx="6" fill="#f59e0b"/>
+        </g>
+        <text x="380" y="330" id="tLift" class="num"></text>
+        <!-- 发射轨道 -->
+        <text x="44" y="252">发射轨道</text>
+        <line x1="40" y1="300" x2="760" y2="300" stroke="#c9ccd6" stroke-width="3"/>
+        <rect x="40" y="303" width="720" height="10" fill="url(#hatch)" opacity=".5"/>
+        <!-- 拉簧 -->
+        <path id="spring" d="" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>
+        <rect x="34" y="312" width="8" height="22" fill="#64748b"/>
+        <!-- 推块 -->
+        <g id="gBlock"><rect x="0" y="268" width="22" height="32" rx="3" fill="#475569"/><text x="11" y="262" text-anchor="middle" class="num" id="tBlock"></text></g>
+        <!-- 滑台 -->
+        <g id="gCarriage"><rect x="0" y="272" width="56" height="28" rx="4" fill="#0f9d6e" opacity=".9"/><rect id="carDart" x="6" y="259" width="76" height="12" rx="6" fill="#f59e0b"/></g>
+        <!-- 棘爪 -->
+        <g id="gTrigger"><path d="M0 0 L10 22 L-10 22 Z" fill="#d64545"/><circle cx="0" cy="0" r="3.5" fill="#7f1d1d"/></g>
+        <text x="44" y="352" id="tTrig" class="num"></text>
+        <!-- 丝杆力位指示 -->
+        <text x="44" y="376">丝杆力位</text>
+        <line x1="120" y1="372" x2="400" y2="372" stroke="#dcdce4" stroke-width="4" stroke-linecap="round"/>
+        <circle id="dotForce" cx="120" cy="372" r="6" fill="#f59e0b"/>
+        <text x="410" y="376" id="tForce" class="num"></text>
+        <!-- 出膛飞镖 -->
+        <rect id="flyDart" x="-80" y="259" width="76" height="12" rx="6" fill="#f59e0b" opacity="0"/>
+        <!-- 事件提示 -->
+        <text x="760" y="24" text-anchor="end" id="tEvent" class="num" style="fill:#d64545"></text>
+      </svg>
+      <div class="row" style="margin-top:8px">
+        <span class="tag" id="tagBelt">带 —</span>
+        <span class="tag" id="tagScrew">丝杆 —</span>
+        <span class="tag" id="tagLift">升降 —</span>
+        <span class="tag" id="tagTilt">倾斜 —</span>
+        <span class="tag" id="tagDarts">弹 —</span>
+      </div>
+    </div>
+
+    <!-- 状态 -->
+    <div class="card c4">
+      <h3>实时状态</h3>
+      <div class="hr"></div>
+      <dl class="kv" id="kv"></dl>
+      <div class="hr"></div>
+      <h3>状态机</h3>
+      <div class="lbl" style="margin-top:4px">shoot <span class="mono">Dart_State_e</span></div>
+      <div class="steps" id="stState"></div>
+      <div class="lbl" style="margin-top:8px">校准子步 <span class="mono">Dart_Cali_Step_e</span></div>
+      <div class="steps" id="stCali"></div>
+      <div class="lbl" style="margin-top:6px">校准时同步带会先从当前推块位置（默认 6000°）顶到机械末端找零点，再回撤到释放位——位置持续上涨是正常现象；1× 下全程约 11 s，可用顶部 20× 加速。</div>
+      <div class="lbl" style="margin-top:8px">储能 / 发射子步</div>
+      <div class="steps" id="stCharge"></div>
+      <div class="steps" id="stFire" style="margin-top:6px"></div>
+      <div class="lbl" style="margin-top:8px">自动装填时序（规划）</div>
+      <div class="steps" id="stAuto"></div>
+      <div id="autoNote" class="note-box hidden" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <div class="grid g-12" style="margin-top:14px">
+    <div class="card c7">
+      <div class="row" style="justify-content:space-between">
+        <h3>波形（等价于 JustFloat 调试流）</h3>
+        <span class="lbl">窗口 20 s · 5 ms 采样</span>
+      </div>
+      <div class="tabs" id="scopeTabs" style="margin-top:8px"></div>
+      <canvas class="scope" id="scope" width="1100" height="330"></canvas>
+    </div>
+    <div class="card c5">
+      <div class="row" style="justify-content:space-between">
+        <h3>日志（等价于 RTT <span class="mono">LOG*</span>）</h3>
+        <button class="sm" id="btnClearLog">清空</button>
+      </div>
+      <div class="log" id="log" style="margin-top:8px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 指令响应矩阵 ============ -->
+<section id="matrix">
+  <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>指令响应矩阵</h2>
+  <p class="sub">每格是「该指令在该状态下的真实结果」，依据 <span class="mono">HandleCommand()</span> / <span class="mono">RCCommandUpdate()</span> / <span class="mono">ShootDartTask()</span> 的条件。<b>当前状态列高亮</b>；点带下划线的格子会真的下发该指令。</p>
+  <div class="tbl-wrap" style="margin-top:12px"><table id="matrixTbl"></table></div>
+  <div class="note-box" style="margin-top:12px">
+    <b>左开关边沿的三个坑</b>（都来自 <span class="mono">robot.c</span> 的任务侧边沿检测）：
+    <ul class="tight">
+      <li><b>上电首帧不算命令</b>：<span class="mono">sw_left_last</span> 初值是 <span class="mono">RC_SW_OFF</span>，代码要求 <span class="mono">!switch_is_off(sw_last)</span>，所以「断连档 → 实际档位」这一次边沿（上电或遥控恢复的第一帧）被忽略——这正是防上电误触发的保护。上电后的第一次真实拨动（下→中）会正常进入命令判定，是否执行仍由当时状态决定（见上表）；日志里能看到那条被忽略的首帧记录。</li>
+      <li><b>下→上快速扫过中档</b>：按储能处理（<span class="mono">switch_is_up(sw) && switch_is_down(sw_last)</span>），防快速拨动漏触发。</li>
+      <li><b>两段式发射</b>：只有 中→上 才发射，直接 下→上 只会储能，不会误发。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ 参数 ============ -->
+<section id="params">
+  <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>参数与影响</h2>
+  <p class="sub">改参数 = 改 <span class="mono">robot_config.h</span> 后重新编译上电。带 <span class="tag ph">★占位</span> 的是固件里还没标定的值。<b>「仿真对象假设」不是固件参数</b>，是被控对象的近似，用来观察参数配错的后果。</p>
+
+  <div class="grid g-12" style="margin-top:12px">
+    <div class="c7">
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="paramSearch" placeholder="筛选参数名或说明…" style="flex:1;padding:7px 11px;border:1px solid var(--line);border-radius:9px;font-size:13px;font-family:inherit">
+        <button class="sm" id="btnResetParams">恢复默认</button>
+        <button class="sm" id="btnDemoCal">填入示例标定值</button>
+      </div>
+      <div id="paramList"></div>
+    </div>
+    <div class="c5">
+      <div class="card">
+        <h3>时序预算（按当前参数估算 vs 上次实测）</h3>
+        <p class="sub" style="margin-top:2px">估算不含加减速细节，实测来自本次仿真。</p>
+        <div id="timing" style="margin-top:10px"></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>当前配置下的关键结论</h3>
+        <div id="findings" style="margin-top:8px"></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>故障注入 / 场景</h3>
+        <p class="sub" style="margin-top:2px">一键改参数 + 复位，方便看某个判据是否生效。</p>
+        <div class="row tight" style="margin-top:8px" id="scenarios"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="foot">
+  仿真核心与固件一一对照：状态机、判据、日志字符串、参数默认值均取自仓库当前代码。<br>
+  被控对象（电机/丝杆/舵机/滑台/棘爪/拉簧/飞镖）是<b>近似模型</b>，只为观察逻辑与时序，不代表实车动力学；实车标定请以 <span class="mono">操作说明书.md</span> 与调试日志为准。
+</div>
+
+</div>
+
+<script>
+'use strict';
+/* ============================================================================
+ * 参数表：默认值逐条对照 UserApp/robot/dart/robot_config.h
+ * ph=true 表示固件里仍是占位值（★待标定）
+ * ========================================================================== */
+const PARAM_GROUPS = [
+  { id: 'belt', title: '同步带：储能 / 回撤', sub: 'shoot.c HandleCharging + 三种速度规划' },
+  { id: 'debug', title: '调试档点动（右开关上档）', sub: 'shoot.c ApplyDebugMove' },
+  { id: 'beltcali', title: '同步带零位校准', sub: 'shoot.c CALI_STEP_BELT_*' },
+  { id: 'screw', title: '扳机丝杆：射力', sub: '位置环 + 射力窗口（相对零位）' },
+  { id: 'screwcali', title: '丝杆上电零位校准（P1）', sub: '运动确认 → 顶零位 → 回退 → 二次确认 → 回中位' },
+  { id: 'trig', title: '扳机舵机（发射）', sub: '开环角度 + 按时间推进' },
+  { id: 'lift', title: '剪叉升降（P2）', sub: '唯一状态量 delta，两侧镜像推出' },
+  { id: 'stopper', title: '储存轨道挡块（P2）', sub: 'TIM1_CH4，锁止 / 放行' },
+  { id: 'auto', title: '自动装填时序（规划 P3/P4，固件未实现）', sub: '设计规划 §3.2 S0~S7' },
+  { id: 'plant', title: '仿真对象假设（非固件参数）', sub: '被控对象的近似，用来观察参数改错时的后果' },
+];
+
+const PARAM_META = [
+  /* ---------- 同步带：储能 / 回撤 ---------- */
+  { k: 'DART_BELT_CHARGE_DEG', v: 44000, min: 10000, max: 52000, step: 500, u: '°', g: 'belt', note: '储能拉拽行程（相对零点）。实测全程≈49000°，留余量防顶死误报。设得比机械末端大 → 走「顶死完成」分支；小太多 → 储能不足。' },
+  { k: 'DART_BELT_CHARGE_SPEED_DPS', v: 14000, min: 2000, max: 54000, step: 500, u: '°/s', g: 'belt', note: '储能拉拽限速。改大只加快「咬合之后」的行程，咬合区速度由 ENGAGE_SPEED 单独钳。' },
+  { k: 'DART_BELT_HOME_SPEED_DPS', v: 14000, min: 2000, max: 54000, step: 500, u: '°/s', g: 'belt', note: '回撤到释放位的限速。末段会被 APPROACH / CREEP 规划压低，所以改大收益有限。' },
+  { k: 'DART_BELT_CHARGE_ENGAGE_POS_DEG', v: 8000, min: 1000, max: 30000, step: 500, u: '°', g: 'belt', note: '推块咬住滑台的位置（物理量）。设错 → 限速区没罩住咬合点，高速撞击。' },
+  { k: 'DART_BELT_CHARGE_ENGAGE_HALF_DEG', v: 500, min: 100, max: 3000, step: 50, u: '°', g: 'belt', note: '咬合关键区半宽：区间内限速到 ENGAGE_SPEED。' },
+  { k: 'DART_BELT_CHARGE_ENGAGE_SPEED_DPS', v: 10000, min: 1000, max: 30000, step: 500, u: '°/s', g: 'belt', note: '咬合区速度上限（≈154mm/s）。改大 → 咬合瞬间接近撞击。' },
+  { k: 'DART_BELT_CHARGE_ENGAGE_MARGIN_DEG', v: 1000, min: 0, max: 5000, step: 100, u: '°', g: 'belt', note: '提前减速余量（≈15mm），补偿控制链滞后。实车到点速度仍偏高就加大。' },
+  { k: 'DART_BELT_HOME_APPROACH_DIST_DEG', v: 12000, min: 1000, max: 30000, step: 500, u: '°', g: 'belt', note: '进入回撤末段的距离（≈185mm）。改小 → 末段减速太晚，冲过释放位撞限位。' },
+  { k: 'DART_BELT_HOME_APPROACH_SPEED_DPS', v: 12000, min: 1000, max: 30000, step: 500, u: '°/s', g: 'belt', note: '回撤末段巡航限速（≈124mm/s）。' },
+  { k: 'DART_BELT_HOME_APPROACH_DECEL_DPS2', v: 800000, min: 100000, max: 3000000, step: 50000, u: '°/s²', g: 'belt', note: '回撤末段减速曲线用的减速度。比 TRACK_ACC 小 = 刹车更早。' },
+  { k: 'DART_BELT_HOME_CREEP_DIST_DEG', v: 700, min: 100, max: 3000, step: 50, u: '°', g: 'belt', note: '最后低速爬行距离（≈6.2mm）。' },
+  { k: 'DART_BELT_HOME_CREEP_SPEED_DPS', v: 250, min: 50, max: 2000, step: 50, u: '°/s', g: 'belt', note: '末段爬行速度（≈12mm/s）。必须足够低，否则又冲过头。' },
+  { k: 'DART_BELT_HOME_CREEP_TAPER_DEG', v: 100, min: 10, max: 700, step: 10, u: '°', g: 'belt', note: '爬行速度随剩余距离线性收敛的参考距离：到点速度≈0，不来回过冲。' },
+  { k: 'DART_BELT_TRACK_ACC_DPS2', v: 200000, min: 20000, max: 1000000, step: 10000, u: '°/s²', g: 'belt', note: '自动动作前馈加速度限幅（≈772mm/s²）。决定起步/换向时间。' },
+  { k: 'DART_BELT_TRACK_FF_V0_DPS', v: 200, min: 20, max: 2000, step: 20, u: '°/s', g: 'belt', note: '减速曲线近端线性化速度：v=sqrt(2a|e|+v0²)−v0，消除 0 附近抖动。' },
+  { k: 'DART_BELT_TRACK_P_CORR_DPS', v: 800, min: 100, max: 5000, step: 50, u: '°/s', g: 'belt', note: '位置修正 P 的上限：P 只补小误差，稳态速度由前馈给。' },
+  { k: 'DART_BELT_POS_KP', v: 40, min: 5, max: 200, step: 1, u: '1/s', g: 'belt', note: '共模位置修正 P（速度/°）。' },
+  { k: 'DART_BELT_POS_TOL_DEG', v: 30, min: 5, max: 500, step: 5, u: '°', g: 'belt', note: '到位容差（≈0.46mm）。校准限流下位置环稳态残差≈4°，容差必须更大。' },
+  { k: 'DART_BELT_CHARGE_TOL_DEG', v: 150, min: 10, max: 1000, step: 10, u: '°', g: 'belt', note: '储能到位容差（≈2.3mm）。平台已被扳机锁住，略差一点不影响射力。' },
+  { k: 'DART_BELT_END_TOL_DEG', v: 5000, min: 500, max: 20000, step: 250, u: '°', g: 'belt', note: '「拉到底」容差：两侧顶死且离目标<此值 = 正常完成；≥此值 = 真卡滞 → 故障。' },
+  { k: 'DART_CHARGE_STALL_SPEED_DPS', v: 150, min: 20, max: 1000, step: 10, u: '°/s', g: 'belt', note: '储能「拉到底」堵转速度阈值。' },
+  { k: 'DART_CHARGE_STALL_MS', v: 150, min: 20, max: 1000, step: 10, u: 'ms', g: 'belt', note: '储能「拉到底」堵转确认时间：越短回撤越早，太短易误判。' },
+  { k: 'DART_CHARGE_TIMEOUT_MS', v: 100000, min: 5000, max: 200000, step: 1000, u: 'ms', g: 'belt', note: '储能拉到位超时 → 故障。' },
+  { k: 'DART_RETRACT_TIMEOUT_MS', v: 100000, min: 5000, max: 200000, step: 1000, u: 'ms', g: 'belt', note: '回撤到释放位超时 → 故障。' },
+  { k: 'DART_BELT_MAX_SPEED_DPS', v: 54000, min: 5000, max: 80000, step: 1000, u: '°/s', g: 'belt', note: '速度给定硬上限（共模/差模合成后再钳一次）。' },
+  { k: 'DART_BELT_MAX_OUT', v: 15000, min: 2000, max: 16384, step: 500, u: 'raw', g: 'belt', note: '正常工作电流限幅（M3508 满量程 16384）。' },
+  { k: 'DART_BELT_INTEGRAL_LIMIT', v: 8000, min: 500, max: 16384, step: 500, u: 'raw', g: 'belt', note: '工作积分限幅（速度给定 0 时的保持力矩来源）。' },
+  { k: 'DART_BELT_SYNC_KP', v: 40, min: 5, max: 200, step: 1, u: 'raw/°', g: 'belt', note: '差模 P：管位置差（张力差）偏差。' },
+  { k: 'DART_BELT_SYNC_KI', v: 3, min: 0, max: 30, step: 0.5, u: 'raw/(°·s)', g: 'belt', note: '差模 I：提供稳态张力差记忆。' },
+  { k: 'DART_BELT_SYNC_KI_LIMIT', v: 2000, min: 100, max: 10000, step: 100, u: 'raw', g: 'belt', note: '差模积分限幅。' },
+  { k: 'DART_BELT_SYNC_KD_VEL', v: 1, min: 0, max: 10, step: 0.1, u: 'raw/(°/s)', g: 'belt', note: '差模阻尼：直接作用于两台实测速度差。' },
+  { k: 'DART_BELT_SYNC_TORQUE_MAX', v: 6000, min: 500, max: 16000, step: 250, u: 'raw', g: 'belt', note: '差模电流偏置总限幅。' },
+  { k: 'DART_BELT_SYNC_DIFF_LPF_TAU_S', v: 0.008, min: 0.001, max: 0.1, step: 0.001, u: 's', g: 'belt', note: '位置差低通：抑制两机 CAN 帧不同时到达的假误差。' },
+  { k: 'DART_BELT_SYNC_DEADBAND_DEG', v: 5, min: 0, max: 50, step: 1, u: '°', g: 'belt', note: '位置差死区：跨过减速箱回差/齿隙。' },
+  { k: 'DART_BELT_INTEGRAL_BLEND', v: 0.05, min: 0, max: 0.5, step: 0.01, u: '/周期', g: 'belt', note: '两台速度环积分向均值互融系数：摩擦差异不被积分固化成力矩差。' },
+  { k: 'DART_BELT_BALANCE_KP', v: 0.015, min: 0, max: 0.05, step: 0.001, u: '°/raw', g: 'belt', note: '快速均流增益：电流差 1000 → 等效误差 15°，毫秒级压电流差。' },
+  { k: 'DART_BELT_BALANCE_LPF_TAU_S', v: 0.02, min: 0.002, max: 0.2, step: 0.002, u: 's', g: 'belt', note: '快速均流用的电流差低通。' },
+  { k: 'DART_BELT_BALANCE_MAX_DEG', v: 1000, min: 50, max: 3000, step: 50, u: '°', g: 'belt', note: '快速均流项对差模误差的最大贡献。' },
+  { k: 'DART_BELT_TENSION_TRIM_KP', v: 0.3, min: 0, max: 2, step: 0.05, u: '(°/s)/raw', g: 'belt', note: '均张力慢外环修正速率：电流差 1000 → 300°/s。' },
+  { k: 'DART_BELT_TENSION_TRIM_LPF_TAU_S', v: 0.1, min: 0.01, max: 1, step: 0.01, u: 's', g: 'belt', note: '慢外环电流差低通时间常数。' },
+  { k: 'DART_BELT_TENSION_TRIM_DEADBAND', v: 100, min: 0, max: 1000, step: 10, u: 'raw', g: 'belt', note: '电流差死区：小于此值不修正。' },
+  { k: 'DART_BELT_TENSION_TRIM_LIMIT_DEG', v: 2000, min: 100, max: 5000, step: 100, u: '°', g: 'belt', note: 'trim 限幅（≈31mm）：允许偏离标定基准的最大量。' },
+  { k: 'DART_BELT_SYNC_WARN_DEG', v: 200, min: 20, max: 2000, step: 20, u: '°', g: 'belt', note: '两侧位置差告警阈值（只提示不停机）。' },
+
+  /* ---------- 调试档点动 ---------- */
+  { k: 'DART_DEBUG_SCREW_MAX_SPEED_DPS', v: 50000, min: 1000, max: 100000, step: 1000, u: '°/s', g: 'debug', note: '丝杆点动满杆速度。' },
+  { k: 'DART_DEBUG_SCREW_KP', v: 30, min: 0, max: 200, step: 1, u: '1/s', g: 'debug', note: '丝杆点动跟踪 P（速度前馈 + P）：误差 1° 补 30°/s。' },
+  { k: 'DART_DEBUG_SCREW_MAX_ERR_DEG', v: 200, min: 20, max: 2000, step: 20, u: '°', g: 'debug', note: '丝杆目标超前实测上限：超过暂停积分（不跑飞）。' },
+  { k: 'DART_DEBUG_SCREW_HOLD_SPEED_DPS', v: 500, min: 50, max: 5000, step: 50, u: '°/s', g: 'debug', note: '丝杆松手后收敛到虚拟目标的限速。' },
+  { k: 'DART_DEBUG_BELT_MAX_ERR_DEG', v: 500, min: 50, max: 5000, step: 50, u: '°', g: 'debug', note: '同步带目标超前实测上限：超过暂停积分（顶到限位不跑飞）。' },
+  { k: 'DART_DEBUG_BELT_SYNC_SPEED_DPS', v: 300, min: 50, max: 5000, step: 50, u: '°/s', g: 'debug', note: '摇杆回中后的两侧偏差收敛限速。' },
+  { k: 'DART_DEBUG_BELT_SYNC_WARN_DEG', v: 200, min: 20, max: 2000, step: 20, u: '°', g: 'debug', note: '点动偏差告警阈值（相对进入点动时的基准）。' },
+  { k: 'DART_DEBUG_LOG_PERIOD_MS', v: 500, min: 100, max: 5000, step: 100, u: 'ms', g: 'debug', note: '调试档状态日志周期。' },
+  { k: 'DART_BELT_SYNC_LOG_MIN_SPEED_DPS', v: 1000, min: 100, max: 10000, step: 100, u: '°/s', g: 'debug', note: '同步状态日志的速度门限：静止不刷屏。' },
+
+  /* ---------- 同步带零位校准 ---------- */
+  { k: 'DART_BELT_CALI_SPEED_DPS', v: 1500, min: 200, max: 10000, step: 100, u: '°/s', g: 'beltcali', note: '顶硬限位速度。决定校准时长：行程/速度。' },
+  { k: 'DART_BELT_CALI_DIRECTION', v: -1, min: -1, max: 1, step: 2, u: '', g: 'beltcali', note: '释放方向符号（零点取这一端）。实机相反改 +1。' },
+  { k: 'DART_BELT_CALI_MAX_OUT', v: 3000, min: 500, max: 16384, step: 250, u: 'raw', g: 'beltcali', note: '校准严格限流。太大 → 撞限位伤机构；太小 → 顶不动（速度起不来）。' },
+  { k: 'DART_BELT_CALI_INTEGRAL_LIMIT', v: 2000, min: 100, max: 16384, step: 100, u: 'raw', g: 'beltcali', note: '校准积分限幅（给定 0 时的保持力矩只来自积分）。' },
+  { k: 'DART_BELT_CALI_BACKOFF_DEG', v: 320, min: 50, max: 3000, step: 10, u: '°', g: 'beltcali', note: '顶到限位后回撤距离 = 释放位 HOME（挡块退离平台活动范围）。' },
+  { k: 'DART_BELT_CALI_BACKOFF_SPEED_DPS', v: 1000, min: 100, max: 10000, step: 100, u: '°/s', g: 'beltcali', note: '回撤限速（顶死后必须慢速退开）。' },
+  { k: 'DART_BELT_CALI_TIMEOUT_MS', v: 75000, min: 5000, max: 200000, step: 1000, u: 'ms', g: 'beltcali', note: '顶限位步超时：最坏 ≈49000°/1000°/s≈49s，×1.5。' },
+  { k: 'DART_CALI_STALL_SPEED_DPS', v: 80, min: 10, max: 500, step: 10, u: '°/s', g: 'beltcali', note: '堵转判据：实测速度阈值。必须低于限流下的实际给进速度。' },
+  { k: 'DART_CALI_STALL_MS', v: 1000, min: 50, max: 3000, step: 50, u: 'ms', g: 'beltcali', note: '堵转判据：持续时间（校准要慢判防误判）。' },
+  { k: 'DART_CALI_START_GRACE_MS', v: 500, min: 0, max: 3000, step: 50, u: 'ms', g: 'beltcali', note: '起步宽限：进入步骤后先忽略堵转判定，防速度没上来就误判。' },
+
+  /* ---------- 丝杆射力 ---------- */
+  { k: 'DART_SCREW_POS_MIN_DEG', v: 10, min: 0, max: 100, step: 1, u: '°', g: 'screw', note: '射力位置下限（相对零位，必须 >0，不压在零位限位上）。' },
+  { k: 'DART_SCREW_POS_MAX_DEG', v: 90, min: 10, max: 400, step: 1, u: '°', g: 'screw', ph: true, note: '★占位：射力位置上限，须 < 零位到另一端限位的可用行程。用调试档点动测出后填。' },
+  { k: 'DART_SCREW_POS_TOL_DEG', v: 20, min: 1, max: 100, step: 1, u: '°', g: 'screw', note: '丝杆到位容差。同时是校准「回退到位」和「回中位到位」的判据。' },
+  { k: 'DART_SCREW_MAX_SPEED_DPS', v: 30000, min: 1000, max: 60000, step: 1000, u: '°/s', g: 'screw', note: '序列内位置环输出限幅 = 最大速度。' },
+  { k: 'DART_SCREW_MAX_OUT', v: 6000, min: 500, max: 16384, step: 250, u: 'raw', g: 'screw', note: '正常工作电流限幅。' },
+  { k: 'DART_SCREW_INTEGRAL_LIMIT', v: 2000, min: 100, max: 16384, step: 100, u: 'raw', g: 'screw', note: '正常工作积分限幅。' },
+  { k: 'DART_SCREW_ADJ_DPS', v: 30000, min: 1000, max: 100000, step: 1000, u: '°/s', g: 'screw', note: '正常档右摇杆竖直满杆射力微调速度。' },
+  { k: 'DART_SCREW_SETTLE_TIMEOUT_MS', v: 2000, min: 200, max: 20000, step: 100, u: 'ms', g: 'screw', note: '储能前丝杆就位超时 → 故障。' },
+
+  /* ---------- 丝杆零位校准（P1） ---------- */
+  { k: 'DART_SCREW_CALI_DIRECTION', v: -1, min: -1, max: 1, step: 2, u: '', g: 'screwcali', note: '顶零位的方向符号。配反 → 顶向另一端，回中位时走不动 → 超时故障。' },
+  { k: 'DART_SCREW_CALI_SPEED_DPS', v: 20000, min: 500, max: 60000, step: 500, u: '°/s', g: 'screwcali', note: '顶零位给进速度给定（高速；实际速度被低限流钳制）。' },
+  { k: 'DART_SCREW_CALI_MAX_OUT', v: 2000, min: 200, max: 16384, step: 100, u: 'raw', g: 'screwcali', note: '校准限流：低限流撞限位不伤机构。太小 → 顶不动 → 触发 NO_MOTION 分支。' },
+  { k: 'DART_SCREW_CALI_INTEGRAL_LIMIT', v: 800, min: 50, max: 16384, step: 50, u: 'raw', g: 'screwcali', note: '校准积分限幅。' },
+  { k: 'DART_SCREW_CALI_STALL_SPEED_DPS', v: 300, min: 20, max: 2000, step: 20, u: '°/s', g: 'screwcali', note: '堵转速度阈值，须低于限流下的实际给进速度。' },
+  { k: 'DART_SCREW_CALI_STALL_MS', v: 200, min: 20, max: 2000, step: 20, u: 'ms', g: 'screwcali', note: '堵转确认时间。' },
+  { k: 'DART_SCREW_CALI_MOVE_SPEED_DPS', v: 800, min: 50, max: 5000, step: 50, u: '°/s', g: 'screwcali', note: '运动确认（速度判据）：先见到这个速度才允许判堵转。' },
+  { k: 'DART_SCREW_CALI_MOVE_DIST_DEG', v: 30, min: 1, max: 500, step: 1, u: '°', g: 'screwcali', note: '运动确认（位移判据）：累计给进超过它也算确认运动。' },
+  { k: 'DART_SCREW_CALI_NOMOVE_TIMEOUT_MS', v: 800, min: 100, max: 5000, step: 50, u: 'ms', g: 'screwcali', note: '起步后一直不动 → 视为「本来就在限位上」，转回退确认（不直接认零点）。' },
+  { k: 'DART_SCREW_CALI_VERIFY_BACKOFF_DEG', v: 200, min: 20, max: 2000, step: 10, u: '°', g: 'screwcali', note: '二次确认：从候选零点回退的距离（须明显大于 POS_TOL）。' },
+  { k: 'DART_SCREW_CALI_VERIFY_TOL_DEG', v: 50, min: 5, max: 500, step: 5, u: '°', g: 'screwcali', note: '两次堵转位置差在此范围内才认零点。' },
+  { k: 'DART_SCREW_CALI_VERIFY_RETRY_MAX', v: 2, min: 0, max: 5, step: 1, u: '次', g: 'screwcali', note: '候选零点被推翻（假堵转）时最多再确认几次。' },
+  { k: 'DART_SCREW_CALI_BACKOFF_SPEED_DPS', v: 3000, min: 100, max: 30000, step: 100, u: '°/s', g: 'screwcali', note: '回退确认时的位置环限速。' },
+  { k: 'DART_SCREW_CALI_MID_SPEED_DPS', v: 6000, min: 100, max: 30000, step: 100, u: '°/s', g: 'screwcali', note: '回到射力中位的限速。' },
+  { k: 'DART_SCREW_CALI_TIMEOUT_MS', v: 8000, min: 500, max: 60000, step: 500, u: 'ms', g: 'screwcali', note: '校准单步超时 → 故障。' },
+  { k: 'DART_SCREW_CALI_MAX_TRAVEL_DEG', v: 0, min: 0, max: 1000, step: 10, u: '°', g: 'screwcali', ph: true, note: '★占位：给进行程上限，0=不限制。测出行程后建议填「行程+余量」，方向配反时能立刻报 OVER_TRAVEL。' },
+
+  /* ---------- 扳机舵机 ---------- */
+  { k: 'DART_SERVO_CATCH_DEG', v: 145, min: 0, max: 270, step: 1, u: '°', g: 'trig', note: '卡位角：扣住发射平台（待发/上电默认）。' },
+  { k: 'DART_SERVO_RELEASE_DEG', v: 70, min: 0, max: 270, step: 1, u: '°', g: 'trig', note: '释放角：放开发射平台。' },
+  { k: 'DART_SERVO_SETTLE_MS', v: 1000, min: 100, max: 3000, step: 50, u: 'ms', g: 'trig', note: '舵机动作等待时间（开环无反馈）。发射节拍 = SETTLE + DWELL + SETTLE。' },
+  { k: 'DART_FIRE_DWELL_MS', v: 300, min: 0, max: 2000, step: 50, u: 'ms', g: 'trig', note: '发射时释放角额外保持时间。' },
+  { k: 'DART_SERVO_ADJ_DPS', v: 60, min: 5, max: 500, step: 5, u: '°/s', g: 'trig', note: '调试档舵机角度增量速度。' },
+
+  /* ---------- 剪叉升降（P2） ---------- */
+  { k: 'DART_LOAD_LIFT_CENTER_DEG', v: 135, min: 0, max: 270, step: 1, u: '°', g: 'lift', note: '平台水平位（两侧同角，舵盘安装位）。填错 → delta=0 时平台就是歪的。' },
+  { k: 'DART_LOAD_LIFT_DIR_0', v: 1, min: -1, max: 1, step: 2, u: '', g: 'lift', ph: true, note: '★待标定：delta 增大时 CH2 的转向。' },
+  { k: 'DART_LOAD_LIFT_DIR_1', v: -1, min: -1, max: 1, step: 2, u: '', g: 'lift', ph: true, note: '★待标定：delta 增大时 CH3 的转向（对置 = 与 DIR_0 一正一负）。配成同号 → 平台只会倾斜不会升降。' },
+  { k: 'DART_LOAD_LIFT_TRIM_0_DEG', v: 0, min: -30, max: 30, step: 0.5, u: '°', g: 'lift', ph: true, note: '★待标定：CH2 不对称修正（等量镜像仍不水平时填）。' },
+  { k: 'DART_LOAD_LIFT_TRIM_1_DEG', v: 0, min: -30, max: 30, step: 0.5, u: '°', g: 'lift', ph: true, note: '★待标定：CH3 不对称修正。' },
+  { k: 'DART_LOAD_LIFT_UP_DELTA_DEG', v: 0, min: -135, max: 135, step: 1, u: '°', g: 'lift', ph: true, note: '★待标定：储存轨道高度对应的 delta。' },
+  { k: 'DART_LOAD_LIFT_DOWN_DELTA_DEG', v: 0, min: -135, max: 135, step: 1, u: '°', g: 'lift', ph: true, note: '★待标定：发射轨道高度对应的 delta。' },
+  { k: 'DART_LOAD_LIFT_DELTA_MAX_DEG', v: 0, min: 0, max: 135, step: 1, u: '°', g: 'lift', ph: true, note: '★待标定：|delta| 机械上限；0 = 未标定（只按舵机 0~270° 兜底，行程可能顶死机构）。' },
+  { k: 'DART_LOAD_LIFT_RATE_DPS', v: 60, min: 5, max: 400, step: 5, u: '°/s', g: 'lift', note: 'delta 斜坡速率。升降时间 = |UP−DOWN|/RATE + SETTLE。斜坡必须作用在 delta 上两侧才同步。' },
+  { k: 'DART_LOAD_LIFT_SETTLE_MS', v: 300, min: 0, max: 3000, step: 50, u: 'ms', g: 'lift', note: '升降到位稳定时间（开环舵机自身滞后）。' },
+  { k: 'DART_LOAD_LIFT_EPS_DEG', v: 0.5, min: 0.05, max: 5, step: 0.05, u: '°', g: 'lift', note: 'delta 到位判据。' },
+  { k: 'DART_LOAD_SAFE_POSE_ENABLE', v: 1, min: 0, max: 1, step: 1, u: '', g: 'lift', note: '1=上电安全姿态（UP + LOCK）；0=装配对位（三路同角，斜坡不走）。' },
+  { k: 'DART_LOADER_DEBUG_JOG', v: 1, min: 0, max: 1, step: 1, u: '', g: 'lift', note: '1=保留 x/y 调试变量每周期直接给 CH2/CH3 设角度（手动接管，镜像升降被冻结）；标定完改 0。' },
+  { k: 'DART_LOADER_INIT_DEG', v: 135, min: 0, max: 270, step: 1, u: '°', g: 'lift', note: '装配对位角（对舵盘用）。' },
+
+  /* ---------- 储存轨道挡块（P2） ---------- */
+  { k: 'DART_LOAD_STOPPER_LOCK_DEG', v: 135, min: 0, max: 270, step: 1, u: '°', g: 'stopper', ph: true, note: '★待标定：锁止角（挡住再下一发）。' },
+  { k: 'DART_LOAD_STOPPER_OPEN_DEG', v: 135, min: 0, max: 270, step: 1, u: '°', g: 'stopper', ph: true, note: '★待标定：放行角（只放一发）。与 LOCK 相同时挡块不会动。' },
+  { k: 'DART_LOAD_STOPPER_RATE_DPS', v: 300, min: 20, max: 1000, step: 10, u: '°/s', g: 'stopper', note: '挡块斜坡速率（放行后要迅速回锁）。' },
+  { k: 'DART_LOAD_STOPPER_SETTLE_MS', v: 150, min: 0, max: 2000, step: 50, u: 'ms', g: 'stopper', note: '挡块到位稳定时间。' },
+  { k: 'DART_LOAD_STOPPER_EPS_DEG', v: 0.5, min: 0.05, max: 5, step: 0.05, u: '°', g: 'stopper', note: '挡块到位判据。' },
+
+  /* ---------- 自动装填（规划） ---------- */
+  { k: 'DART_AUTO_LOAD_ENABLE', v: 0, min: 0, max: 1, step: 1, u: '', g: 'auto', note: '0=现有手动 RC 流程；1=自动装填时序（规划，固件未实现）。' },
+  { k: 'DART_LOAD_BELT_MAX_DEG', v: 46000, min: 20000, max: 52000, step: 500, u: '°', g: 'auto', ph: true, note: 'S1 装填时滑台后拉到的最大储能位置。' },
+  { k: 'DART_LOAD_DESCEND_BELT_GATE_DEG', v: 46000, min: 0, max: 52000, step: 500, u: '°', g: 'auto', note: 'S1 安全门：同步带到达此位置才允许过渡台下降。放宽可提速，但飞镖可能砸在滑台上。' },
+  { k: 'DART_LOAD_BELT_SPEED_DPS', v: 14000, min: 2000, max: 54000, step: 500, u: '°/s', g: 'auto', note: 'S1 后拉速度。' },
+  { k: 'DART_LOAD_HOOK_RELEASE_DEG', v: 3000, min: 200, max: 20000, step: 100, u: '°', g: 'auto', ph: true, note: 'S2 勾镖时放掉的行程：HOOK = LOAD_MAX − 本值。' },
+  { k: 'DART_LOAD_HOOK_SPEED_DPS', v: 5000, min: 500, max: 30000, step: 500, u: '°/s', g: 'auto', note: 'S2 勾镖速度。' },
+  { k: 'DART_LOAD_HOOK_SETTLE_MS', v: 400, min: 0, max: 3000, step: 50, u: 'ms', g: 'auto', note: 'S2 到位稳定时间（飞镖被勾离过渡台范围）。' },
+  { k: 'DART_LOAD_BACK_DELAY_MS', v: 800, min: 0, max: 5000, step: 50, u: 'ms', g: 'auto', ph: true, note: 'S3→S4 延迟：必须 ≥ 剪叉上升到「飞镖/滑台可通过」高度的时间。' },
+  { k: 'DART_LOAD_STOPPER_OPEN_MS', v: 400, min: 50, max: 3000, step: 50, u: 'ms', g: 'auto', ph: true, note: "S3' 挡块放行保持时间（要保证只放一发）。" },
+
+  /* ---------- 仿真对象假设 ---------- */
+  { k: 'PLANT_BELT_END', v: 48500, min: 20000, max: 52000, step: 500, u: '°', g: 'plant', plant: 'beltEnd', note: '同步带机械末端。CHARGE_DEG 超过它 → 走「顶到机械末端」完成分支。' },
+  { k: 'PLANT_BELT_POWERON', v: 6000, min: 0, max: 48000, step: 500, u: '°', g: 'plant', plant: 'beltPowerOn', note: '上电时推块位置。决定同步带校准时长；> 8000° 表示带载上电（违反安全前置）。' },
+  { k: 'PLANT_SCREW_TRAVEL', v: 400, min: 20, max: 600, step: 5, u: '°', g: 'plant', plant: 'screwTravel', note: '丝杆零位到另一端可用行程。POS_MAX 超过它 → 回中位/射力调节会顶死。' },
+  { k: 'PLANT_SCREW_POWERON', v: 60, min: 0, max: 300, step: 5, u: '°', g: 'plant', plant: 'screwPowerOn', note: '上电时丝杆距零位端。决定丝杆校准时长；设 0 → 走 NO_MOTION 分支。' },
+  { k: 'PLANT_STORAGE_DELTA', v: 25, min: -60, max: 60, step: 1, u: '°', g: 'plant', plant: 'storageDelta', note: '储存轨道高度对应的物理 delta。UP_DELTA 必须等于它才能落弹。' },
+  { k: 'PLANT_LAUNCH_DELTA', v: -25, min: -60, max: 60, step: 1, u: '°', g: 'plant', plant: 'launchDelta', note: '发射轨道高度对应的物理 delta。DOWN_DELTA 必须等于它才能勾镖。' },
+  { k: 'PLANT_JAM_SCREW_AT', v: 0, min: 0, max: 300, step: 5, u: '°', g: 'plant', jam: 'screwAt', note: '故障注入：丝杆在距零位这个位置假堵转一次（0=关闭）。用来验证二次确认。' },
+  { k: 'PLANT_JAM_SCREW_PERSIST', v: 0, min: 0, max: 1, step: 1, u: '', g: 'plant', jam: 'screwPersist', note: '故障注入：0=假堵转（顶一次后消失，二次确认能纠正）；1=真卡死（一直卡着，二次确认会把卡滞点当零点，射力偏大且不报错）。' },
+  { k: 'PLANT_JAM_BELT_SIDE', v: 0, min: 0, max: 2, step: 1, u: '', g: 'plant', jam: 'beltSide', note: '故障注入：0=关，1=左机卡滞，2=右机卡滞。用来验证「两侧都堵转才算」与同步偏差告警。' },
+  { k: 'PLANT_JAM_BELT_AT', v: 20000, min: 0, max: 48000, step: 500, u: '°', g: 'plant', jam: 'beltAt', note: '故障注入：同步带单侧卡滞的位置。' },
+];
+
+function defaultParams() {
+  const P = {};
+  PARAM_META.forEach((m) => { P[m.k] = m.v; });
+  deriveParams(P);
+  return P;
+}
+
+/* 编译期宏的派生关系（robot_config.h 里的表达式） */
+function deriveParams(P) {
+  P.DART_BELT_HOME_DEG = P.DART_BELT_CALI_BACKOFF_DEG;
+  P.DART_SCREW_POS_MID_DEG = (P.DART_SCREW_POS_MIN_DEG + P.DART_SCREW_POS_MAX_DEG) * 0.5;
+  P.DART_DEBUG_BELT_MAX_SPEED_DPS = P.DART_BELT_MAX_SPEED_DPS;
+  P.DART_LOADER_ANGLE_MIN_DEG = 0;
+  P.DART_LOADER_ANGLE_MAX_DEG = 270;
+  P.DART_SERVO_ANGLE_MIN_DEG = 0;
+  P.DART_SERVO_ANGLE_MAX_DEG = 270;
+  P.DART_SYNC_WARN_PERIOD_MS = 1000;
+  P.DART_RC_DEADZONE = 20;
+  P.DART_STICK_FULL = 660;
+  P.DART_LOADER_ONLY = P.DART_LOADER_ONLY === undefined ? 1 : P.DART_LOADER_ONLY;
+  return P;
+}
+
+if (typeof module !== 'undefined') module.exports = { PARAM_GROUPS, PARAM_META, defaultParams, deriveParams };
+
+</script>
+<script>
+'use strict';
+/* ============================================================================
+ * 飞镖架控制逻辑仿真核心（无 DOM 依赖，可直接在 Node 里跑）
+ *
+ * 状态机 / 判据 / 日志字符串逐行对照固件：
+ *   UserApp/components/shoot/shoot_dart/shoot.c   (同步带 + 丝杆 + 扳机舵机)
+ *   UserApp/components/loader/loader_dart/loader.c (剪叉镜像升降 + 挡块)
+ *   UserApp/robot/dart/robot.c                     (遥控解析 / 使能急停 / 命令分发)
+ * 规划中（固件未实现）的部分：自动装填时序器，对应 自动装填系统设计规划.md §3。
+ * ========================================================================== */
+
+/* ---------------- 仿真对象假设（不是固件参数，是被控对象的近似） ---------------- */
+const PLANT = {
+  A_FULL: 400000,          // M3508 转子侧：满量程电流 16384 下的角加速度 (deg/s^2)
+  beltFric: [1600, 2000],  // 两侧等效摩擦电流(raw)，故意不对称 -> 触发均张力慢外环
+  beltEnd: 48500,          // 同步带机械末端（相对释放方向硬限位, deg）
+  beltPowerOn: 6000,       // 上电时推块位置 (deg)；< engage 表示已卸压
+  beltDiffPowerOn: 120,    // 上电时两侧位置差 (deg) —— 标定基准由此而来
+  wb: 12, zeta: 0.3,       // 皮带差模弹性：等效固有频率(rad/s) / 阻尼比
+  engage: 8000,            // 推块咬住滑台的位置（物理量，与 DART_BELT_CHARGE_ENGAGE_POS_DEG 对应）
+  kSpring: 0.167,          // 拉簧负载：滑台每被后拉 1deg 折合的电流(raw)
+  screwFric: 1000,         // 丝杆等效摩擦电流(raw)
+  screwZeroEnd: -200,      // 丝杆【射力最小端】硬限位处的 total_angle（物理量，与方向宏无关）
+  screwTravel: 400,        // 射力最小端到另一端的可用行程 (deg) —— 实机待测
+  screwPowerOn: 60,        // 上电时丝杆距射力最小端 (deg)
+  screwLoad0: 400,         // 丝杆静态负载电流(raw)
+  screwLoadK: 3,           // 丝杆负载随力位的斜率(raw/deg)
+  latchBase: 0,            // 棘爪(扳机)位置：滑台坐标基准
+  latchK: 400,             // 棘爪位置随丝杆力位的变化 (滑台 deg / 丝杆 deg)：力位 90° -> 36000°
+  servoRate: 400,          // 270° 舵机最大角速度 (deg/s)
+  servoTau: 0.03,          // 舵机跟随滞后 (s)
+  hPerDeg: 1.33,           // 剪叉：delta 每 1° 对应台面高度 (mm)
+  liftCenter: 135,         // 物理水平位（舵盘安装角），与参数无关
+  storageDelta: 25,        // 储存轨道高度对应的物理 delta
+  launchDelta: -25,        // 发射轨道高度对应的物理 delta
+  dartTotal: 4,            // 总弹数
+};
+
+/* ---------------- 工具 ---------------- */
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const sign = (v) => (v > 0 ? 1 : v < 0 ? -1 : 0);
+
+function makeMotor() {
+  return { total: 0, speed: 0, cur: 0, cmd: 0, curApplied: 0, sp: { I: 0, out: 0, err: 0 }, mode: 'SPEED' };
+}
+
+/* 速度环 PI（对照 DJIMotor 的 speed_PID：Kp/Ki + 积分限幅 + 输出限幅） */
+function speedPID(sp, ref, meas, Kp, Ki, dt, maxOut, iLimit) {
+  const err = ref - meas;
+  sp.I = clamp(sp.I + Ki * err * dt, -iLimit, iLimit);
+  sp.err = err;
+  sp.out = clamp(Kp * err + sp.I, -maxOut, maxOut);
+  return sp.out;
+}
+
+/* 位置环纯 P（对照 angle_PID：Kp + DeadBand + MaxOut） */
+function angleLoop(err, Kp, deadBand, maxOut) {
+  if (Math.abs(err) < deadBand) return 0;
+  return clamp(Kp * err, -maxOut, maxOut);
+}
+
+function log(S, level, msg) {
+  S.logSeq = (S.logSeq || 0) + 1;
+  S.log.push({ t: S.t, level, msg, seq: S.logSeq });
+  if (S.log.length > 600) S.log.shift();
+}
+
+/* 堵转判据：实测角速度持续低于阈值达 stall_ms（对照 shoot.c CheckStall） */
+function CheckStall(det, speed, now, thr, ms) {
+  if (Math.abs(speed) > thr) { det.tracking = false; return false; }
+  if (!det.tracking) { det.tracking = true; det.start = now; return false; }
+  return now - det.start >= ms;
+}
+
+/* =============================== 状态创建 =============================== */
+function simCreate(P) {
+  const S = {
+    t: 0, tick: 0, logSeq: 0,
+    rc: { online: true, swR: 'mid', swL: 'down', lx: 0, ly: 0, rx: 0, ry: 0, swL_last: 'off', was_online: true, was_debug: false },
+    x: P.DART_LOADER_INIT_DEG, y: P.DART_LOADER_INIT_DEG,
+    log: [], measure: {}, events: [],
+    shoot: null, loader: null, plant: null, auto: null, trace: null,
+  };
+
+  /* ---- 被控对象 ---- */
+  S.plant = {
+    belt: { p: PLANT.beltPowerOn, v: 0, d: PLANT.beltDiffPowerOn, dv: 0, blocked: false },
+    screw: { s: PLANT.screwZeroEnd + PLANT.screwPowerOn, v: 0, blocked: false, forceDeg: PLANT.screwPowerOn },
+    trig: { cmd: P.DART_SERVO_CATCH_DEG, angle: P.DART_SERVO_CATCH_DEG },
+    servo: [0, 1, 2].map(() => ({ cmd: P.DART_LOADER_INIT_DEG, angle: P.DART_LOADER_INIT_DEG })),
+    lift: { h: 0, tilt: 0 },
+    carriage: { c: Math.max(0, PLANT.beltPowerOn - PLANT.engage), vf: 0, dart: true, launchedAt: -1, latchC: 0, latched: false },
+    platform: { dart: true, slideAt: -1 },
+    storage: 2,
+    fired: 0,
+    jam: { screwAt: 0, screwArmed: false, screwHit: false, screwPersist: false, beltSide: 0, beltAt: 0, beltLatched: false, beltStick: 0, beltPrev: null },
+  };
+
+  if (PLANT.beltPowerOn > PLANT.engage) {
+    log(S, 'WARNING', '[dart] 上电带载：推块已在咬合点之后，平台被推离释放位 —— 违反上电安全前置（应先卸压再上电）');
+  }
+
+  /* ---- shoot 实例 ---- */
+  if (!P.DART_LOADER_ONLY) {
+    const m0 = makeMotor(), m1 = makeMotor();
+    m0.total = S.plant.belt.p + S.plant.belt.d / 2;
+    m1.total = S.plant.belt.p - S.plant.belt.d / 2;
+    const sm = makeMotor();
+    sm.total = S.plant.screw.s;
+    S.shoot = {
+      enabled: false, state: 'IDLE', pending: 'NONE', step_start: 0, last: 0, dt: 0.001,
+      is_calibrated: false, recovery_retract: false,
+      motors: [m0, m1],
+      belt: {
+        zero: [0, 0], zero_valid: false, pos_rel: [0, 0], common_ref: 0, diff_base: 0, diff_ref: 0,
+        tension_trim: 0, i_diff_filt: 0, i_diff_fast: 0, balance_deg: 0, pos_diff: S.plant.belt.d,
+        sync_i: 0, sync_u: 0, add: [0, 0], ff_dps: 0, v_ff: 0, v_common: 0, hold_pos: 0,
+        stall: [{ tracking: false, start: 0 }, { tracking: false, start: 0 }], stalled: [false, false],
+        sync_warn_ms: 0, sync_log_ms: 0, common_pid: { err: 0, out: 0, maxOut: P.DART_BELT_MAX_SPEED_DPS },
+      },
+      screw: {
+        motor: sm, zero_offset: 0, zero_valid: false, pos_deg: P.DART_SCREW_POS_MID_DEG,
+        stall: { tracking: false, start: 0 }, moved: false, travel_start: 0, cand_zero: 0, warn_ms: 0,
+      },
+      servo: { angle: P.DART_SERVO_CATCH_DEG },
+      cali: { step: 'BELT_DRIVE_TO_STOP', start_ms: 0, log_ms: 0, verify_retry: 0 },
+      charge: { step: 'PREP_SCREW' },
+      fire: { step: 'RELEASE' },
+      dbg: {
+        enabled: false, belt_speed: 0, screw_speed: 0, belt_target: 0, screw_target: 0, belt_diff_base: 0,
+        belt_synced: false, screw_synced: false, belt_rate_last: 0, screw_rate_last: 0, log_ms: 0,
+      },
+      ext: { active: false, belt: { pos: 0, speed: 0, move: 'NORMAL' }, trigger: true, screw: null, stall: [{ tracking: false, start: 0 }, { tracking: false, start: 0 }] },
+      lastCmdResult: null,
+    };
+    log(S, 'INFO', '[dart] robot init done');
+  } else {
+    log(S, 'INFO', `[dart] loader-only mode: 3 loading servos at ${P.DART_LOADER_INIT_DEG | 0} deg, other mechanisms disabled`);
+  }
+
+  /* ---- loader 实例 ---- */
+  S.loader = {
+    servo: [0, 1, 2].map(() => ({ angle: -1 })),
+    lift_delta_cur: 0, lift_delta_target: 0, lift_delta_min: 0, lift_delta_max: 0,
+    lift_override: false, lift_settled: false, lift_settle_ms: 0,
+    stopper_cur: 0, stopper_target: 0, stopper_override: false, stopper_settled: false, stopper_settle_ms: 0,
+    last_ms: 0, warn_ms: -9999, log_ms: 0, range_note: '',
+  };
+  loaderInit(S, P);
+
+  /* ---- 自动装填时序器（规划） ---- */
+  S.auto = { step: 'OFF', step_start: 0, delay_ms: 0, stopper: { phase: 'IDLE', t0: 0 }, lastResult: null, wait: '' };
+
+  /* ---- 波形缓冲 ---- */
+  S.trace = { n: 0, buf: {}, names: TRACE_CH.map((c) => c[0]) };
+  TRACE_CH.forEach((c) => { S.trace.buf[c[0]] = new Float32Array(TRACE_LEN); });
+  return S;
+}
+
+/* =============================== loader =============================== */
+function LiftAngle(S, P, side, delta) {
+  const dir = side === 0 ? P.DART_LOAD_LIFT_DIR_0 : P.DART_LOAD_LIFT_DIR_1;
+  const trim = side === 0 ? P.DART_LOAD_LIFT_TRIM_0_DEG : P.DART_LOAD_LIFT_TRIM_1_DEG;
+  return P.DART_LOAD_LIFT_CENTER_DEG + trim + dir * delta;
+}
+
+function LiftComputeDeltaRange(S, P) {
+  const L = S.loader;
+  let lo = -1e6, hi = 1e6, note = '';
+  for (let side = 0; side < 2; side++) {
+    const dir = side === 0 ? P.DART_LOAD_LIFT_DIR_0 : P.DART_LOAD_LIFT_DIR_1;
+    const base = P.DART_LOAD_LIFT_CENTER_DEG + (side === 0 ? P.DART_LOAD_LIFT_TRIM_0_DEG : P.DART_LOAD_LIFT_TRIM_1_DEG);
+    if (Math.abs(dir) < 1e-3) {
+      log(S, 'ERROR', `[dart] loader: DART_LOAD_LIFT_DIR_${side} is 0, lift range collapsed to 0 (check config)`);
+      lo = 0; hi = 0; note = 'DIR=0 → 锁死';
+      break;
+    }
+    const a = (P.DART_LOADER_ANGLE_MIN_DEG - base) / dir;
+    const b = (P.DART_LOADER_ANGLE_MAX_DEG - base) / dir;
+    lo = Math.max(lo, Math.min(a, b));
+    hi = Math.min(hi, Math.max(a, b));
+  }
+  if (P.DART_LOAD_LIFT_DELTA_MAX_DEG > 0) {
+    lo = Math.max(lo, -P.DART_LOAD_LIFT_DELTA_MAX_DEG);
+    hi = Math.min(hi, P.DART_LOAD_LIFT_DELTA_MAX_DEG);
+  } else {
+    log(S, 'WARNING', `[dart] loader: DART_LOAD_LIFT_DELTA_MAX_DEG=0 (uncalibrated), delta limited only by servo ${P.DART_LOADER_ANGLE_MIN_DEG | 0}~${P.DART_LOADER_ANGLE_MAX_DEG | 0} deg`);
+    note = 'DELTA_MAX=0（未标定，仅舵机 0~270° 兜底）';
+  }
+  if (lo > hi) {
+    log(S, 'ERROR', `[dart] loader: lift delta range empty (lo ${lo | 0} > hi ${hi | 0}), lift locked`);
+    lo = 0; hi = 0; note = '范围交集为空 → 锁死';
+  }
+  L.lift_delta_min = lo; L.lift_delta_max = hi; L.range_note = note;
+}
+
+function loaderWriteServo(S, P, idx, angle) {
+  const L = S.loader;
+  angle = clamp(angle, P.DART_LOADER_ANGLE_MIN_DEG, P.DART_LOADER_ANGLE_MAX_DEG);
+  if (Math.abs(angle - L.servo[idx].angle) < 1e-3) return;
+  L.servo[idx].angle = angle;
+  S.plant.servo[idx].cmd = angle;
+}
+
+function loaderApplyLift(S, P) {
+  loaderWriteServo(S, P, 0, LiftAngle(S, P, 0, S.loader.lift_delta_cur));
+  loaderWriteServo(S, P, 1, LiftAngle(S, P, 1, S.loader.lift_delta_cur));
+}
+
+function loaderInit(S, P) {
+  const L = S.loader;
+  for (let i = 0; i < 3; i++) { L.servo[i].angle = -1; S.plant.servo[i].cmd = P.DART_LOADER_INIT_DEG; S.plant.servo[i].angle = P.DART_LOADER_INIT_DEG; }
+  LiftComputeDeltaRange(S, P);
+  if (P.DART_LOAD_SAFE_POSE_ENABLE) {
+    const delta = clamp(P.DART_LOAD_LIFT_UP_DELTA_DEG, L.lift_delta_min, L.lift_delta_max);
+    L.lift_delta_cur = delta; L.lift_delta_target = delta;
+    const stopper = clamp(P.DART_LOAD_STOPPER_LOCK_DEG, P.DART_LOADER_ANGLE_MIN_DEG, P.DART_LOADER_ANGLE_MAX_DEG);
+    L.stopper_cur = stopper; L.stopper_target = stopper;
+    loaderApplyLift(S, P);
+    loaderWriteServo(S, P, 2, L.stopper_cur);
+    log(S, 'INFO', `[dart] loader init: safe pose, lift delta ${delta | 0} (CH2 ${L.servo[0].angle | 0} / CH3 ${L.servo[1].angle | 0} deg, range [${L.lift_delta_min | 0}, ${L.lift_delta_max | 0}]), stopper LOCK ${L.stopper_cur | 0} deg`);
+  } else {
+    L.lift_override = true; L.stopper_override = true;
+    for (let i = 0; i < 3; i++) loaderWriteServo(S, P, i, P.DART_LOADER_INIT_DEG);
+    log(S, 'INFO', `[dart] loader init: assembly pose, 3 servos at ${P.DART_LOADER_INIT_DEG | 0} deg (TIM1_CH2/3/4), ramps disabled`);
+  }
+  L.last_ms = S.t;
+}
+
+function LoaderDartTask(S, P) {
+  const L = S.loader;
+  const now = S.t, dt = 0.001;
+  let moving = false;
+  if (!L.lift_override) {
+    const err = L.lift_delta_target - L.lift_delta_cur;
+    const step = P.DART_LOAD_LIFT_RATE_DPS * dt;
+    if (Math.abs(err) <= step) L.lift_delta_cur = L.lift_delta_target;
+    else { L.lift_delta_cur += err > 0 ? step : -step; moving = true; }
+    loaderApplyLift(S, P);
+    if (Math.abs(L.lift_delta_target - L.lift_delta_cur) <= P.DART_LOAD_LIFT_EPS_DEG) {
+      L.lift_settle_ms += dt * 1000;
+      L.lift_settled = L.lift_settle_ms >= P.DART_LOAD_LIFT_SETTLE_MS;
+    } else { L.lift_settle_ms = 0; L.lift_settled = false; }
+  }
+  if (!L.stopper_override) {
+    const err = L.stopper_target - L.stopper_cur;
+    const step = P.DART_LOAD_STOPPER_RATE_DPS * dt;
+    if (Math.abs(err) <= step) L.stopper_cur = L.stopper_target;
+    else { L.stopper_cur += err > 0 ? step : -step; moving = true; }
+    loaderWriteServo(S, P, 2, L.stopper_cur);
+    if (Math.abs(L.stopper_target - L.stopper_cur) <= P.DART_LOAD_STOPPER_EPS_DEG) {
+      L.stopper_settle_ms += dt * 1000;
+      L.stopper_settled = L.stopper_settle_ms >= P.DART_LOAD_STOPPER_SETTLE_MS;
+    } else { L.stopper_settle_ms = 0; L.stopper_settled = false; }
+  }
+  if (moving && now - L.log_ms >= 500) {
+    L.log_ms = now;
+    log(S, 'INFO', `[dart] loader moving: lift delta ${L.lift_delta_cur | 0}/${L.lift_delta_target | 0} deg (CH2 ${L.servo[0].angle | 0}, CH3 ${L.servo[1].angle | 0}), stopper ${L.stopper_cur | 0}/${L.stopper_target | 0} deg`);
+  }
+}
+
+function LoaderDartSetLiftDelta(S, P, delta) {
+  const L = S.loader;
+  const clamped = clamp(delta, L.lift_delta_min, L.lift_delta_max);
+  if (Math.abs(clamped - delta) > 1e-3 && S.t - L.warn_ms > 1000) {
+    L.warn_ms = S.t;
+    log(S, 'WARNING', `[dart] loader lift delta ${delta | 0} clamped to ${clamped | 0} (range [${L.lift_delta_min | 0}, ${L.lift_delta_max | 0}], check DART_LOAD_LIFT_* calibration)`);
+  }
+  if (L.lift_override) {
+    L.lift_override = false;
+    L.lift_delta_cur = clamped;
+    log(S, 'WARNING', `[dart] loader lift back to mirrored control: jump to delta ${clamped | 0} (CH2 ${LiftAngle(S, P, 0, clamped) | 0} / CH3 ${LiftAngle(S, P, 1, clamped) | 0} deg)`);
+  }
+  if (Math.abs(clamped - L.lift_delta_target) > 1e-3) {
+    L.lift_delta_target = clamped;
+    L.lift_settle_ms = 0; L.lift_settled = false;
+    log(S, 'INFO', `[dart] loader lift target delta ${clamped | 0} deg (CH2 ${LiftAngle(S, P, 0, clamped) | 0} / CH3 ${LiftAngle(S, P, 1, clamped) | 0})`);
+  }
+}
+
+function LoaderDartSetLift(S, P, up) {
+  LoaderDartSetLiftDelta(S, P, up ? P.DART_LOAD_LIFT_UP_DELTA_DEG : P.DART_LOAD_LIFT_DOWN_DELTA_DEG);
+}
+
+function LoaderDartSetStopper(S, P, open) {
+  const L = S.loader;
+  const target = clamp(open ? P.DART_LOAD_STOPPER_OPEN_DEG : P.DART_LOAD_STOPPER_LOCK_DEG, P.DART_LOADER_ANGLE_MIN_DEG, P.DART_LOADER_ANGLE_MAX_DEG);
+  if (L.stopper_override) {
+    L.stopper_override = false;
+    L.stopper_cur = target;
+    log(S, 'WARNING', `[dart] loader stopper back to auto control: jump to ${target | 0} deg`);
+  }
+  if (Math.abs(target - L.stopper_target) > 1e-3) {
+    L.stopper_target = target;
+    L.stopper_settle_ms = 0; L.stopper_settled = false;
+    log(S, 'INFO', `[dart] loader stopper -> ${open ? 'OPEN' : 'LOCK'} (${target | 0} deg)`);
+  }
+}
+
+function LoaderDartSetSafeHold(S, P) {
+  const L = S.loader;
+  if (!L.lift_override) {
+    L.lift_delta_target = L.lift_delta_cur;
+    L.lift_settle_ms = 0; L.lift_settled = false;
+  }
+  LoaderDartSetStopper(S, P, false);
+}
+
+function LoaderDartSetAngle(S, P, idx, angle) {
+  const L = S.loader;
+  if (idx === 0 || idx === 1) {
+    if (!L.lift_override) {
+      L.lift_override = true;
+      log(S, 'WARNING', '[dart] loader lift manual override: CH2/CH3 driven independently, platform may tilt');
+    }
+    L.lift_settled = false;
+  } else {
+    if (!L.stopper_override) {
+      L.stopper_override = true;
+      log(S, 'WARNING', '[dart] loader stopper manual override');
+    }
+    L.stopper_settled = false;
+  }
+  loaderWriteServo(S, P, idx, angle);
+}
+
+function LoaderDartSetAllAngle(S, P, angle) {
+  const L = S.loader;
+  L.lift_override = true; L.stopper_override = true;
+  L.lift_settled = false; L.stopper_settled = false;
+  for (let i = 0; i < 3; i++) loaderWriteServo(S, P, i, angle);
+}
+
+/* =============================== shoot：同步带 =============================== */
+function ClearBeltControl(S, P) {
+  const sh = S.shoot, b = sh.belt;
+  sh.motors.forEach((m) => { m.sp.I = 0; m.sp.out = 0; });
+  b.sync_i = 0; b.sync_u = 0; b.add[0] = 0; b.add[1] = 0;
+  b.pos_diff = sh.motors[0].total - sh.motors[1].total;
+  b.tension_trim = 0; b.i_diff_filt = 0; b.i_diff_fast = 0;
+  b.ff_dps = 0; b.v_ff = 0; b.v_common = 0;
+}
+
+function ResetStallState(S) {
+  const b = S.shoot.belt;
+  for (let i = 0; i < 2; i++) { b.stalled[i] = false; b.stall[i].tracking = false; }
+}
+
+function BeltRampSpeed(S, P, vTarget) {
+  const b = S.shoot.belt;
+  const dv = P.DART_BELT_TRACK_ACC_DPS2 * S.shoot.dt;
+  let v = b.ff_dps;
+  if (vTarget > v + dv) v += dv;
+  else if (vTarget < v - dv) v -= dv;
+  else v = vTarget;
+  b.ff_dps = v;
+  return v;
+}
+
+function BeltTrackFeedforward(S, P, posErr, vLim) {
+  const a = P.DART_BELT_TRACK_ACC_DPS2, v0 = P.DART_BELT_TRACK_FF_V0_DPS;
+  let vb = Math.sqrt(2 * a * Math.abs(posErr) + v0 * v0) - v0;
+  if (vb > vLim) vb = vLim;
+  return BeltRampSpeed(S, P, posErr >= 0 ? vb : -vb);
+}
+
+function BeltHomeFeedforward(S, P, posErr, vLim) {
+  const dist = Math.abs(posErr);
+  let v = vLim;
+  if (dist < P.DART_BELT_HOME_APPROACH_DIST_DEG) {
+    let vc;
+    if (dist <= P.DART_BELT_HOME_CREEP_DIST_DEG) {
+      vc = (P.DART_BELT_HOME_CREEP_SPEED_DPS * dist) / P.DART_BELT_HOME_CREEP_TAPER_DEG;
+      if (vc > P.DART_BELT_HOME_CREEP_SPEED_DPS) vc = P.DART_BELT_HOME_CREEP_SPEED_DPS;
+    } else {
+      vc = Math.sqrt(2 * P.DART_BELT_HOME_APPROACH_DECEL_DPS2 * (dist - P.DART_BELT_HOME_CREEP_DIST_DEG) +
+        P.DART_BELT_HOME_CREEP_SPEED_DPS * P.DART_BELT_HOME_CREEP_SPEED_DPS);
+      if (vc > P.DART_BELT_HOME_APPROACH_SPEED_DPS) vc = P.DART_BELT_HOME_APPROACH_SPEED_DPS;
+    }
+    if (vc < v) v = vc;
+  }
+  return BeltRampSpeed(S, P, posErr >= 0 ? v : -v);
+}
+
+function BeltChargeSpeedLimit(S, P, vLim) {
+  const b = S.shoot.belt;
+  const pos = 0.5 * (b.pos_rel[0] + b.pos_rel[1]);
+  const brakeStart = P.DART_BELT_CHARGE_ENGAGE_POS_DEG - P.DART_BELT_CHARGE_ENGAGE_HALF_DEG - P.DART_BELT_CHARGE_ENGAGE_MARGIN_DEG;
+  const zoneHi = P.DART_BELT_CHARGE_ENGAGE_POS_DEG + P.DART_BELT_CHARGE_ENGAGE_HALF_DEG;
+  let cap;
+  if (pos < brakeStart) {
+    cap = Math.sqrt(P.DART_BELT_CHARGE_ENGAGE_SPEED_DPS * P.DART_BELT_CHARGE_ENGAGE_SPEED_DPS +
+      2 * P.DART_BELT_TRACK_ACC_DPS2 * (brakeStart - pos));
+  } else if (pos <= zoneHi) {
+    cap = P.DART_BELT_CHARGE_ENGAGE_SPEED_DPS;
+  } else {
+    cap = vLim;
+  }
+  return cap < vLim ? cap : vLim;
+}
+
+function BeltSyncUpdate(S, P, vff, vTotalLimit) {
+  const sh = S.shoot, b = sh.belt, m0 = sh.motors[0], m1 = sh.motors[1];
+  const p0 = m0.total, p1 = m1.total, dt = sh.dt;
+
+  // 1) 速度环积分互融（均流）
+  const shared = 0.5 * (m0.sp.I + m1.sp.I);
+  m0.sp.I += P.DART_BELT_INTEGRAL_BLEND * (shared - m0.sp.I);
+  m1.sp.I += P.DART_BELT_INTEGRAL_BLEND * (shared - m1.sp.I);
+
+  // 2) 均张力：快速均流 + 慢外环修正位置差目标
+  const iDiff = m0.cur - m1.cur;
+  b.i_diff_fast += (iDiff - b.i_diff_fast) * (dt / (P.DART_BELT_BALANCE_LPF_TAU_S + dt));
+  b.i_diff_filt += (iDiff - b.i_diff_filt) * (dt / (P.DART_BELT_TENSION_TRIM_LPF_TAU_S + dt));
+  if (b.i_diff_filt > P.DART_BELT_TENSION_TRIM_DEADBAND || b.i_diff_filt < -P.DART_BELT_TENSION_TRIM_DEADBAND) {
+    b.tension_trim -= P.DART_BELT_TENSION_TRIM_KP * b.i_diff_filt * dt;
+    b.tension_trim = clamp(b.tension_trim, -P.DART_BELT_TENSION_TRIM_LIMIT_DEG, P.DART_BELT_TENSION_TRIM_LIMIT_DEG);
+  }
+  b.diff_ref = b.diff_base + b.tension_trim;
+
+  // 3) 差模（张力差）环
+  b.pos_diff += (p0 - p1 - b.pos_diff) * (dt / (P.DART_BELT_SYNC_DIFF_LPF_TAU_S + dt));
+  let err = b.pos_diff - b.diff_ref;
+  b.balance_deg = clamp(P.DART_BELT_BALANCE_KP * b.i_diff_fast, -P.DART_BELT_BALANCE_MAX_DEG, P.DART_BELT_BALANCE_MAX_DEG);
+  err += b.balance_deg;
+  if (Math.abs(err) < P.DART_BELT_SYNC_DEADBAND_DEG) err = 0;
+  const relSpeed = m0.speed - m1.speed;
+  b.sync_i = clamp(b.sync_i + P.DART_BELT_SYNC_KI * err * dt, -P.DART_BELT_SYNC_KI_LIMIT, P.DART_BELT_SYNC_KI_LIMIT);
+  const u = clamp(P.DART_BELT_SYNC_KP * err + P.DART_BELT_SYNC_KD_VEL * relSpeed + b.sync_i,
+    -P.DART_BELT_SYNC_TORQUE_MAX, P.DART_BELT_SYNC_TORQUE_MAX);
+  b.sync_u = u; b.add[0] = -u; b.add[1] = u;
+
+  // 4) 共模：前馈 + 位置修正 P
+  const cErr = b.common_ref - 0.5 * (p0 + p1);
+  b.common_pid.err = cErr;
+  b.common_pid.out = clamp(P.DART_BELT_POS_KP * cErr, -b.common_pid.maxOut, b.common_pid.maxOut);
+  let vc = b.common_pid.out + vff;
+  vc = clamp(vc, -P.DART_BELT_MAX_SPEED_DPS, P.DART_BELT_MAX_SPEED_DPS);
+  vc = clamp(vc, -vTotalLimit, vTotalLimit);
+  b.v_ff = vff; b.v_common = vc;
+
+  for (let i = 0; i < 2; i++) {
+    const m = sh.motors[i];
+    const out = speedPID(m.sp, vc, m.speed, 1.0, 0.5, dt, m.sp.maxOut, m.sp.iLimit);
+    m.mode = 'SPEED';
+    m.cmd = clamp(out + b.add[i], -m.sp.maxOut, m.sp.maxOut);
+  }
+}
+
+function SetBeltSpeed(S, P, speed) {
+  const sh = S.shoot, b = sh.belt;
+  b.sync_i = 0; b.sync_u = 0; b.add[0] = 0; b.add[1] = 0;
+  b.ff_dps = 0; b.v_ff = 0; b.v_common = 0;
+  for (let i = 0; i < 2; i++) {
+    const m = sh.motors[i];
+    m.mode = 'SPEED';
+    m.cmd = speedPID(m.sp, speed, m.speed, 1.0, 0.5, sh.dt, m.sp.maxOut, m.sp.iLimit);
+  }
+}
+
+function SetBeltPosition(S, P, posDeg, speedLimit, move) {
+  const sh = S.shoot, b = sh.belt;
+  if (!b.zero_valid) { SetBeltSpeed(S, P, 0); return; }
+  const limit = Math.min(speedLimit, P.DART_BELT_MAX_SPEED_DPS);
+  b.common_ref = 0.5 * (b.zero[0] + b.zero[1]) + posDeg;
+  b.diff_base = b.zero[0] - b.zero[1];
+  b.common_pid.maxOut = P.DART_BELT_TRACK_P_CORR_DPS;
+  const posErr = b.common_ref - 0.5 * (sh.motors[0].total + sh.motors[1].total);
+  let vLimit = limit;
+  if (move === 'CHARGE' && posErr > 0) vLimit = BeltChargeSpeedLimit(S, P, limit);
+  let vff;
+  if (move === 'HOME' && posErr < 0) vff = BeltHomeFeedforward(S, P, posErr, limit);
+  else vff = BeltTrackFeedforward(S, P, posErr, vLimit);
+  BeltSyncUpdate(S, P, vff, vLimit);
+}
+
+function BeltPositionReached(S, P, posDeg, tol) {
+  const sh = S.shoot, b = sh.belt;
+  if (!b.zero_valid) return false;
+  const e0 = b.zero[0] + posDeg - sh.motors[0].total;
+  const e1 = b.zero[1] + posDeg - sh.motors[1].total;
+  if (Math.abs(0.5 * (e0 + e1)) > tol) return false;
+  if (Math.abs(e0) > P.DART_BELT_END_TOL_DEG || Math.abs(e1) > P.DART_BELT_END_TOL_DEG) return false;
+  return true;
+}
+
+/* =============================== shoot：丝杆 =============================== */
+function ScrewTargetAngle(S, P, posDeg) {
+  return S.shoot.screw.zero_offset - P.DART_SCREW_CALI_DIRECTION * posDeg;
+}
+function ScrewPosDeg(S, P) {
+  return (S.shoot.screw.zero_offset - S.shoot.screw.motor.total) / P.DART_SCREW_CALI_DIRECTION;
+}
+function ScrewPositionReached(S, P, posDeg) {
+  if (!S.shoot.screw.zero_valid) return false;
+  return Math.abs(ScrewTargetAngle(S, P, posDeg) - S.shoot.screw.motor.total) < P.DART_SCREW_POS_TOL_DEG;
+}
+function ApplyScrewPosition(S, P) {
+  const sh = S.shoot, sc = sh.screw, m = sc.motor;
+  if (!sc.zero_valid) {
+    m.mode = 'SPEED';
+    m.cmd = speedPID(m.sp, 0, m.speed, 2.0, 0.5, sh.dt, m.sp.maxOut, m.sp.iLimit);
+    return;
+  }
+  const v = angleLoop(ScrewTargetAngle(S, P, sc.pos_deg) - m.total, 80.0, 0.2, m.apMaxOut);
+  m.mode = 'ANGLE';
+  m.cmd = speedPID(m.sp, v, m.speed, 2.0, 0.5, sh.dt, m.sp.maxOut, m.sp.iLimit);
+}
+
+function ScrewCaliBeginDrive(S) {
+  const sc = S.shoot.screw;
+  sc.moved = false;
+  sc.stall.tracking = false; sc.stall.start = 0;
+  sc.travel_start = sc.motor.total;
+  sc.motor.sp.I = 0; sc.motor.sp.out = 0;
+}
+
+function ScrewDriveToZero(S, P, now) {
+  const sh = S.shoot, sc = sh.screw, m = sc.motor;
+  m.mode = 'SPEED';
+  m.cmd = speedPID(m.sp, P.DART_SCREW_CALI_DIRECTION * P.DART_SCREW_CALI_SPEED_DPS, m.speed, 2.0, 0.5, sh.dt, m.sp.maxOut, m.sp.iLimit);
+  const travel = Math.abs(m.total - sc.travel_start);
+  const elapsed = now - sh.step_start;
+  if (!sc.moved) {
+    if (Math.abs(m.speed) > P.DART_SCREW_CALI_MOVE_SPEED_DPS || travel > P.DART_SCREW_CALI_MOVE_DIST_DEG) sc.moved = true;
+    else if (elapsed > P.DART_SCREW_CALI_NOMOVE_TIMEOUT_MS) return 'NO_MOTION';
+  }
+  if (P.DART_SCREW_CALI_MAX_TRAVEL_DEG > 0 && travel > P.DART_SCREW_CALI_MAX_TRAVEL_DEG) return 'OVER_TRAVEL';
+  if (sc.moved && CheckStall(sc.stall, m.speed, now, P.DART_SCREW_CALI_STALL_SPEED_DPS, P.DART_SCREW_CALI_STALL_MS)) return 'STALLED';
+  if (elapsed > P.DART_SCREW_CALI_TIMEOUT_MS) return 'TIMEOUT';
+  return 'MOVING';
+}
+
+/* =============================== shoot：状态机 =============================== */
+function SetServoAngle(S, P, angle) {
+  const sh = S.shoot;
+  angle = clamp(angle, P.DART_SERVO_ANGLE_MIN_DEG, P.DART_SERVO_ANGLE_MAX_DEG);
+  sh.servo.angle = angle;
+  S.plant.trig.cmd = angle;
+}
+
+function EnterFault(S, P) {
+  const sh = S.shoot, b = sh.belt;
+  sh.state = 'FAULT';
+  sh.cali.step = 'BELT_DRIVE_TO_STOP';
+  sh.charge.step = 'PREP_SCREW';
+  sh.fire.step = 'RELEASE';
+  SetServoAngle(S, P, P.DART_SERVO_CATCH_DEG);
+  b.hold_pos = b.zero_valid
+    ? 0.5 * ((sh.motors[0].total - b.zero[0]) + (sh.motors[1].total - b.zero[1]))
+    : 0;
+  b.ff_dps = 0;
+  log(S, 'ERROR', '[dart] FAULT: 保持当前位置（不断力矩）；装填升降就地冻结 + 挡块回锁止；恢复须重新校准');
+  S.events.push({ t: S.t, type: 'fault' });
+}
+
+function StartCalibration(S, P, now) {
+  const sh = S.shoot;
+  const fromFault = sh.state === 'FAULT';
+  sh.is_calibrated = false;
+  sh.belt.zero_valid = false;
+  sh.screw.zero_valid = false;
+  sh.recovery_retract = false;
+  sh.cali.step = 'BELT_DRIVE_TO_STOP';
+  sh.cali.start_ms = now;
+  sh.cali.verify_retry = 0;
+  sh.step_start = now;
+  ResetStallState(S);
+  ClearBeltControl(S, P);
+  sh.screw.motor.sp.I = 0;
+  sh.motors.forEach((m) => { m.cmd = 0; });
+  sh.screw.motor.cmd = 0;
+  sh.state = 'CALIBRATING';
+  S.measure.cali_begin = now;
+  log(S, 'INFO', '[dart] start zero calibration (belt + screw)');
+  if (fromFault) {
+    log(S, 'WARNING', '[dart] recalibrating from FAULT: ensure the platform is NOT locked by the trigger (spring unloaded) before proceeding - screw calibration moves the whole trigger');
+  }
+}
+
+function HandleCalibrating(S, P, now) {
+  const sh = S.shoot, b = sh.belt, sc = sh.screw;
+  switch (sh.cali.step) {
+    case 'BELT_DRIVE_TO_STOP': {
+      ApplyScrewPosition(S, P);
+      SetBeltSpeed(S, P, P.DART_BELT_CALI_DIRECTION * P.DART_BELT_CALI_SPEED_DPS);
+      if (now - sh.step_start > P.DART_CALI_START_GRACE_MS) {
+        for (let i = 0; i < 2; i++) {
+          if (CheckStall(b.stall[i], sh.motors[i].speed, now, P.DART_CALI_STALL_SPEED_DPS, P.DART_CALI_STALL_MS)) b.stalled[i] = true;
+        }
+      }
+      if (b.stalled[0] && b.stalled[1]) {
+        for (let i = 0; i < 2; i++) b.zero[i] = sh.motors[i].total;
+        b.zero_valid = true;
+        ClearBeltControl(S, P);
+        sh.cali.step = 'BELT_BACKOFF';
+        sh.step_start = now; sh.cali.log_ms = now;
+        S.measure.cali_belt_ms = now - S.measure.cali_begin;
+        log(S, 'INFO', `[dart] belt zero found (L ${b.zero[0] | 0}, R ${b.zero[1] | 0}, diff ${(b.zero[0] - b.zero[1]) | 0}), back off ${P.DART_BELT_CALI_BACKOFF_DEG | 0} deg at ${P.DART_BELT_CALI_BACKOFF_SPEED_DPS | 0} deg/s`);
+      } else if (now - sh.cali.start_ms > P.DART_BELT_CALI_TIMEOUT_MS) {
+        log(S, 'ERROR', '[dart] fault: belt calibration stall timeout');
+        EnterFault(S, P);
+      }
+      break;
+    }
+    case 'BELT_BACKOFF': {
+      ApplyScrewPosition(S, P);
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_CALI_BACKOFF_SPEED_DPS, 'HOME');
+      const budget = (P.DART_BELT_CALI_BACKOFF_DEG / P.DART_BELT_CALI_BACKOFF_SPEED_DPS) * 1000 + 4000;
+      if (BeltPositionReached(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_POS_TOL_DEG)) {
+        ResetStallState(S);
+        ScrewCaliBeginDrive(S);
+        sh.cali.step = 'SCREW_DRIVE_TO_STOP';
+        sh.step_start = now; sh.cali.log_ms = now;
+        S.measure.screw_cali_begin = now;
+        log(S, 'INFO', `[dart] belt zero done, start screw zero calibration (dir ${P.DART_SCREW_CALI_DIRECTION < 0 ? '-' : '+'}, feed ${P.DART_SCREW_CALI_SPEED_DPS | 0} deg/s, limit ${P.DART_SCREW_CALI_MAX_OUT | 0})`);
+      } else {
+        if (now - sh.cali.log_ms >= 1000) {
+          sh.cali.log_ms = now;
+          log(S, 'INFO', `[dart] backoff ${(now - sh.step_start) | 0}/${budget | 0} ms, L err ${(b.zero[0] + P.DART_BELT_HOME_DEG - sh.motors[0].total) | 0}, R err ${(b.zero[1] + P.DART_BELT_HOME_DEG - sh.motors[1].total) | 0}, tol ${P.DART_BELT_POS_TOL_DEG | 0}`);
+        }
+        if (now - sh.step_start > budget) {
+          log(S, 'ERROR', '[dart] fault: belt calibration backoff timeout');
+          EnterFault(S, P);
+        }
+      }
+      break;
+    }
+    case 'SCREW_DRIVE_TO_STOP': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      const res = ScrewDriveToZero(S, P, now);
+      if (res === 'MOVING') {
+        if (now - sh.cali.log_ms >= 1000) {
+          sh.cali.log_ms = now;
+          log(S, 'INFO', `[dart] screw cali feed: travel ${Math.abs(sc.motor.total - sc.travel_start) | 0} deg, speed ${sc.motor.speed | 0} dps, cur ${sc.motor.cur | 0}, moved ${sc.moved ? 1 : 0}`);
+        }
+        break;
+      }
+      if (res === 'STALLED' || res === 'NO_MOTION') {
+        sc.cand_zero = sc.motor.total;
+        sh.cali.step = 'SCREW_VERIFY_BACKOFF';
+        sh.step_start = now; sh.cali.log_ms = now;
+        if (S.plant.jam.screwArmed && S.plant.jam.screwHit && !S.plant.jam.screwPersist) { S.plant.jam.screwArmed = false; }  // 仿真注入：假堵转顶过一次后消失（persist=1 则一直卡着）
+        log(S, 'INFO', `[dart] screw zero candidate ${sc.cand_zero | 0} (${res === 'STALLED' ? 'stalled' : 'no motion, already at limit?'}), back off ${P.DART_SCREW_CALI_VERIFY_BACKOFF_DEG | 0} deg to verify`);
+        break;
+      }
+      log(S, 'ERROR', `[dart] fault: screw calibration ${res === 'OVER_TRAVEL' ? 'over travel' : 'stall timeout'} (travel ${Math.abs(sc.motor.total - sc.travel_start) | 0} deg, speed ${sc.motor.speed | 0} dps, check direction / travel / limit)`);
+      EnterFault(S, P);
+      break;
+    }
+    case 'SCREW_VERIFY_BACKOFF': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      const target = sc.cand_zero - P.DART_SCREW_CALI_DIRECTION * P.DART_SCREW_CALI_VERIFY_BACKOFF_DEG;
+      const v = angleLoop(target - sc.motor.total, 80.0, 0.2, sc.motor.apMaxOut);
+      sc.motor.mode = 'ANGLE';
+      sc.motor.cmd = speedPID(sc.motor.sp, v, sc.motor.speed, 2.0, 0.5, sh.dt, sc.motor.sp.maxOut, sc.motor.sp.iLimit);
+      if (Math.abs(target - sc.motor.total) < P.DART_SCREW_POS_TOL_DEG) {
+        ScrewCaliBeginDrive(S);
+        sh.cali.step = 'SCREW_VERIFY_DRIVE';
+        sh.step_start = now; sh.cali.log_ms = now;
+      } else if (now - sh.step_start > P.DART_SCREW_CALI_TIMEOUT_MS) {
+        log(S, 'ERROR', `[dart] fault: screw verify backoff timeout (cand ${sc.cand_zero | 0}, cur ${sc.motor.total | 0})`);
+        EnterFault(S, P);
+      }
+      break;
+    }
+    case 'SCREW_VERIFY_DRIVE': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      const res = ScrewDriveToZero(S, P, now);
+      if (res === 'MOVING') {
+        if (now - sh.cali.log_ms >= 1000) {
+          sh.cali.log_ms = now;
+          log(S, 'INFO', `[dart] screw verify feed: travel ${Math.abs(sc.motor.total - sc.travel_start) | 0} deg, speed ${sc.motor.speed | 0} dps, cur ${sc.motor.cur | 0}, moved ${sc.moved ? 1 : 0}`);
+        }
+        break;
+      }
+      if (res !== 'STALLED') {
+        log(S, 'ERROR', `[dart] fault: screw verify feed failed (result ${res}), check DART_SCREW_CALI_DIRECTION / travel / jam`);
+        EnterFault(S, P);
+        break;
+      }
+      const zeroNow = sc.motor.total;
+      const diff = Math.abs(zeroNow - sc.cand_zero);
+      if (diff <= P.DART_SCREW_CALI_VERIFY_TOL_DEG) {
+        sc.zero_offset = zeroNow;
+        sc.zero_valid = true;
+        sc.pos_deg = P.DART_SCREW_POS_MID_DEG;
+        sc.motor.sp.I = 0; sc.motor.sp.out = 0;
+        sh.cali.step = 'SCREW_TO_MID';
+        sh.step_start = now;
+        log(S, 'INFO', `[dart] screw zero confirmed ${zeroNow | 0} (cand ${sc.cand_zero | 0}, diff ${diff | 0} deg), move to mid ${sc.pos_deg | 0} deg`);
+      } else if (sh.cali.verify_retry < P.DART_SCREW_CALI_VERIFY_RETRY_MAX) {
+        log(S, 'WARNING', `[dart] screw stall mismatch (cand ${sc.cand_zero | 0} vs ${zeroNow | 0}, diff ${diff | 0} deg): first stall was false, re-verify ${sh.cali.verify_retry + 1}/${P.DART_SCREW_CALI_VERIFY_RETRY_MAX}`);
+        sh.cali.verify_retry++;
+        sc.cand_zero = zeroNow;
+        sh.cali.step = 'SCREW_VERIFY_BACKOFF';
+        sh.step_start = now;
+      } else {
+        log(S, 'ERROR', `[dart] fault: screw zero not reproducible after ${sh.cali.verify_retry} retries (cand ${sc.cand_zero | 0} vs ${zeroNow | 0})`);
+        EnterFault(S, P);
+      }
+      break;
+    }
+    case 'SCREW_TO_MID': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      ApplyScrewPosition(S, P);
+      if (ScrewPositionReached(S, P, sc.pos_deg)) {
+        sh.is_calibrated = true;
+        sh.state = 'IDLE';
+        sh.cali.step = 'BELT_DRIVE_TO_STOP';
+        sh.cali.verify_retry = 0;
+        S.measure.screw_cali_ms = now - S.measure.screw_cali_begin;
+        S.measure.cali_total_ms = now - S.measure.cali_begin;
+        log(S, 'INFO', `[dart] calibration done (belt + screw): screw zero ${sc.zero_offset | 0}, force pos ${ScrewPosDeg(S, P) | 0}/${sc.pos_deg | 0} deg, is_calibrated=1`);
+        if (Math.abs(sc.zero_offset - PLANT.screwZeroEnd) > Math.abs(sc.zero_offset - (PLANT.screwZeroEnd + PLANT.screwTravel))) {
+          log(S, 'WARNING', '[仿真诊断] 丝杆零点疑似记在【射力最大端】：DART_SCREW_CALI_DIRECTION 可能配反 —— pos_deg 语义会反（越大射力越小），固件本身不会报错');
+        }
+      } else if (now - sh.step_start > P.DART_SCREW_CALI_TIMEOUT_MS) {
+        log(S, 'ERROR', `[dart] fault: screw not reaching mid position (tgt ${sc.pos_deg | 0}, cur ${ScrewPosDeg(S, P) | 0} deg), check DART_SCREW_CALI_DIRECTION / DART_SCREW_POS_MAX_DEG`);
+        EnterFault(S, P);
+      }
+      break;
+    }
+    default:
+      sh.cali.step = 'BELT_DRIVE_TO_STOP';
+  }
+}
+
+function HandleCharging(S, P, now) {
+  const sh = S.shoot, b = sh.belt, sc = sh.screw;
+  switch (sh.charge.step) {
+    case 'PREP_SCREW': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      if (ScrewPositionReached(S, P, sc.pos_deg)) {
+        ResetStallState(S);
+        sh.charge.step = 'DRIVE';
+        sh.step_start = now;
+        S.measure.charge_begin = now;
+      } else if (now - sh.step_start > P.DART_SCREW_SETTLE_TIMEOUT_MS) {
+        log(S, 'ERROR', `[dart] fault: screw not in position before charge (tgt ${sc.pos_deg | 0}, cur ${ScrewPosDeg(S, P) | 0}, tol ${P.DART_SCREW_POS_TOL_DEG | 0})`);
+        EnterFault(S, P);
+      }
+      break;
+    }
+    case 'DRIVE': {
+      SetBeltPosition(S, P, P.DART_BELT_CHARGE_DEG, P.DART_BELT_CHARGE_SPEED_DPS, 'CHARGE');
+      if (BeltPositionReached(S, P, P.DART_BELT_CHARGE_DEG, P.DART_BELT_CHARGE_TOL_DEG)) {
+        const el = now - sh.step_start;
+        sh.charge.step = 'RETRACT';
+        sh.step_start = now;
+        S.measure.charge_drive_ms = el;
+        S.measure.retract_begin = now;
+        log(S, 'INFO', `[dart] charge stroke done in ${el | 0} ms (moving), reset to release position`);
+      } else {
+        let stalled = false;
+        if (now - sh.step_start > P.DART_CALI_START_GRACE_MS) {
+          stalled = true;
+          for (let i = 0; i < 2; i++) {
+            if (!CheckStall(b.stall[i], sh.motors[i].speed, now, P.DART_CHARGE_STALL_SPEED_DPS, P.DART_CHARGE_STALL_MS)) stalled = false;
+          }
+        }
+        if (stalled) {
+          const e0 = Math.abs(b.zero[0] + P.DART_BELT_CHARGE_DEG - sh.motors[0].total);
+          const e1 = Math.abs(b.zero[1] + P.DART_BELT_CHARGE_DEG - sh.motors[1].total);
+          const errMax = Math.max(e0, e1);
+          if (errMax < P.DART_BELT_END_TOL_DEG) {
+            const el = now - sh.step_start;
+            ResetStallState(S);
+            sh.charge.step = 'RETRACT';
+            sh.step_start = now;
+            b.ff_dps = 0;
+            S.measure.charge_drive_ms = el;
+            S.measure.retract_begin = now;
+            log(S, 'INFO', `[dart] charge stroke done at hard stop (err ${errMax | 0} deg) in ${el | 0} ms, reset to release position`);
+          } else {
+            log(S, 'ERROR', `[dart] fault: belt stalled during charge far from target (err ${errMax | 0} deg, check charge travel)`);
+            EnterFault(S, P);
+          }
+        } else if (now - sh.step_start > P.DART_CHARGE_TIMEOUT_MS) {
+          log(S, 'ERROR', '[dart] fault: charge timeout');
+          EnterFault(S, P);
+        }
+      }
+      break;
+    }
+    case 'RETRACT': {
+      SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      if (BeltPositionReached(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_POS_TOL_DEG)) {
+        sh.state = 'READY';
+        S.measure.retract_ms = now - S.measure.retract_begin;
+        log(S, 'INFO', '[dart] charged, ready to fire');
+      } else if (now - sh.step_start > P.DART_RETRACT_TIMEOUT_MS) {
+        log(S, 'ERROR', '[dart] fault: retract timeout');
+        EnterFault(S, P);
+      }
+      break;
+    }
+    default:
+      sh.charge.step = 'PREP_SCREW';
+  }
+}
+
+function HandleFiring(S, P, now) {
+  const sh = S.shoot;
+  SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+  switch (sh.fire.step) {
+    case 'RELEASE':
+      SetServoAngle(S, P, P.DART_SERVO_RELEASE_DEG);
+      if (now - sh.step_start >= P.DART_SERVO_SETTLE_MS) { sh.fire.step = 'DWELL'; sh.step_start = now; }
+      break;
+    case 'DWELL':
+      if (now - sh.step_start >= P.DART_FIRE_DWELL_MS) { sh.fire.step = 'RESET'; sh.step_start = now; }
+      break;
+    case 'RESET':
+      SetServoAngle(S, P, P.DART_SERVO_CATCH_DEG);
+      if (now - sh.step_start >= P.DART_SERVO_SETTLE_MS) {
+        sh.fire.step = 'RELEASE';
+        sh.state = 'IDLE';
+        S.measure.fire_ms = now - (S.measure.fire_begin || now);
+        log(S, 'INFO', '[dart] fire sequence done, back to idle');
+      }
+      break;
+    default:
+      sh.fire.step = 'RELEASE';
+  }
+}
+
+function HandleCommand(S, P, now) {
+  const sh = S.shoot;
+  const cmd = sh.pending;
+  sh.pending = 'NONE';
+  if (cmd === 'NONE') return;
+  sh.lastCmdResult = { cmd, t: now, accepted: false, why: '' };
+  const reject = (why) => {
+    sh.lastCmdResult.why = why;
+    log(S, 'WARNING', `[dart] ${cmd.toLowerCase()} ignored: ${why}`);
+    S.events.push({ t: now, type: 'reject', cmd });
+  };
+  switch (cmd) {
+    case 'CALIBRATE':
+      if (sh.dbg.enabled) reject('debug mode (switch to normal mode)');
+      else if (sh.state === 'IDLE' || sh.state === 'FAULT') { sh.lastCmdResult.accepted = true; StartCalibration(S, P, now); }
+      else reject(`state=${sh.state} (need IDLE or FAULT)`);
+      break;
+    case 'CHARGE':
+      if (sh.dbg.enabled) reject('debug mode (switch to normal mode)');
+      else if (sh.state === 'IDLE' && sh.is_calibrated && !sh.recovery_retract) {
+        sh.lastCmdResult.accepted = true;
+        sh.charge.step = 'PREP_SCREW';
+        sh.step_start = now;
+        sh.state = 'CHARGING';
+        S.measure.charge_begin = now;
+        log(S, 'INFO', `[dart] charge sequence start (belt target ${P.DART_BELT_CHARGE_DEG | 0} deg, screw pos ${sh.screw.pos_deg | 0} deg)`);
+      } else if (sh.recovery_retract) reject('recovery retract in progress (block not at release position yet)');
+      else reject(`state=${sh.state}, is_calibrated=${sh.is_calibrated ? 1 : 0}, recovery_retract=${sh.recovery_retract ? 1 : 0}`);
+      break;
+    case 'FIRE':
+      if (sh.dbg.enabled) reject('debug mode (switch to normal mode)');
+      else if (sh.state === 'READY') {
+        sh.lastCmdResult.accepted = true;
+        sh.fire.step = 'RELEASE';
+        sh.step_start = now;
+        sh.state = 'FIRING';
+        S.measure.fire_begin = now;
+        log(S, 'INFO', '[dart] fire sequence start');
+      } else reject(`state=${sh.state} (need READY)`);
+      break;
+    default:
+  }
+}
+
+function MonitorBeltSync(S, P, now) {
+  const sh = S.shoot, b = sh.belt;
+  if (!b.zero_valid || sh.state === 'CALIBRATING') return;
+  const pos0 = b.pos_rel[0], pos1 = b.pos_rel[1];
+  if (Math.abs(pos0 - pos1) > P.DART_BELT_SYNC_WARN_DEG && now - b.sync_warn_ms > P.DART_SYNC_WARN_PERIOD_MS) {
+    b.sync_warn_ms = now;
+    log(S, 'ERROR', `[dart] belt motors sync deviation exceeded: ${(pos0 - pos1) | 0} deg (L ${pos0 | 0}, R ${pos1 | 0}, thr ${P.DART_BELT_SYNC_WARN_DEG | 0})`);
+  }
+  if (Math.abs(b.v_common) > P.DART_BELT_SYNC_LOG_MIN_SPEED_DPS && now - b.sync_log_ms >= P.DART_SYNC_WARN_PERIOD_MS) {
+    b.sync_log_ms = now;
+    log(S, 'INFO', `[dart] belt sync ff ${b.v_ff | 0} v ${b.v_common | 0} posdiff ${(pos0 - pos1) | 0} err ${(b.pos_diff - b.diff_ref) | 0} bal ${b.balance_deg | 0} u ${b.sync_u | 0} si ${b.sync_i | 0} trim ${b.tension_trim | 0} cur ${sh.motors[0].cur | 0}/${sh.motors[1].cur | 0} spd ${sh.motors[0].speed | 0}/${sh.motors[1].speed | 0}`);
+  }
+}
+
+function ApplyDebugMove(S, P, dt, now) {
+  const sh = S.shoot, b = sh.belt, m0 = sh.motors[0], m1 = sh.motors[1], d = sh.dbg, sc = sh.screw;
+  if (!d.belt_synced) {
+    d.belt_target = 0.5 * (m0.total + m1.total);
+    d.belt_diff_base = m0.total - m1.total;
+    b.diff_base = d.belt_diff_base; b.diff_ref = d.belt_diff_base; b.pos_diff = d.belt_diff_base;
+    b.tension_trim = 0; b.i_diff_filt = 0; b.sync_i = 0; b.sync_u = 0;
+    b.add[0] = 0; b.add[1] = 0; b.ff_dps = 0;
+    d.belt_synced = true;
+  }
+  if (!d.screw_synced) { d.screw_target = sc.motor.total; d.screw_synced = true; }
+
+  const actual = 0.5 * (m0.total + m1.total);
+  const rate = d.belt_speed;
+  let followErr = d.belt_target - actual;
+  if (rate !== 0 && followErr !== 0 && (rate > 0) !== (followErr > 0)) { d.belt_target = actual; followErr = 0; }
+  if (rate === 0 && d.belt_rate_last !== 0) { d.belt_target = actual; followErr = 0; }
+  d.belt_rate_last = rate;
+  if (Math.abs(followErr) < P.DART_DEBUG_BELT_MAX_ERR_DEG) d.belt_target += rate * dt;
+  let limit = Math.abs(rate);
+  if (limit < P.DART_DEBUG_BELT_SYNC_SPEED_DPS) limit = P.DART_DEBUG_BELT_SYNC_SPEED_DPS;
+  b.common_pid.maxOut = limit;
+  b.common_ref = d.belt_target;
+  BeltSyncUpdate(S, P, rate, P.DART_BELT_MAX_SPEED_DPS);
+
+  if (sh.state !== 'READY') {
+    const sActual = sc.motor.total;
+    const sRate = d.screw_speed;
+    let sErr = d.screw_target - sActual;
+    if (sRate !== 0 && sErr !== 0 && (sRate > 0) !== (sErr > 0)) { d.screw_target = sActual; sErr = 0; }
+    if (sRate === 0 && d.screw_rate_last !== 0) { d.screw_target = sActual; sErr = 0; }
+    d.screw_rate_last = sRate;
+    if (Math.abs(sErr) < P.DART_DEBUG_SCREW_MAX_ERR_DEG) d.screw_target += sRate * dt;
+    let sV = sRate + P.DART_DEBUG_SCREW_KP * sErr;
+    const cap = sRate === 0 ? P.DART_DEBUG_SCREW_HOLD_SPEED_DPS : P.DART_SCREW_MAX_SPEED_DPS;
+    sV = clamp(sV, -cap, cap);
+    sc.motor.mode = 'SPEED';
+    sc.motor.cmd = speedPID(sc.motor.sp, sV, sc.motor.speed, 2.0, 0.5, sh.dt, sc.motor.sp.maxOut, sc.motor.sp.iLimit);
+  } else {
+    ApplyScrewPosition(S, P);
+  }
+
+  const posDiff = m0.total - m1.total - d.belt_diff_base;
+  if (now - d.log_ms >= P.DART_DEBUG_LOG_PERIOD_MS) {
+    d.log_ms = now;
+    if (Math.abs(posDiff) > P.DART_DEBUG_BELT_SYNC_WARN_DEG) {
+      log(S, 'ERROR', `[dart] debug belt sync posdiff ${posDiff | 0} deg (L ${m0.total | 0}, R ${m1.total | 0}, tgt ${d.belt_target | 0})`);
+    } else {
+      const pl = b.zero_valid ? b.pos_rel[0] : m0.total;
+      const pr = b.zero_valid ? b.pos_rel[1] : m1.total;
+      log(S, 'INFO', `[dart] debug spd ${m0.speed | 0}/${m1.speed | 0} pos ${pl | 0}/${pr | 0} posdiff ${posDiff | 0} err ${followErr | 0} cur ${m0.cur | 0}/${m1.cur | 0} iout ${m0.sp.I | 0}`);
+    }
+  }
+}
+
+function ShootDartSetEnable(S, P, enable, autoCali) {
+  const sh = S.shoot;
+  const now = S.t;
+  if (enable && !sh.enabled) {
+    sh.enabled = true;
+    sh.pending = 'NONE';
+    ClearBeltControl(S, P);
+    sh.screw.motor.sp.I = 0;
+    if (sh.state === 'CALIBRATING' || sh.state === 'CHARGING' || sh.state === 'FIRING') {
+      if (sh.state === 'CHARGING' && sh.is_calibrated) sh.recovery_retract = true;
+      sh.state = 'IDLE';
+    }
+    if (autoCali && !sh.is_calibrated && sh.state === 'IDLE' && !sh.recovery_retract) StartCalibration(S, P, now);
+  } else if (!enable && sh.enabled) {
+    switch (sh.state) {
+      case 'CALIBRATING':
+        sh.state = 'IDLE'; sh.is_calibrated = false;
+        sh.belt.zero_valid = false; sh.screw.zero_valid = false;
+        break;
+      case 'CHARGING':
+        sh.state = 'IDLE'; sh.charge.step = 'PREP_SCREW';
+        if (sh.is_calibrated) sh.recovery_retract = true;
+        break;
+      case 'FIRING':
+        sh.state = 'IDLE'; sh.fire.step = 'RELEASE';
+        break;
+      default:
+    }
+    sh.enabled = false;
+    sh.pending = 'NONE';
+    sh.motors.forEach((m) => { m.cmd = 0; m.sp.I = 0; });
+    sh.screw.motor.cmd = 0; sh.screw.motor.sp.I = 0;
+    log(S, 'WARNING', '[dart] disable: 电机断力矩；装填升降就地冻结 + 挡块回锁止（PWM 保持，不掉台）');
+  }
+}
+
+function ShootDartAdjustScrewPos(S, P, delta) {
+  const sh = S.shoot;
+  if (sh.state !== 'IDLE') return false;
+  if (!sh.screw.zero_valid) {
+    if (S.t - sh.screw.warn_ms > 1000) {
+      sh.screw.warn_ms = S.t;
+      log(S, 'WARNING', '[dart] screw force adjust ignored: screw zero not calibrated');
+    }
+    return false;
+  }
+  sh.screw.pos_deg = clamp(sh.screw.pos_deg + delta, P.DART_SCREW_POS_MIN_DEG, P.DART_SCREW_POS_MAX_DEG);
+  return true;
+}
+
+function ShootDartAdjustServoAngle(S, P, delta) {
+  const sh = S.shoot;
+  if (sh.state !== 'IDLE') return false;
+  SetServoAngle(S, P, sh.servo.angle + delta);
+  return true;
+}
+
+function ShootDartSetDebug(S, P, enable, beltSpeed, screwSpeed) {
+  const d = S.shoot.dbg;
+  d.enabled = enable; d.belt_speed = beltSpeed; d.screw_speed = screwSpeed;
+}
+
+/* 外部接管（规划 P3：shoot 内部状态机不驱动机构，只执行外部指令 + 保留安全逻辑） */
+function ShootDartExtTakeover(S, on) { S.shoot.ext.active = on; }
+function ShootDartExtBeltTo(S, pos, speed, move) { S.shoot.ext.belt = { pos, speed, move }; }
+function ShootDartExtSetTrigger(S, P, catchPos) { S.shoot.ext.trigger = catchPos; SetServoAngle(S, P, catchPos ? P.DART_SERVO_CATCH_DEG : P.DART_SERVO_RELEASE_DEG); }
+function ShootDartExtSetScrew(S, pos) { S.shoot.ext.screw = pos; }
+
+function HandleExternal(S, P, now) {
+  const sh = S.shoot, e = sh.ext;
+  if (e.screw !== null) { sh.screw.pos_deg = clamp(e.screw, P.DART_SCREW_POS_MIN_DEG, P.DART_SCREW_POS_MAX_DEG); }
+  ApplyScrewPosition(S, P);
+  SetBeltPosition(S, P, e.belt.pos, e.belt.speed, e.belt.move);
+  // 堵转看门狗：两侧同时转不动且离目标远 -> 故障
+  const err = Math.abs(e.belt.pos - 0.5 * (sh.belt.pos_rel[0] + sh.belt.pos_rel[1]));
+  if (err > P.DART_BELT_END_TOL_DEG && now - sh.step_start > P.DART_CALI_START_GRACE_MS) {
+    let stalled = true;
+    for (let i = 0; i < 2; i++) if (!CheckStall(e.stall[i], sh.motors[i].speed, now, P.DART_CHARGE_STALL_SPEED_DPS, P.DART_CHARGE_STALL_MS)) stalled = false;
+    if (stalled) {
+      log(S, 'ERROR', `[dart] fault: belt stalled during external takeover far from target (err ${err | 0} deg)`);
+      EnterFault(S, P);
+    }
+  } else {
+    e.stall.forEach((s) => { s.tracking = false; });
+  }
+}
+
+function ShootDartTask(S, P) {
+  const sh = S.shoot;
+  if (!sh.enabled) return;
+  const now = S.t;
+  sh.dt = 0.001;
+  for (let i = 0; i < 2; i++) {
+    sh.belt.pos_rel[i] = sh.belt.zero_valid ? sh.motors[i].total - sh.belt.zero[i] : 0;
+  }
+  // 校准完成前严格限流
+  const beltMax = sh.is_calibrated ? P.DART_BELT_MAX_OUT : P.DART_BELT_CALI_MAX_OUT;
+  const beltILim = sh.is_calibrated ? P.DART_BELT_INTEGRAL_LIMIT : P.DART_BELT_CALI_INTEGRAL_LIMIT;
+  sh.motors.forEach((m) => { m.sp.maxOut = beltMax; m.sp.iLimit = beltILim; });
+  const sm = sh.screw.motor;
+  sm.sp.maxOut = sh.is_calibrated ? P.DART_SCREW_MAX_OUT : P.DART_SCREW_CALI_MAX_OUT;
+  sm.sp.iLimit = sh.is_calibrated ? P.DART_SCREW_INTEGRAL_LIMIT : P.DART_SCREW_CALI_INTEGRAL_LIMIT;
+  let vMax = P.DART_SCREW_MAX_SPEED_DPS;
+  if (sh.state === 'CALIBRATING') {
+    if (sh.cali.step === 'SCREW_VERIFY_BACKOFF') vMax = P.DART_SCREW_CALI_BACKOFF_SPEED_DPS;
+    else if (sh.cali.step === 'SCREW_TO_MID') vMax = P.DART_SCREW_CALI_MID_SPEED_DPS;
+  }
+  sm.apMaxOut = vMax;
+
+  HandleCommand(S, P, now);
+
+  if (sh.state === 'FAULT') {
+    SetBeltPosition(S, P, sh.belt.hold_pos, P.DART_BELT_HOME_SPEED_DPS, 'NORMAL');
+    ApplyScrewPosition(S, P);
+    return;
+  }
+
+  // 调试档 = 纯手动
+  if (sh.dbg.enabled && (sh.state === 'CALIBRATING' || sh.state === 'CHARGING')) {
+    if (sh.state === 'CALIBRATING') {
+      sh.is_calibrated = false; sh.belt.zero_valid = false; sh.screw.zero_valid = false;
+      log(S, 'WARNING', '[dart] auto calibration aborted: debug mode (manual move only, commands rejected)');
+    } else {
+      if (sh.is_calibrated && sh.charge.step !== 'PREP_SCREW') sh.recovery_retract = true;
+      sh.charge.step = 'PREP_SCREW';
+      log(S, 'WARNING', '[dart] charge sequence aborted: debug mode');
+    }
+    sh.state = 'IDLE';
+    sh.dbg.belt_synced = false; sh.dbg.screw_synced = false;
+  }
+
+  if (sh.ext.active && (sh.state === 'IDLE' || sh.state === 'READY') && sh.is_calibrated) {
+    HandleExternal(S, P, now);
+    return;
+  }
+
+  if (sh.state === 'IDLE' && sh.recovery_retract) {
+    SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+    if (BeltPositionReached(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_POS_TOL_DEG)) {
+      sh.recovery_retract = false;
+      log(S, 'INFO', '[dart] recovery retract done (block back at release position)');
+    }
+  } else if (sh.dbg.enabled && (sh.state === 'IDLE' || sh.state === 'READY')) {
+    ApplyDebugMove(S, P, sh.dt, now);
+  } else {
+    sh.dbg.belt_synced = false; sh.dbg.screw_synced = false;
+    switch (sh.state) {
+      case 'IDLE':
+      case 'READY':
+        SetBeltPosition(S, P, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+        break;
+      case 'CALIBRATING': HandleCalibrating(S, P, now); break;
+      case 'CHARGING': HandleCharging(S, P, now); break;
+      case 'FIRING': HandleFiring(S, P, now); break;
+      default:
+    }
+    if (sh.state !== 'FIRING') SetServoAngle(S, P, P.DART_SERVO_CATCH_DEG);
+    if (sh.state !== 'CALIBRATING') ApplyScrewPosition(S, P);
+  }
+  MonitorBeltSync(S, P, now);
+}
+
+/* =============================== 被控对象 =============================== */
+function plantStep(S, P) {
+  const pl = S.plant, dt = 0.001;
+  const sh = S.shoot;
+
+  /* ---- 电流指令 500Hz 更新（MotorControlTask），PID 在 1kHz 算 ---- */
+  if (S.tick % 2 === 0) {
+    if (sh && sh.enabled) {
+      sh.motors.forEach((m) => { m.curApplied = m.cmd; });
+      sh.screw.motor.curApplied = sh.screw.motor.cmd;
+    } else {
+      if (sh) { sh.motors.forEach((m) => { m.curApplied = 0; }); sh.screw.motor.curApplied = 0; }
+    }
+  }
+
+  /* ---- 同步带 ---- */
+  const I0 = sh ? sh.motors[0].curApplied : 0;
+  const I1 = sh ? sh.motors[1].curApplied : 0;
+  const b = pl.belt;
+  const vc = b.v, dv = b.dv;
+  const v0 = vc + dv / 2, v1 = vc - dv / 2;
+  // 推块咬合滑台
+  let load = 0;
+  if (b.p - PLANT.engage >= pl.carriage.c) { pl.carriage.c = b.p - PLANT.engage; load = PLANT.kSpring * pl.carriage.c; }
+  const a = [0, 0];
+  const Iarr = [I0, I1], varr = [v0, v1];
+  for (let i = 0; i < 2; i++) {
+    const fric = PLANT.beltFric[i];
+    const Ii = Iarr[i] - load / 2;
+    const vi = varr[i];
+    if (Math.abs(vi) < 2 && Math.abs(Ii) <= fric) a[i] = 0;
+    else a[i] = ((Ii - fric * sign(vi || Ii)) / 16384) * PLANT.A_FULL;
+  }
+  // 皮带弹性（差模）
+  const kd = PLANT.wb * PLANT.wb * (b.d - 0) + 2 * PLANT.zeta * PLANT.wb * dv;
+  a[0] -= 0.5 * kd; a[1] += 0.5 * kd;
+  b.v += 0.5 * (a[0] + a[1]) * dt;
+  b.dv += (a[0] - a[1]) * dt;
+  // 硬限位
+  b.blocked = false;
+  if (b.p <= 0 && b.v < 0) { b.v = 0; b.blocked = true; }
+  if (b.p >= PLANT.beltEnd && b.v > 0) { b.v = 0; b.blocked = true; }
+  b.p = clamp(b.p + b.v * dt, 0, PLANT.beltEnd);
+  b.d += b.dv * dt;
+  // 单侧卡滞注入：被卡一侧的位置钉在卡滞点（另一侧照常走 -> 两侧位置差迅速拉大）
+  if (pl.jam.beltSide > 0) {
+    const side = pl.jam.beltSide - 1;
+    const pi = [b.p + b.d / 2, b.p - b.d / 2];
+    const vi = [b.v + b.dv / 2, b.v - b.dv / 2];
+    if (pl.jam.beltPrev === null) pl.jam.beltPrev = pi[side];
+    if (!pl.jam.beltLatched && (pl.jam.beltPrev - pl.jam.beltAt) * (pi[side] - pl.jam.beltAt) <= 0) {
+      pl.jam.beltLatched = true; pl.jam.beltStick = pl.jam.beltAt;
+      log(S, 'WARNING', `[仿真注入] 同步带${side === 0 ? '左' : '右'}机在 ${pl.jam.beltAt | 0}° 卡死`);
+    }
+    pl.jam.beltPrev = pi[side];
+    if (pl.jam.beltLatched) {
+      pi[side] = pl.jam.beltStick; vi[side] = 0;
+      b.p = (pi[0] + pi[1]) / 2; b.d = pi[0] - pi[1];
+      b.v = (vi[0] + vi[1]) / 2; b.dv = vi[0] - vi[1];
+    }
+  }
+  if (sh) {
+    sh.motors[0].total = b.p + b.d / 2;
+    sh.motors[1].total = b.p - b.d / 2;
+    sh.motors[0].speed = b.v + b.dv / 2;
+    sh.motors[1].speed = b.v - b.dv / 2;
+    sh.motors[0].cur = I0; sh.motors[1].cur = I1;
+  }
+
+  /* ---- 丝杆（物理：Z0 = 射力最小端硬限位，Z1 = 另一端；与方向宏无关） ---- */
+  const sc = pl.screw;
+  const Is = sh ? sh.screw.motor.curApplied : 0;
+  const Z0 = PLANT.screwZeroEnd, Z1 = Z0 + PLANT.screwTravel;
+  const distFromMin = sc.s - Z0;   // 物理力位：距射力最小端的距离
+  sc.forceDeg = distFromMin;
+  const sLoad = PLANT.screwLoad0 + PLANT.screwLoadK * Math.max(0, distFromMin);
+  let aS;
+  if (Math.abs(sc.v) < 2 && Math.abs(Is - sLoad) <= PLANT.screwFric) aS = 0;
+  else aS = ((Is - sLoad - PLANT.screwFric * sign(sc.v || Is)) / 16384) * PLANT.A_FULL;
+  sc.v += aS * dt;
+  sc.blocked = false;
+  if (sc.s <= Z0 && sc.v < 0) { sc.v = 0; sc.blocked = true; }
+  if (sc.s >= Z1 && sc.v > 0) { sc.v = 0; sc.blocked = true; }
+  // 假堵转注入：只在第一次顶零位时挡住（朝射力最小端方向）
+  if (pl.jam.screwArmed && pl.jam.screwAt > 0 && sc.v < 0 && distFromMin <= pl.jam.screwAt && distFromMin >= pl.jam.screwAt - 5) {
+    sc.v = 0; pl.jam.screwHit = true;
+  }
+  sc.s = clamp(sc.s + sc.v * dt, Z0, Z1);
+  if (sh) { sh.screw.motor.total = sc.s; sh.screw.motor.speed = sc.v; sh.screw.motor.cur = Is; }
+
+  /* ---- 舵机（开环，跟随目标角，带速率与滞后） ---- */
+  const servoStep = (sv) => {
+    const err = sv.cmd - sv.angle;
+    const maxStep = PLANT.servoRate * dt;
+    sv.angle += clamp((err * dt) / PLANT.servoTau, -maxStep, maxStep);
+  };
+  servoStep(pl.trig);
+  pl.servo.forEach(servoStep);
+
+  /* ---- 滑台：推块推着向后；扳机 CATCH = 棘爪（位置由丝杆力位决定），RELEASE = 拉簧弹回并发射 ---- */
+  const caught = pl.trig.angle > (P.DART_SERVO_CATCH_DEG + P.DART_SERVO_RELEASE_DEG) / 2;
+  const car = pl.carriage;
+  const latchC = Math.max(0, PLANT.latchBase + PLANT.latchK * Math.max(0, pl.screw.forceDeg));
+  car.latchC = latchC;
+  const blockFace = b.p - PLANT.engage;   // 推块端面：滑台不能越过它（推块在释放侧）
+  const pushing = blockFace >= car.c - 1e-6;
+  // 棘爪是单向棘轮：滑台被推过棘爪后锁住，锁住状态是粘滞的（不能靠比较瞬时位置判断）
+  if (!caught) car.latched = false;
+  else if (car.c > latchC) car.latched = true;
+  if (!caught) {
+    if (car.c > 0) {
+      car.vf -= 900000 * dt;
+      let nc = car.c + car.vf * dt;
+      const floor = Math.max(0, blockFace);
+      if (nc <= floor) {
+        nc = floor; car.vf = 0;
+        if (nc <= 0 && car.dart) {
+          car.dart = false; pl.fired++; car.launchedAt = S.t;
+          S.events.push({ t: S.t, type: 'launch' });
+          log(S, 'INFO', `[dart] 平台被释放，飞镖出膛（累计 ${pl.fired} 发）`);
+        }
+      }
+      car.c = nc;
+    }
+  } else {
+    car.vf = 0;
+    if (car.latched && car.c < latchC) car.c = latchC;   // 棘爪后退（射力增大）推着滑台后退
+    // 拉簧把滑台往前拉，直到被棘爪（锁住时）或推块端面挡住
+    const limit = car.latched ? Math.max(latchC, blockFace) : Math.max(0, blockFace);
+    if (!pushing && car.c > limit) car.c = Math.max(limit, car.c - 25000 * dt);
+  }
+
+  /* ---- 剪叉台面几何（对置：同角倾斜，一加一减才水平） ---- */
+  const a0 = pl.servo[0].angle, a1 = pl.servo[1].angle;
+  pl.lift.h = PLANT.hPerDeg * ((a0 - a1) / 2);
+  pl.lift.tilt = a0 + a1 - 2 * PLANT.liftCenter;
+
+  /* ---- 储存轨道：挡块放行且过渡台在储存高度且台面空 -> 落一发 ---- */
+  const stopOpen = Math.abs(pl.servo[2].angle - P.DART_LOAD_STOPPER_OPEN_DEG) < Math.abs(pl.servo[2].angle - P.DART_LOAD_STOPPER_LOCK_DEG) &&
+    Math.abs(P.DART_LOAD_STOPPER_OPEN_DEG - P.DART_LOAD_STOPPER_LOCK_DEG) > 1;
+  const atStorage = Math.abs(pl.lift.h - PLANT.hPerDeg * PLANT.storageDelta) < 3 && Math.abs(pl.lift.tilt) < 2;
+  if (stopOpen && atStorage && !pl.platform.dart && pl.storage > 0 && S.t - (pl.platform.slideAt || -9999) > 400) {
+    pl.storage--; pl.platform.dart = true; pl.platform.slideAt = S.t;
+    log(S, 'INFO', `[dart] 挡块放行一发：储存轨道剩余 ${pl.storage}，过渡台已有弹`);
+  }
+}
+
+/* =============================== robot 层 =============================== */
+function StickToNorm(P, stick) {
+  return Math.abs(stick) <= P.DART_RC_DEADZONE ? 0 : stick / P.DART_STICK_FULL;
+}
+
+function RCCommandUpdate(S, P) {
+  const sh = S.shoot, rc = S.rc;
+  const screwStick = StickToNorm(P, rc.ry);
+  const debug = rc.swR === 'up';
+  if (debug) {
+    const servoStick = StickToNorm(P, rc.rx);
+    if (servoStick !== 0) ShootDartAdjustServoAngle(S, P, servoStick * P.DART_SERVO_ADJ_DPS * 0.001);
+    ShootDartSetDebug(S, P, true, StickToNorm(P, rc.ly) * P.DART_DEBUG_BELT_MAX_SPEED_DPS, screwStick * P.DART_DEBUG_SCREW_MAX_SPEED_DPS);
+  } else {
+    ShootDartSetDebug(S, P, false, 0, 0);
+    if (screwStick !== 0) ShootDartAdjustScrewPos(S, P, screwStick * P.DART_SCREW_ADJ_DPS * 0.001);
+  }
+  // 左开关边沿（任务侧边沿检测）
+  const sw = rc.swL, last = rc.swL_last;
+  rc.swL_last = sw;
+  if (sw !== last) {
+    if (last === 'off' || sw === 'off') {
+      log(S, 'INFO', `[dart] 左开关边沿被忽略：${last === 'off' ? '上一帧为断连档（上电/遥控恢复的首帧同步，不算拨动）' : '当前为断连档（失联期间的拨动不算命令）'}`);
+      return;
+    }
+    if (sw === 'mid' || (sw === 'up' && last === 'down')) {
+      if (sh.state === 'FAULT' || !sh.is_calibrated) sh.pending = 'CALIBRATE';
+      else if (P.DART_AUTO_LOAD_ENABLE) AutoStart(S, P);
+      else sh.pending = 'CHARGE';
+    } else if (sw === 'up' && last === 'mid') {
+      if (P.DART_AUTO_LOAD_ENABLE && S.auto.step === 'S6') AutoFire(S, P);
+      else if (P.DART_AUTO_LOAD_ENABLE) { log(S, 'WARNING', `[dart] 发射被忽略：自动流程在 ${S.auto.step}（须到 S6 就绪）`); S.events.push({ t: S.t, type: 'reject', cmd: 'FIRE' }); }
+      else sh.pending = 'FIRE';
+    }
+  }
+}
+
+function robotStep(S, P) {
+  const rc = S.rc;
+  const sh = S.shoot;
+  /* ---- robot.c: DART_LOADER_DEBUG_JOG 调试钩子 ---- */
+  if (P.DART_LOADER_DEBUG_JOG) {
+    LoaderDartSetAngle(S, P, 0, S.x);
+    LoaderDartSetAngle(S, P, 1, S.y);
+  }
+  LoaderDartTask(S, P);
+
+  if (P.DART_LOADER_ONLY) return;
+
+  /* ---- SafetyUpdate ---- */
+  const online = rc.online;
+  const swValid = rc.swR === 'up' || rc.swR === 'mid' || rc.swR === 'down';
+  const debug = rc.swR === 'up';
+  const enable = online && swValid && rc.swR !== 'down';
+  ShootDartSetEnable(S, P, enable, !debug);
+  if (!enable) LoaderDartSetSafeHold(S, P);
+  if (online !== rc.was_online) {
+    log(S, online ? 'INFO' : 'WARNING', online ? '[dart] 遥控器恢复在线' : '[dart] 遥控器失联 -> 急停');
+    rc.was_online = online;
+  }
+  if (debug && !rc.was_debug) log(S, 'INFO', '[dart] 进入调试档（自动校准/储能立即中止，命令被拒绝）');
+  rc.was_debug = debug;
+
+  if (sh.enabled) RCCommandUpdate(S, P);
+  ShootDartTask(S, P);
+  if (sh.state === 'FAULT') LoaderDartSetSafeHold(S, P);
+  if (P.DART_AUTO_LOAD_ENABLE) autoStep(S, P);
+}
+
+/* =============================== 自动装填时序器（规划 P3/P4） =============================== */
+function AutoStart(S, P) {
+  const a = S.auto, pl = S.plant;
+  if (!S.shoot) { log(S, 'WARNING', '[dart] 自动装填被忽略：当前是装配模式（DART_LOADER_ONLY=1），同步带/丝杆未初始化'); return; }
+  if (!S.shoot.is_calibrated) { log(S, 'WARNING', '[dart] 自动装填被忽略：未校准'); return; }
+  if (a.step !== 'WAIT') { log(S, 'WARNING', `[dart] 自动装填被忽略：当前在 ${a.step}`); return; }
+  if (!pl.carriage.dart && !pl.platform.dart && pl.storage <= 0) { a.step = 'EMPTY'; log(S, 'WARNING', '[dart] 无弹：停在无弹状态，等待补弹'); return; }
+  ShootDartExtTakeover(S, true);
+  a.step_start = S.t;
+  if (pl.carriage.dart) {
+    a.step = 'S4'; a.wait = '首发/滑台已有弹：跳过 S1~S3 直接后拉储能';
+    log(S, 'INFO', '[auto] 滑台已有弹：跳过 S1~S3，直接 S4 后拉储能');
+  } else if (pl.platform.dart) {
+    a.step = 'S1'; a.wait = '下降 + 同步带后拉到 LOAD_MAX';
+    log(S, 'INFO', '[auto] S1 下降 + 后拉：升降 -> DOWN，同步带 -> LOAD_MAX（扳机 RELEASE）');
+  } else {
+    a.step = 'S1'; a.wait = '过渡台空：先放行落弹，再下降';
+    log(S, 'INFO', '[auto] 过渡台空：先让挡块放行落弹，再走 S1');
+    a.stopper.phase = 'PENDING';
+  }
+  ShootDartExtSetTrigger(S, P, false);
+}
+
+function AutoFire(S, P) {
+  const a = S.auto;
+  if (!S.shoot) { log(S, 'WARNING', '[dart] 发射被忽略：当前是装配模式（DART_LOADER_ONLY=1），同步带/丝杆未初始化'); return; }
+  if (a.step !== 'S6') { log(S, 'WARNING', `[dart] 发射被忽略：自动流程在 ${a.step}（须到 S6 就绪）`); return; }
+  a.step = 'S7'; a.step_start = S.t;
+  log(S, 'INFO', '[auto] S7 发射：扳机 -> RELEASE');
+  ShootDartExtSetTrigger(S, P, false);
+}
+
+function autoStep(S, P) {
+  const a = S.auto, pl = S.plant, sh = S.shoot;
+  if (!sh.enabled || !sh.is_calibrated || sh.state === 'FAULT' || sh.dbg.enabled) {
+    if (a.step !== 'OFF' && a.step !== 'WAIT' && a.step !== 'S6' && a.step !== 'EMPTY') {
+      log(S, 'WARNING', `[auto] 自动流程在 ${a.step} 被中止（失能/故障/调试档）`);
+      ShootDartExtTakeover(S, false);
+      a.step = 'WAIT'; a.stopper.phase = 'IDLE';
+    }
+    if (sh.dbg.enabled) { ShootDartExtTakeover(S, false); a.step = 'WAIT'; a.stopper.phase = 'IDLE'; }
+    return;
+  }
+  if (a.step === 'OFF') { a.step = 'WAIT'; ShootDartExtTakeover(S, false); }
+
+  const now = S.t;
+  const beltPos = 0.5 * (sh.belt.pos_rel[0] + sh.belt.pos_rel[1]);
+  const loadMax = P.DART_LOAD_BELT_MAX_DEG;
+  const hook = loadMax - P.DART_LOAD_HOOK_RELEASE_DEG;
+
+  /* S3' 挡块放行（与 S3/S4 并行） */
+  if (a.stopper.phase === 'PENDING' && a.step !== 'S1' && a.step !== 'S2') a.stopper.phase = 'IDLE';
+  if (a.stopper.phase === 'IDLE' && pl.platform.dart === false && pl.storage > 0 && S.loader.lift_settled &&
+      Math.abs(S.loader.lift_delta_cur - P.DART_LOAD_LIFT_UP_DELTA_DEG) < 1 && (a.step === 'S3' || a.step === 'S4' || a.step === 'WAIT')) {
+    LoaderDartSetStopper(S, P, true);
+    a.stopper.phase = 'OPEN'; a.stopper.t0 = now;
+    log(S, 'INFO', `[auto] S3' 挡块放行：OPEN 保持 ${P.DART_LOAD_STOPPER_OPEN_MS} ms 后回锁`);
+  } else if (a.stopper.phase === 'OPEN' && now - a.stopper.t0 >= P.DART_LOAD_STOPPER_OPEN_MS) {
+    LoaderDartSetStopper(S, P, false);
+    a.stopper.phase = 'LOCKING';
+    log(S, 'INFO', "[auto] S3' 挡块回锁：等待稳定");
+  } else if (a.stopper.phase === 'LOCKING' && S.loader.stopper_settled) {
+    a.stopper.phase = 'IDLE';
+    log(S, 'INFO', "[auto] S3' 完成：挡块已回锁止");
+  }
+
+  switch (a.step) {
+    case 'WAIT':
+      break;
+    case 'EMPTY':
+      break;
+    case 'S1': {
+      ShootDartExtSetTrigger(S, P, false);
+      ShootDartExtBeltTo(S, loadMax, P.DART_LOAD_BELT_SPEED_DPS, 'CHARGE');
+      const gate = P.DART_LOAD_DESCEND_BELT_GATE_DEG;
+      if (beltPos >= gate && a.stopper.phase !== 'PENDING') {
+        if (!a.descending) { a.descending = true; log(S, 'INFO', `[auto] S1 同步带已到 ${beltPos | 0}° ≥ 门限 ${gate | 0}°：允许过渡台下降`); }
+        LoaderDartSetLift(S, P, false);
+      }
+      const liftOk = S.loader.lift_settled && Math.abs(S.loader.lift_delta_cur - P.DART_LOAD_LIFT_DOWN_DELTA_DEG) < 1;
+      const beltOk = Math.abs(beltPos - loadMax) < P.DART_BELT_CHARGE_TOL_DEG || (beltPos > loadMax - P.DART_BELT_END_TOL_DEG && Math.abs(sh.belt.v_common) < 50);
+      if (liftOk && beltOk && (pl.platform.dart || pl.storage <= 0)) {
+        a.step = 'S2'; a.step_start = now; a.descending = false;
+        log(S, 'INFO', `[auto] S2 勾镖：同步带 -> HOOK ${hook | 0}°（扳机保持 RELEASE）`);
+      } else if (!pl.platform.dart && pl.storage <= 0) {
+        a.step = 'EMPTY'; log(S, 'WARNING', '[auto] 无弹：停在无弹状态');
+      }
+      break;
+    }
+    case 'S2': {
+      ShootDartExtSetTrigger(S, P, false);
+      ShootDartExtBeltTo(S, hook, P.DART_LOAD_HOOK_SPEED_DPS, 'NORMAL');
+      if (Math.abs(beltPos - hook) < P.DART_BELT_POS_TOL_DEG * 3 && now - a.step_start >= P.DART_LOAD_HOOK_SETTLE_MS) {
+        if (pl.platform.dart) {
+          pl.platform.dart = false; pl.carriage.dart = true;
+          log(S, 'INFO', '[auto] S2 完成：飞镖已勾到滑台（platform -> carriage）');
+        }
+        a.step = 'S3'; a.step_start = now; a.delay_ms = 0;
+        LoaderDartSetLift(S, P, true);
+        log(S, 'INFO', `[auto] S3 上升：升降 -> UP，并启动回拉延迟 ${P.DART_LOAD_BACK_DELAY_MS} ms`);
+      }
+      break;
+    }
+    case 'S3': {
+      if (S.loader.lift_settled) {
+        a.step = 'S4'; a.step_start = now; a.delay_ms = P.DART_LOAD_BACK_DELAY_MS;
+        log(S, 'INFO', `[auto] S4 准备：升降到位，延迟 ${P.DART_LOAD_BACK_DELAY_MS} ms 后后拉储能（扳机 -> CATCH）`);
+      }
+      break;
+    }
+    case 'S4': {
+      if (a.delay_ms > 0) { a.delay_ms -= 1; if (a.delay_ms <= 0) { ShootDartExtSetTrigger(S, P, true); log(S, 'INFO', `[auto] S4 后拉储能：同步带 -> CHARGE ${P.DART_BELT_CHARGE_DEG | 0}°，扳机 CATCH`); } }
+      ShootDartExtBeltTo(S, P.DART_BELT_CHARGE_DEG, P.DART_BELT_CHARGE_SPEED_DPS, 'CHARGE');
+      const reached = Math.abs(beltPos - P.DART_BELT_CHARGE_DEG) < P.DART_BELT_CHARGE_TOL_DEG;
+      const hardStop = pl.belt.blocked && beltPos > P.DART_BELT_CHARGE_DEG - P.DART_BELT_END_TOL_DEG;
+      if (a.delay_ms <= 0 && (reached || hardStop)) {
+        a.step = 'S5'; a.step_start = now;
+        log(S, 'INFO', `[auto] S5 回撤：同步带 -> HOME（滑台被扳机挡住，完成储能）`);
+      }
+      break;
+    }
+    case 'S5': {
+      ShootDartExtBeltTo(S, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      if (Math.abs(beltPos - P.DART_BELT_HOME_DEG) < P.DART_BELT_POS_TOL_DEG) {
+        a.step = 'S6'; a.step_start = now;
+        log(S, 'INFO', '[auto] S6 就绪：装填与储能完成，等待发射指令');
+      }
+      break;
+    }
+    case 'S6':
+      break;
+    case 'S7': {
+      ShootDartExtBeltTo(S, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      if (now - a.step_start >= P.DART_SERVO_SETTLE_MS + P.DART_FIRE_DWELL_MS) {
+        ShootDartExtSetTrigger(S, P, true);
+        a.step = 'S7B'; a.step_start = now;
+      }
+      break;
+    }
+    case 'S7B': {
+      ShootDartExtBeltTo(S, P.DART_BELT_HOME_DEG, P.DART_BELT_HOME_SPEED_DPS, 'HOME');
+      if (now - a.step_start >= P.DART_SERVO_SETTLE_MS) {
+        a.step = 'WAIT'; a.step_start = now;
+        log(S, 'INFO', `[auto] 循环结束：回到 S0 待命（已发射 ${pl.fired} 发，储存轨道剩 ${pl.storage}）`);
+        if (!pl.carriage.dart && !pl.platform.dart && pl.storage <= 0) { a.step = 'EMPTY'; log(S, 'WARNING', '[auto] 无弹：停在无弹状态，等待补弹'); }
+      }
+      break;
+    }
+    default:
+  }
+}
+
+/* =============================== 波形采样 =============================== */
+const TRACE_LEN = 4000;
+const TRACE_CH = [
+  ['belt_pos', '同步带位置 pos_rel(平均)'],
+  ['belt_v', '共模速度给定 v_common'],
+  ['belt_ff', '速度前馈 v_ff'],
+  ['belt_spd', '实测速度(机0)'],
+  ['belt_diff', '两侧位置差(扣零点)'],
+  ['belt_err', '差模误差 pos_diff-ref'],
+  ['belt_u', '差模输出 u'],
+  ['belt_trim', '均张力修正 trim'],
+  ['belt_cur0', '机0 电流'],
+  ['belt_cur1', '机1 电流'],
+  ['screw_pos', '丝杆射力位置 pos_deg'],
+  ['screw_spd', '丝杆速度'],
+  ['screw_cur', '丝杆电流'],
+  ['trig', '扳机舵机角'],
+  ['carriage', '滑台位置'],
+  ['lift_delta', '升降 delta'],
+  ['ch2', 'CH2 角'],
+  ['ch3', 'CH3 角'],
+  ['tilt', '台面倾斜角'],
+  ['stopper', '挡块角'],
+  ['st_state', 'shoot 状态'],
+  ['st_cali', '校准子步'],
+  ['st_charge', '储能子步'],
+  ['st_fire', '发射子步'],
+  ['st_auto', '自动时序步'],
+  ['flag_en', '使能'],
+  ['flag_dbg', '调试档'],
+  ['flag_cal', '已校准'],
+];
+const STATE_ID = { IDLE: 0, CALIBRATING: 1, CHARGING: 2, READY: 3, FIRING: 4, FAULT: 5 };
+const CALI_ID = { BELT_DRIVE_TO_STOP: 0, BELT_BACKOFF: 1, SCREW_DRIVE_TO_STOP: 2, SCREW_VERIFY_BACKOFF: 3, SCREW_VERIFY_DRIVE: 4, SCREW_TO_MID: 5 };
+const CHARGE_ID = { PREP_SCREW: 0, DRIVE: 1, RETRACT: 2 };
+const FIRE_ID = { RELEASE: 0, DWELL: 1, RESET: 2 };
+const AUTO_ID = { OFF: 0, WAIT: 1, S1: 2, S2: 3, S3: 4, S4: 5, S5: 6, S6: 7, S7: 8, S7B: 9, EMPTY: 10 };
+
+function traceSample(S, P) {
+  const tr = S.trace;
+  const i = tr.n % TRACE_LEN;
+  const sh = S.shoot, L = S.loader, pl = S.plant;
+  const put = (k, v) => { tr.buf[k][i] = v; };
+  if (sh) {
+    put('belt_pos', 0.5 * (sh.belt.pos_rel[0] + sh.belt.pos_rel[1]));
+    put('belt_v', sh.belt.v_common);
+    put('belt_ff', sh.belt.v_ff);
+    put('belt_spd', sh.motors[0].speed);
+    put('belt_diff', sh.belt.pos_rel[0] - sh.belt.pos_rel[1]);
+    put('belt_err', sh.belt.pos_diff - sh.belt.diff_ref);
+    put('belt_u', sh.belt.sync_u);
+    put('belt_trim', sh.belt.tension_trim);
+    put('belt_cur0', sh.motors[0].cur);
+    put('belt_cur1', sh.motors[1].cur);
+    put('screw_pos', sh.screw.zero_valid ? ScrewPosDeg(S, P) : 0);
+    put('screw_spd', sh.screw.motor.speed);
+    put('screw_cur', sh.screw.motor.cur);
+    put('trig', pl.trig.angle);
+    put('st_state', STATE_ID[sh.state] ?? 0);
+    put('st_cali', sh.state === 'CALIBRATING' ? CALI_ID[sh.cali.step] ?? 0 : -1);
+    put('st_charge', sh.state === 'CHARGING' ? CHARGE_ID[sh.charge.step] ?? 0 : -1);
+    put('st_fire', sh.state === 'FIRING' ? FIRE_ID[sh.fire.step] ?? 0 : -1);
+    put('flag_en', sh.enabled ? 1 : 0);
+    put('flag_dbg', sh.dbg.enabled ? 1 : 0);
+    put('flag_cal', sh.is_calibrated ? 1 : 0);
+  } else {
+    ['belt_pos', 'belt_v', 'belt_ff', 'belt_spd', 'belt_diff', 'belt_err', 'belt_u', 'belt_trim', 'belt_cur0', 'belt_cur1',
+      'screw_pos', 'screw_spd', 'screw_cur', 'trig', 'st_state', 'st_cali', 'st_charge', 'st_fire', 'flag_en', 'flag_dbg', 'flag_cal']
+      .forEach((k) => put(k, 0));
+  }
+  put('carriage', pl.carriage.c);
+  put('lift_delta', L.lift_delta_cur);
+  put('ch2', pl.servo[0].angle);
+  put('ch3', pl.servo[1].angle);
+  put('tilt', pl.lift.tilt);
+  put('stopper', pl.servo[2].angle);
+  put('st_auto', AUTO_ID[S.auto.step] ?? 0);
+  tr.n++;
+}
+
+/* =============================== 主步进（1 ms） =============================== */
+function simStep(S, P) {
+  S.t += 1;
+  S.tick += 1;
+  robotStep(S, P);
+  plantStep(S, P);
+  if (S.tick % 5 === 0) traceSample(S, P);
+}
+
+/* =============================== 外部指令（UI 按钮 / 调试器） =============================== */
+function simCommand(S, P, name, arg) {
+  const sh = S.shoot, L = S.loader;
+  switch (name) {
+    case 'reset': return 'reset';
+    case 'swR': S.rc.swR = arg; return `右开关 -> ${arg}`;
+    case 'swL': S.rc.swL = arg; return `左开关 -> ${arg}`;
+    case 'online': S.rc.online = !!arg; return `遥控器 ${arg ? '在线' : '失联'}`;
+    case 'stick': S.rc[arg.k] = arg.v; return null;
+    case 'x': S.x = arg; return `x = ${arg}`;
+    case 'y': S.y = arg; return `y = ${arg}`;
+    case 'cmd': if (sh) { sh.pending = arg; return `ShootDartSetCommand(${arg})`; } return 'shoot 未初始化（DART_LOADER_ONLY=1）';
+    case 'adjScrew': if (sh) return ShootDartAdjustScrewPos(S, P, arg) ? `射力 ${arg > 0 ? '+' : ''}${arg}°` : '射力微调被拒绝（仅 IDLE 且零点有效）'; return 'shoot 未初始化';
+    case 'adjServo': if (sh) return ShootDartAdjustServoAngle(S, P, arg) ? `扳机舵机 ${arg > 0 ? '+' : ''}${arg}°` : '舵机增量被拒绝（仅 IDLE）'; return 'shoot 未初始化';
+    case 'liftDelta': LoaderDartSetLiftDelta(S, P, arg); return `LoaderDartSetLiftDelta(${arg})`;
+    case 'lift': LoaderDartSetLift(S, P, !!arg); return `LoaderDartSetLift(${arg ? 'up' : 'down'})`;
+    case 'stopper': LoaderDartSetStopper(S, P, !!arg); return `LoaderDartSetStopper(${arg ? 'open' : 'lock'})`;
+    case 'safeHold': LoaderDartSetSafeHold(S, P); return 'LoaderDartSetSafeHold()';
+    case 'setAngle': LoaderDartSetAngle(S, P, arg.i, arg.v); return `LoaderDartSetAngle(SERVO_${arg.i + 1}, ${arg.v})`;
+    case 'setAll': LoaderDartSetAllAngle(S, P, arg); return `LoaderDartSetAllAngle(${arg})`;
+    case 'autoStart': AutoStart(S, P); return 'AutoStart()';
+    case 'autoFire': AutoFire(S, P); return 'AutoFire()';
+    case 'reinit': loaderInit(S, P); return 'LoaderDartInit() 重新初始化';
+    default: return null;
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { PLANT, TRACE_CH, TRACE_LEN, simCreate, simStep, simCommand, ScrewPosDeg, LiftAngle };
+
+</script>
+<script>
+(function () {
+'use strict';
+
+/* ================= 状态 ================= */
+var P = defaultParams();
+var S = null;
+var running = true;
+var speed = 1;
+var acc = 0;
+var lastTs = 0;
+var lastRender = 0;
+var lastLogSeq = 0;
+var flyT = -1e9;
+var scopeTab = 0;
+var paramRows = {};
+
+var $ = function (id) { return document.getElementById(id); };
+function fmt(v, d) { return Number(v).toFixed(d === undefined ? 1 : d); }
+
+function applyPlant() {
+  PARAM_META.forEach(function (m) { if (m.plant) PLANT[m.plant] = P[m.k]; });
+}
+
+function resetSim(keepLog) {
+  applyPlant();
+  var oldLog = (keepLog && S) ? S.log.slice() : [];
+  S = simCreate(P);
+  if (keepLog) {
+    S.log = oldLog.concat(S.log);
+    S.log.forEach(function (l, i) { l.seq = i + 1; });
+    S.logSeq = S.log.length;
+  }
+  var j = S.plant.jam;
+  j.screwAt = P.PLANT_JAM_SCREW_AT; j.screwArmed = P.PLANT_JAM_SCREW_AT > 0;
+  j.screwPersist = P.PLANT_JAM_SCREW_PERSIST > 0;
+  j.beltSide = P.PLANT_JAM_BELT_SIDE; j.beltAt = P.PLANT_JAM_BELT_AT;
+  lastLogSeq = 0;
+  flyT = -1e9;
+  syncControlsFromSim();
+  renderLog(true);
+  setResult(CMD_IDLE_TEXT, 'info');
+  lastCmdSeq = S.logSeq || 0;
+}
+
+/* ================= 参数列表 ================= */
+function buildParams() {
+  var host = $('paramList');
+  host.innerHTML = '';
+  PARAM_GROUPS.forEach(function (g) {
+    var items = PARAM_META.filter(function (m) { return m.g === g.id; });
+    if (!items.length) return;
+    var d = document.createElement('details');
+    d.className = 'pgroup';
+    if (g.id === 'lift' || g.id === 'belt' || g.id === 'screwcali') d.open = true;
+    var sum = document.createElement('summary');
+    sum.innerHTML = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg><span>' + g.title + '</span><small>' + g.sub + '</small>';
+    d.appendChild(sum);
+    var body = document.createElement('div');
+    body.className = 'body';
+    items.forEach(function (m) {
+      var row = document.createElement('div');
+      row.className = 'prow';
+      row.dataset.k = m.k;
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.innerHTML = m.k + (m.ph ? ' <span class="tag ph">★占位</span>' : '');
+      var rng = document.createElement('input');
+      rng.type = 'range'; rng.min = m.min; rng.max = m.max; rng.step = m.step; rng.value = P[m.k];
+      var val = document.createElement('div');
+      val.className = 'val';
+      var note = document.createElement('div');
+      note.className = 'note';
+      note.textContent = m.note;
+      row.appendChild(name); row.appendChild(rng); row.appendChild(val); row.appendChild(note);
+      body.appendChild(row);
+      paramRows[m.k] = { row: row, rng: rng, val: val, meta: m };
+      rng.addEventListener('input', function () {
+        P[m.k] = parseFloat(rng.value);
+        onParamChange(m);
+      });
+    });
+    d.appendChild(body);
+    host.appendChild(d);
+  });
+  refreshParamUI();
+}
+
+function refreshParamUI() {
+  Object.keys(paramRows).forEach(function (k) {
+    var r = paramRows[k], m = r.meta, v = P[k];
+    r.rng.value = v;
+    var dec = (m.step < 1) ? (m.step < 0.1 ? 3 : 2) : 0;
+    var changed = Math.abs(v - m.v) > 1e-9;
+    r.val.innerHTML = fmt(v, dec) + ' <span>' + (m.u || '') + '</span>' + (changed ? ' <span style="color:#3b82f6">·改</span>' : '');
+    r.row.style.background = changed ? '#f7faff' : '';
+  });
+}
+
+function onParamChange(m) {
+  deriveParams(P);
+  if (m.k === 'DART_LOADER_ONLY' || m.k === 'DART_AUTO_LOAD_ENABLE') { resetSim(true); }
+  else if (m.plant) { applyPlant(); }
+  else if (m.jam) { resetSim(true); }
+  else if (m.g === 'lift' || m.g === 'stopper') {
+    // 固件里 delta 范围只在 LoaderDartInit() 算一次 -> 改这些参数相当于重新上电初始化
+    LiftComputeDeltaRange(S, P);
+    var L = S.loader;
+    L.lift_delta_cur = clamp(L.lift_delta_cur, L.lift_delta_min, L.lift_delta_max);
+    L.lift_delta_target = clamp(L.lift_delta_target, L.lift_delta_min, L.lift_delta_max);
+    log(S, 'INFO', '[参数变更] 重新计算 delta 范围 [' + fmt(L.lift_delta_min, 0) + ', ' + fmt(L.lift_delta_max, 0) + ']（固件里只在初始化算一次）');
+  }
+  refreshParamUI();
+  renderTiming();
+  renderFindings();
+  renderCmdNotes();
+}
+
+/* ================= 时序预算 ================= */
+function renderTiming() {
+  var rows = [];
+  var p = P;
+  var beltCali = Math.abs(PLANT.beltPowerOn) / p.DART_BELT_CALI_SPEED_DPS + p.DART_CALI_START_GRACE_MS / 1000 + p.DART_CALI_STALL_MS / 1000;
+  var screwFeed = Math.min(p.DART_SCREW_CALI_SPEED_DPS, 4000);
+  var screwCali = PLANT.screwPowerOn / screwFeed + p.DART_SCREW_CALI_NOMOVE_TIMEOUT_MS / 1000 +
+    p.DART_SCREW_CALI_VERIFY_BACKOFF_DEG / p.DART_SCREW_CALI_BACKOFF_SPEED_DPS * 2 +
+    p.DART_SCREW_CALI_VERIFY_BACKOFF_DEG / screwFeed +
+    p.DART_SCREW_POS_MID_DEG / p.DART_SCREW_CALI_MID_SPEED_DPS;
+  var charge = (p.DART_BELT_CHARGE_DEG - p.DART_BELT_HOME_DEG) / p.DART_BELT_CHARGE_SPEED_DPS + 0.5;
+  var retract = (p.DART_BELT_CHARGE_DEG - p.DART_BELT_HOME_DEG) / p.DART_BELT_HOME_SPEED_DPS + 0.9;
+  var lift = Math.abs(p.DART_LOAD_LIFT_UP_DELTA_DEG - p.DART_LOAD_LIFT_DOWN_DELTA_DEG) / p.DART_LOAD_LIFT_RATE_DPS + p.DART_LOAD_LIFT_SETTLE_MS / 1000;
+  var stopper = Math.abs(p.DART_LOAD_STOPPER_OPEN_DEG - p.DART_LOAD_STOPPER_LOCK_DEG) / p.DART_LOAD_STOPPER_RATE_DPS * 2 + p.DART_LOAD_STOPPER_SETTLE_MS / 1000 + p.DART_LOAD_STOPPER_OPEN_MS / 1000;
+  var fire = (p.DART_SERVO_SETTLE_MS * 2 + p.DART_FIRE_DWELL_MS) / 1000;
+  var auto = lift * 2 + charge + retract + fire + p.DART_LOAD_HOOK_RELEASE_DEG / p.DART_LOAD_HOOK_SPEED_DPS + p.DART_LOAD_BACK_DELAY_MS / 1000 + p.DART_LOAD_HOOK_SETTLE_MS / 1000;
+  var m = S ? S.measure : {};
+  rows.push(['同步带校准', beltCali, m.cali_belt_ms ? m.cali_belt_ms / 1000 : null]);
+  rows.push(['丝杆校准', screwCali, m.screw_cali_ms ? m.screw_cali_ms / 1000 : null]);
+  rows.push(['储能拉拽', charge, m.charge_drive_ms ? m.charge_drive_ms / 1000 : null]);
+  rows.push(['回撤到释放位', retract, m.retract_ms ? m.retract_ms / 1000 : null]);
+  rows.push(['剪叉升降单程', lift, null]);
+  rows.push(['挡块放行+回锁', stopper, null]);
+  rows.push(['发射序列', fire, m.fire_ms ? m.fire_ms / 1000 : null]);
+  rows.push(['自动单发节拍', auto, null]);
+  var max = Math.max.apply(null, rows.map(function (r) { return Math.max(r[1], r[2] || 0); }));
+  var html = '';
+  rows.forEach(function (r) {
+    html += '<div class="bench"><span class="bench-label">' + r[0] + '</span><div class="bench-track"><div class="bench-fill" style="width:' +
+      Math.max(2, (r[1] / max) * 100).toFixed(1) + '%"></div></div><span class="bench-val">' + fmt(r[1], 2) + ' s</span></div>';
+    if (r[2] !== null && r[2] !== undefined) {
+      html += '<div class="bench" style="padding-top:0"><span class="bench-label" style="color:#7c7a72;font-size:11.5px">└ 上次实测</span><div class="bench-track"><div class="bench-fill" style="width:' +
+        Math.max(2, (r[2] / max) * 100).toFixed(1) + '%;background:#0f9d6e"></div></div><span class="bench-val" style="color:#0f9d6e">' + fmt(r[2], 2) + ' s</span></div>';
+    }
+  });
+  $('timing').innerHTML = html;
+}
+
+/* ================= 关键结论 ================= */
+function renderFindings() {
+  var out = [];
+  var L = S.loader;
+  if (P.DART_LOADER_ONLY) out.push(['warn', '<b>DART_LOADER_ONLY=1</b>：只跑 3 个装填舵机，同步带/丝杆/扳机/yaw 不注册、不出力矩，<b>不会自动校准</b>。']);
+  if (P.DART_LOADER_DEBUG_JOG) out.push(['warn', '<b>DART_LOADER_DEBUG_JOG=1</b>：每周期 <code>LoaderDartSetAngle(x/y)</code> 手动接管 CH2/CH3，<b>镜像升降斜坡被冻结</b>，SetLiftDelta 会被 x/y 覆盖。标定完改 0 才能测 P2。']);
+  if (Math.abs(P.DART_LOAD_LIFT_UP_DELTA_DEG - P.DART_LOAD_LIFT_DOWN_DELTA_DEG) < 0.5) out.push(['warn', '<b>UP_DELTA = DOWN_DELTA</b>（占位）：升降没有行程，过渡台不会动。']);
+  if (Math.abs(P.DART_LOAD_STOPPER_OPEN_DEG - P.DART_LOAD_STOPPER_LOCK_DEG) < 1) out.push(['warn', '<b>挡块 LOCK = OPEN</b>（占位）：挡块不会动，永远放不了弹。']);
+  if (P.DART_LOAD_LIFT_DIR_0 * P.DART_LOAD_LIFT_DIR_1 > 0) out.push(['err', '<b>DIR_0 与 DIR_1 同号</b>：两侧同时加/减 → 平台<b>只倾斜不升降</b>（对置机构必须一正一负）。']);
+  if (P.DART_LOAD_LIFT_DELTA_MAX_DEG <= 0) out.push(['warn', '<b>DELTA_MAX=0</b>（未标定）：delta 只按舵机 0~270° 兜底（当前 [' + fmt(L.lift_delta_min, 0) + ', ' + fmt(L.lift_delta_max, 0) + ']），可能把剪叉顶死。']);
+  if (L.lift_delta_min >= L.lift_delta_max) out.push(['err', '<b>delta 范围为空</b>：升降被锁死（配置自相矛盾）。']);
+  if (P.DART_SCREW_POS_MAX_DEG >= PLANT.screwTravel) out.push(['err', '<b>POS_MAX ≥ 丝杆可用行程</b>（' + PLANT.screwTravel + '°）：射力调节会顶到另一端限位；校准回中位也可能超时故障。']);
+  if (P.DART_BELT_CHARGE_DEG > PLANT.beltEnd) out.push(['warn', '<b>CHARGE_DEG > 机械末端</b>（' + PLANT.beltEnd + '°）：走「顶到机械末端」分支完成，误差 ' + fmt(P.DART_BELT_CHARGE_DEG - PLANT.beltEnd, 0) + '° 需小于 END_TOL（' + P.DART_BELT_END_TOL_DEG + '°）否则判故障。']);
+  if (P.DART_SCREW_CALI_MAX_OUT < PLANT.screwFric + PLANT.screwLoad0) out.push(['err', '<b>丝杆校准限流 ' + P.DART_SCREW_CALI_MAX_OUT + '</b> 小于摩擦+负载（约 ' + (PLANT.screwFric + PLANT.screwLoad0) + '）：顶不动 → 800ms 后走 NO_MOTION 分支（不直接认零点，转回退确认）。']);
+  if (P.DART_BELT_CALI_MAX_OUT < PLANT.beltFric[1]) out.push(['err', '<b>同步带校准限流 ' + P.DART_BELT_CALI_MAX_OUT + '</b> 小于摩擦（' + PLANT.beltFric[1] + '）：顶不动 → 堵转超时故障。']);
+  var engLo = P.DART_BELT_CHARGE_ENGAGE_POS_DEG - P.DART_BELT_CHARGE_ENGAGE_HALF_DEG;
+  var engHi = P.DART_BELT_CHARGE_ENGAGE_POS_DEG + P.DART_BELT_CHARGE_ENGAGE_HALF_DEG;
+  if (PLANT.engage < engLo || PLANT.engage > engHi) out.push(['err', '<b>咬合限速区 [' + fmt(engLo, 0) + ', ' + fmt(engHi, 0) + ']</b> 没罩住物理咬合点 ' + PLANT.engage + '°：推块会高速撞上滑台。']);
+  if (P.DART_SCREW_CALI_MAX_TRAVEL_DEG <= 0) out.push(['warn', '<b>CALI_MAX_TRAVEL=0</b>（占位）：给进行程不设上限，方向配反时只能靠 8s 超时发现。']);
+  if (!P.DART_AUTO_LOAD_ENABLE) out.push(['info', '<b>DART_AUTO_LOAD_ENABLE=0</b>：自动装填时序（规划）不参与，左开关走现有手动链路。']);
+  if (!out.length) out.push(['info', '当前配置没有明显冲突。']);
+  $('findings').innerHTML = out.map(function (o) {
+    var cls = o[0] === 'err' ? 'errbox' : (o[0] === 'warn' ? 'warnbox' : 'note-box');
+    return '<div class="' + cls + '" style="margin-bottom:8px">' + o[1] + '</div>';
+  }).join('');
+}
+
+/* ================= 指令矩阵 ================= */
+var MCOLS = ['IDLE', 'CALIBRATING', 'CHARGING', 'READY', 'FIRING', 'FAULT', '调试档', '失能'];
+var MROWS = [
+  { name: '校准', api: 'ShootDartSetCommand(DART_CMD_CALIBRATE)', act: function () { cmd('CALIBRATE'); },
+    cells: { IDLE: ['acc', '接受', 'StartCalibration()：同步带顶限位→回撤→丝杆四步→回中位'], CALIBRATING: ['rej', '忽略', 'state≠IDLE/FAULT'], CHARGING: ['rej', '忽略', '同上'], READY: ['rej', '忽略', '同上（须先发射）'], FIRING: ['rej', '忽略', '同上'], FAULT: ['acc', '接受', '从 FAULT 重校：会移动整个扳机，须先确认已卸压'], '调试档': ['rej', '忽略', 'debug.enabled → 拒绝一切命令'], '失能': ['na', '不运行', 'ShootDartTask 直接 return，命令不潜伏'] } },
+  { name: '储能', api: 'ShootDartSetCommand(DART_CMD_CHARGE)', act: function () { cmd('CHARGE'); },
+    cells: { IDLE: ['acc', '接受', '需 is_calibrated && !recovery_retract'], CALIBRATING: ['rej', '忽略', 'state≠IDLE'], CHARGING: ['rej', '忽略', '已在储能'], READY: ['rej', '忽略', '已储能'], FIRING: ['rej', '忽略', 'state≠IDLE'], FAULT: ['rej', '忽略', '须先重校'], '调试档': ['rej', '忽略', 'debug.enabled'], '失能': ['na', '不运行', '—'] } },
+  { name: '发射', api: 'ShootDartSetCommand(DART_CMD_FIRE)', act: function () { cmd('FIRE'); },
+    cells: { IDLE: ['rej', '忽略', 'state≠READY（未储能）'], CALIBRATING: ['rej', '忽略', '同上'], CHARGING: ['rej', '忽略', '储能中不能发射'], READY: ['acc', '接受', 'RELEASE→DWELL→RESET，只动舵机，带主动保持释放位'], FIRING: ['rej', '忽略', '已在发射'], FAULT: ['rej', '忽略', '须先重校'], '调试档': ['rej', '忽略', 'debug.enabled'], '失能': ['na', '不运行', '—'] } },
+  { name: '射力微调', api: 'ShootDartAdjustScrewPos()（右摇杆竖直）', act: function () { simCommand(S, P, 'adjScrew', 5); },
+    cells: { IDLE: ['acc', '生效', '零点有效才生效，钳到 [POS_MIN, POS_MAX]；零点无效时 1Hz 告警拒绝'], CALIBRATING: ['ign', 'return', 'state≠IDLE 直接返回'], CHARGING: ['ign', 'return', '同上'], READY: ['ign', 'return', '带载锁住平台 → 禁止动丝杆（防带载推棘爪）'], FIRING: ['ign', 'return', '同上'], FAULT: ['ign', 'return', '同上'], '调试档': ['na', '改为点动', '右摇杆竖直变成丝杆点动'], '失能': ['na', '不运行', '—'] } },
+  { name: '舵机增量', api: 'ShootDartAdjustServoAngle()（调试档右摇杆水平）', act: function () { simCommand(S, P, 'adjServo', 5); },
+    cells: { IDLE: ['acc', '生效', '仅 IDLE 生效，钳到舵机机械范围'], CALIBRATING: ['ign', 'return', '序列中舵机由状态机接管'], CHARGING: ['ign', 'return', '同上'], READY: ['ign', 'return', '同上'], FIRING: ['ign', 'return', '同上'], FAULT: ['ign', 'return', '同上'], '调试档': ['acc', '生效', '松手即停，防跳变误触发'], '失能': ['na', '不运行', '—'] } },
+  { name: '调试点动', api: 'ShootDartSetDebug()（右开关上档）', act: function () { setSwitch('swR', S.rc.swR === 'up' ? 'mid' : 'up'); },
+    cells: { IDLE: ['acc', '全部可动', '同步带 + 丝杆点动（虚拟位置目标）'], CALIBRATING: ['rej', '立即中止', '校准中止 → 零点全部作废，命令被拒'], CHARGING: ['rej', '立即中止', '储能中止 → recovery_retract，回撤完才允许点动'], READY: ['acc', '只动带', '丝杆保持射力位置（平台被锁住）'], FIRING: ['na', '不中止', 'FIRING 不在中止列表里'], FAULT: ['na', '—', 'FAULT 优先，保持位置'], '调试档': ['acc', '当前档', '—'], '失能': ['na', '不运行', '—'] } },
+  { name: '升降', api: 'LoaderDartSetLiftDelta() / SetLift()', act: function () { simCommand(S, P, 'liftDelta', P.DART_LOAD_LIFT_UP_DELTA_DEG); },
+    cells: { IDLE: ['acc', '生效', '钳到 [min,max]；退出手动接管时直接跳到镜像位姿（不斜坡）'], CALIBRATING: ['acc', '生效', 'loader 与 shoot 独立，互不影响'], CHARGING: ['acc', '生效', '同上'], READY: ['acc', '生效', '同上'], FIRING: ['acc', '生效', '同上'], FAULT: ['ign', '被覆盖', 'robot.c 在 FAULT 时每周期调 SafeHold（升降就地冻结）'], '调试档': ['acc', '生效', '调试档只影响 shoot'], '失能': ['ign', '被覆盖', '失能时 SafeHold：冻结当前 delta，PWM 保持不掉台'] } },
+  { name: '挡块', api: 'LoaderDartSetStopper()', act: function () { simCommand(S, P, 'stopper', true); },
+    cells: { IDLE: ['acc', '生效', 'OPEN/LOCK 独立角度斜坡，速率单独给'], CALIBRATING: ['acc', '生效', '同上'], CHARGING: ['acc', '生效', '同上'], READY: ['acc', '生效', '同上'], FIRING: ['acc', '生效', '同上'], FAULT: ['ign', '被覆盖', 'SafeHold → 挡块回锁止'], '调试档': ['acc', '生效', '—'], '失能': ['ign', '被覆盖', 'SafeHold → 挡块回锁止'] } },
+  { name: '手动接管', api: 'LoaderDartSetAngle() / SetAllAngle()', act: function () { simCommand(S, P, 'setAll', 135); },
+    cells: { IDLE: ['acc', '冻结斜坡', '冻结对应斜坡；给剪叉两路分别设角度 → 平台可能倾斜'], CALIBRATING: ['acc', '冻结斜坡', '同上'], CHARGING: ['acc', '冻结斜坡', '同上'], READY: ['acc', '冻结斜坡', '同上'], FIRING: ['acc', '冻结斜坡', '同上'], FAULT: ['acc', '冻结斜坡', 'SafeHold 不解除手动接管'], '调试档': ['acc', '冻结斜坡', 'DEBUG_JOG=1 时每周期自动接管'], '失能': ['acc', '冻结斜坡', 'PWM 保持输出'] } },
+];
+
+function buildMatrix() {
+  var t = $('matrixTbl');
+  var html = '<thead><tr><th style="min-width:190px">指令 / 接口</th>';
+  MCOLS.forEach(function (c) { html += '<th class="c" data-col="' + c + '" style="min-width:112px">' + c + '</th>'; });
+  html += '</tr></thead><tbody>';
+  MROWS.forEach(function (r, ri) {
+    html += '<tr><td><b>' + r.name + '</b><br><span class="mono" style="font-size:11px;color:#7c7a72">' + r.api + '</span></td>';
+    MCOLS.forEach(function (c) {
+      var cell = r.cells[c] || ['na', '—', ''];
+      html += '<td class="c click" data-row="' + ri + '" data-col="' + c + '"><div class="cell ' + cell[0] + '"><b>' + cell[1] + '</b>' + cell[2] + '</div></td>';
+    });
+    html += '</tr>';
+  });
+  html += '</tbody>';
+  t.innerHTML = html;
+  t.querySelectorAll('td.click').forEach(function (td) {
+    td.addEventListener('click', function () {
+      var r = MROWS[parseInt(td.dataset.row, 10)];
+      if (r && r.act) r.act();
+    });
+  });
+}
+
+function currentCol() {
+  if (!S.shoot) return '失能';
+  if (!S.shoot.enabled) return '失能';
+  if (S.shoot.dbg.enabled) return '调试档';
+  return S.shoot.state;
+}
+
+function updateMatrixHighlight() {
+  var col = currentCol();
+  document.querySelectorAll('#matrixTbl [data-col]').forEach(function (el) {
+    el.classList.toggle('cur', el.dataset.col === col);
+  });
+}
+
+/* ================= 指令下发 ================= */
+var lastCmdSeq = 0;
+var CMD_IDLE_TEXT = '最近指令：—（点任意按钮后这里会显示结果，或被忽略的原因）';
+function setResult(text, kind) {
+  var el = $('cmdResult');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'cmdres ' + (kind || 'info');
+}
+function kindOf(r) { return /拒绝|未初始化|忽略|未执行|无弹/.test(r || '') ? 'rej' : 'ok'; }
+/* 先记下当前日志序号再下发：之后出现的拒绝/忽略日志由 watchCmdResult() 顶到结果栏 */
+function runCmd(name, arg, label, kind) {
+  var before = S.logSeq || 0;
+  var r = simCommand(S, P, name, arg);
+  lastCmdSeq = before;
+  setResult(label || r || ('已下发 ' + name), kind || (r ? kindOf(r) : 'info'));
+  return r;
+}
+function watchCmdResult() {
+  var el = $('cmdResult');
+  if (!el || !S.log.length) return;
+  /* 往回找「本次指令之后」最新的一条拒绝/忽略日志：周期性调试日志会插在它后面，不能只看最后一条 */
+  for (var i = S.log.length - 1; i >= 0; i--) {
+    var l = S.log[i];
+    if (l.seq <= lastCmdSeq) break;
+    if (/ignored|被忽略|拒绝|未执行|未初始化|无弹|中止/.test(l.msg)) {
+      lastCmdSeq = l.seq;
+      el.textContent = '最新：' + l.msg;
+      el.className = 'cmdres rej';
+      return;
+    }
+  }
+}
+function liftHint() {
+  if (P.DART_LOADER_DEBUG_JOG) return '（DEBUG_JOG=1：x / y 覆盖，不会动）';
+  if (!P.DART_LOAD_LIFT_UP_DELTA_DEG && !P.DART_LOAD_LIFT_DOWN_DELTA_DEG) return '（delta 仍是占位 0，不会动）';
+  return '';
+}
+function stopperHint() {
+  return P.DART_LOAD_STOPPER_LOCK_DEG === P.DART_LOAD_STOPPER_OPEN_DEG ? '（LOCK = OPEN，不会动）' : '';
+}
+/* 装配模式提示 + 占位参数提示（参数变更后同步刷新） */
+function renderCmdNotes() {
+  var only = !!P.DART_LOADER_ONLY;
+  var sn = $('shootModeNote');
+  if (sn) sn.classList.toggle('hidden', !only);
+  document.querySelectorAll('[data-cmd], #btnAdjScrewP, #btnAdjScrewN, #btnAutoStart, #btnAutoFire')
+    .forEach(function (b) { b.classList.toggle('dim', only); });
+  var txt = '';
+  if (P.DART_LOADER_DEBUG_JOG) txt += 'DART_LOADER_DEBUG_JOG=1：x / y 每周期直接驱动 CH2/CH3，镜像升降斜坡被冻结（SetLiftDelta 会被 x / y 覆盖）。';
+  if (!P.DART_LOAD_LIFT_UP_DELTA_DEG && !P.DART_LOAD_LIFT_DOWN_DELTA_DEG) txt += ' 升降 UP / DOWN 的 delta 仍是占位 0，点了不会动。';
+  if (P.DART_LOAD_STOPPER_LOCK_DEG === P.DART_LOAD_STOPPER_OPEN_DEG) txt += ' 挡块 LOCK = OPEN（' + P.DART_LOAD_STOPPER_LOCK_DEG + '°），放行 / 锁止点了不会动。';
+  if (txt) txt += ' 点参数面板的「填入示例标定值」可演示。';
+  var ln = $('liftNote');
+  if (ln) { ln.textContent = txt; ln.classList.toggle('hidden', !txt); }
+}
+function cmd(c) {
+  if (P.DART_LOADER_ONLY) {
+    log(S, 'WARNING', '[dart] 指令 ' + c + ' 未执行：当前是装配模式（DART_LOADER_ONLY=1），同步带/丝杆未初始化');
+    runCmd('cmd', c, '未执行 ' + c + '：装配模式（LOADER_ONLY=1）下同步带/丝杆未初始化', 'rej');
+    return;
+  }
+  runCmd('cmd', c, '已下发 ' + c + '（是否执行见状态机与日志）');
+}
+function setSwitch(id, v) {
+  S.rc[id === 'swR' ? 'swR' : 'swL'] = v;
+  syncControlsFromSim();
+  if (P.DART_LOADER_ONLY) setResult('未执行：装配模式（LOADER_ONLY=1）下遥控开关不生效（robotStep 直接返回）', 'rej');
+  else setResult('已拨 ' + (id === 'swR' ? '右' : '左') + '开关到 ' + v + '（边沿命令见日志）', 'info');
+}
+function syncControlsFromSim() {
+  document.querySelectorAll('#swR button').forEach(function (b) { b.classList.toggle('on', b.dataset.v === S.rc.swR); });
+  document.querySelectorAll('#swL button').forEach(function (b) { b.classList.toggle('on', b.dataset.v === S.rc.swL); });
+  $('btnOnline').textContent = S.rc.online ? '遥控器在线' : '遥控器失联';
+  $('btnOnline').classList.toggle('on', !S.rc.online);
+  $('inpX').value = S.x; $('inpY').value = S.y;
+  $('lblD').textContent = fmt((S.x - S.y) / 2, 1);
+  $('btnFull').textContent = P.DART_LOADER_ONLY ? '切到全功能（=0）' : '切回装配模式（=1）';
+  $('loaderOnlyBanner').className = P.DART_LOADER_ONLY ? 'warnbox' : 'note-box';
+  $('bannerText').innerHTML = P.DART_LOADER_ONLY
+    ? '<b>当前 <span class="mono">DART_LOADER_ONLY = 1</span>（与固件一致）</b>：只初始化 3 个装填舵机（TIM1 CH2/3/4），同步带 / 丝杆 / 扳机舵机 / yaw 全部不注册、不出力矩，上电不会自动校准。'
+    : '<b>当前 <span class="mono">DART_LOADER_ONLY = 0</span>（全功能）</b>：同步带 / 丝杆 / 扳机舵机 / 装填舵机一起工作；右开关中档使能后会自动跑零位校准（同步带 + 丝杆）。<b>上电前必须确认已卸压</b>（平台未被扳机锁住、拉簧放松），否则带载顶扳机可能误释放。';
+  $('tagAuto').textContent = 'DART_AUTO_LOAD_ENABLE=' + P.DART_AUTO_LOAD_ENABLE;
+  renderCmdNotes();
+  $('tagAuto').className = 'tag ' + (P.DART_AUTO_LOAD_ENABLE ? 'acc' : 'ph');
+}
+
+/* ================= 摇杆 ================= */
+function bindPad(id, kx, ky) {
+  var el = $(id), dot = el.querySelector('.dot'), dragging = false;
+  function set(ev) {
+    var r = el.getBoundingClientRect();
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    var dx = (ev.clientX - cx) / (r.width / 2), dy = (ev.clientY - cy) / (r.height / 2);
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len > 1) { dx /= len; dy /= len; }
+    dot.style.transform = 'translate(' + (dx * 34) + 'px,' + (dy * 34) + 'px) translate(-50%,-50%)';
+    S.rc[kx] = dx * 660; S.rc[ky] = -dy * 660;
+  }
+  el.addEventListener('pointerdown', function (ev) { dragging = true; el.setPointerCapture(ev.pointerId); set(ev); });
+  el.addEventListener('pointermove', function (ev) { if (dragging) set(ev); });
+  function end() { dragging = false; dot.style.transform = 'translate(-50%,-50%)'; S.rc[kx] = 0; S.rc[ky] = 0; }
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}
+
+/* ================= 示波器 ================= */
+var SCOPE_TABS = [
+  { name: '同步带', ch: ['belt_pos', 'belt_v', 'belt_ff', 'belt_diff'] },
+  { name: '丝杆 / 扳机', ch: ['screw_pos', 'screw_spd', 'screw_cur', 'trig'] },
+  { name: '装填', ch: ['lift_delta', 'ch2', 'ch3', 'tilt', 'stopper'] },
+  { name: '状态 / 标志', ch: ['st_state', 'st_cali', 'st_charge', 'st_fire', 'st_auto'] },
+];
+var CH_LABEL = {};
+TRACE_CH.forEach(function (c) { CH_LABEL[c[0]] = c[1]; });
+
+function buildScopeTabs() {
+  var host = $('scopeTabs');
+  host.innerHTML = '';
+  SCOPE_TABS.forEach(function (t, i) {
+    var b = document.createElement('button');
+    b.className = 'sm' + (i === scopeTab ? ' on' : '');
+    b.textContent = t.name;
+    b.addEventListener('click', function () { scopeTab = i; buildScopeTabs(); });
+    host.appendChild(b);
+  });
+}
+
+function renderScope() {
+  var cv = $('scope'), ctx = cv.getContext('2d');
+  var W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  var chans = SCOPE_TABS[scopeTab].ch;
+  var rowH = H / chans.length;
+  var tr = S.trace, n = Math.min(tr.n, TRACE_LEN);
+  var padL = 132, padR = 8, padT = 6;
+  chans.forEach(function (name, idx) {
+    var buf = tr.buf[name];
+    var y0 = idx * rowH;
+    var plotH = rowH - 10;
+    var mn = Infinity, mx = -Infinity;
+    for (var i = 0; i < n; i++) { var v = buf[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    if (!isFinite(mn)) { mn = 0; mx = 1; }
+    if (mx - mn < 1e-6) { mx = mn + 1; mn = mn - 1; }
+    var pad = (mx - mn) * 0.08; mn -= pad; mx += pad;
+    ctx.strokeStyle = '#f1f1f5'; ctx.lineWidth = 1;
+    ctx.strokeRect(padL + 0.5, y0 + padT + 0.5, W - padL - padR - 1, plotH - 1);
+    ctx.beginPath();
+    for (var j = 0; j < n; j++) {
+      var idx2 = (tr.n - n + j) % TRACE_LEN;
+      var x = padL + (j / Math.max(1, TRACE_LEN - 1)) * (W - padL - padR);
+      var y = y0 + padT + plotH - ((buf[idx2] - mn) / (mx - mn)) * plotH;
+      if (j === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 1.6; ctx.stroke();
+    var cur = n > 0 ? buf[(tr.n - 1) % TRACE_LEN] : 0;
+    ctx.fillStyle = '#14171e'; ctx.font = '500 11.5px "JetBrains Mono",monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(CH_LABEL[name] || name, 8, y0 + padT + 12);
+    ctx.fillStyle = '#7c7a72';
+    ctx.fillText('max ' + fmt(mx, 1), 8, y0 + padT + 28);
+    ctx.fillText('min ' + fmt(mn, 1), 8, y0 + padT + 42);
+    ctx.fillStyle = '#3b82f6';
+    ctx.textAlign = 'right';
+    ctx.fillText(fmt(cur, 1), W - padR - 6, y0 + padT + 12);
+    ctx.textAlign = 'left';
+  });
+}
+
+/* ================= 日志 ================= */
+function renderLog(force) {
+  var host = $('log');
+  if (force) { host.innerHTML = ''; lastLogSeq = 0; }
+  var atBottom = host.scrollTop + host.clientHeight >= host.scrollHeight - 24;
+  for (var i = 0; i < S.log.length; i++) {
+    var l = S.log[i];
+    if (l.seq <= lastLogSeq) continue;
+    lastLogSeq = l.seq;
+    var d = document.createElement('div');
+    d.className = l.level;
+    d.innerHTML = '<span class="t">' + (l.t / 1000).toFixed(2) + 's</span>' + l.msg.replace(/</g, '&lt;');
+    host.appendChild(d);
+  }
+  while (host.childNodes.length > 400) host.removeChild(host.firstChild);
+  if (atBottom) host.scrollTop = host.scrollHeight;
+}
+
+/* ================= 机构视图 ================= */
+var X0 = 60, KK = 0.0135;
+function renderMech(now) {
+  var pl = S.plant, L = S.loader;
+  var p = pl.belt.p, c = pl.carriage.c;
+  var bx = X0 + p * KK, cx = X0 + (c + PLANT.engage) * KK;
+  $('gBlock').setAttribute('transform', 'translate(' + (bx - 22).toFixed(1) + ',0)');
+  $('gCarriage').setAttribute('transform', 'translate(' + cx.toFixed(1) + ',0)');
+  $('tBlock').textContent = fmt(p, 0) + '°';
+  $('carDart').setAttribute('opacity', pl.carriage.dart ? 1 : 0);
+  // 棘爪
+  var tx = X0 + (pl.carriage.latchC + PLANT.engage) * KK;
+  var caught = pl.trig.angle > (P.DART_SERVO_CATCH_DEG + P.DART_SERVO_RELEASE_DEG) / 2;
+  $('gTrigger').setAttribute('transform', 'translate(' + tx.toFixed(1) + ',268) rotate(' + (caught ? 0 : -62) + ')');
+  $('tTrig').textContent = '扳机 ' + fmt(pl.trig.angle, 0) + '° ' + (caught ? '卡位(棘爪挡住滑台)' : '释放');
+  // 拉簧
+  var sx0 = 44, sx1 = Math.max(sx0 + 10, cx), sy = 322, segs = 16, d = 'M' + sx0 + ',' + sy;
+  for (var i = 1; i <= segs; i++) {
+    var x = sx0 + (sx1 - sx0) * (i / segs);
+    var y = sy + ((i % 2 === 0) ? 6 : -6);
+    if (i === segs) y = sy;
+    d += ' L' + x.toFixed(1) + ',' + y.toFixed(1);
+  }
+  $('spring').setAttribute('d', d);
+  // 过渡台
+  var h = pl.lift.h, tilt = pl.lift.tilt;
+  var py = 180 - h * 1.8;
+  $('gPlatform').setAttribute('transform', 'translate(470,' + py.toFixed(1) + ') rotate(' + (tilt * 0.6).toFixed(2) + ')');
+  $('platDart').setAttribute('opacity', pl.platform.dart ? 1 : 0);
+  $('armA').setAttribute('y2', (py + 9).toFixed(1));
+  $('armB').setAttribute('y2', (py + 9).toFixed(1));
+  $('armPivot').setAttribute('cy', ((292 + py + 9) / 2).toFixed(1));
+  $('tLift').textContent = 'delta ' + fmt(L.lift_delta_cur, 1) + '° → 台面 ' + fmt(h, 0) + 'mm，倾斜 ' + fmt(tilt, 1) + '°';
+  // 挡块
+  var open = 0;
+  var dlt = Math.abs(P.DART_LOAD_STOPPER_OPEN_DEG - P.DART_LOAD_STOPPER_LOCK_DEG);
+  if (dlt > 1) open = clamp((pl.servo[2].angle - P.DART_LOAD_STOPPER_LOCK_DEG) / (P.DART_LOAD_STOPPER_OPEN_DEG - P.DART_LOAD_STOPPER_LOCK_DEG), 0, 1);
+  $('gStopper').setAttribute('transform', 'translate(300,88) rotate(' + (open * 78).toFixed(1) + ')');
+  $('tStopper').textContent = '挡块 ' + fmt(pl.servo[2].angle, 0) + '° ' + (open > 0.5 ? '放行' : '锁止');
+  // 储存轨道飞镖
+  var html = '';
+  for (var k = 0; k < pl.storage; k++) {
+    html += '<rect x="' + (312 + k * 84) + '" y="72" width="76" height="12" rx="6" fill="#f59e0b"/>';
+  }
+  $('gStorage').innerHTML = html;
+  // 丝杆力位
+  var fx = 120 + clamp(pl.screw.forceDeg / PLANT.screwTravel, 0, 1) * 280;
+  $('dotForce').setAttribute('cx', fx.toFixed(1));
+  $('tForce').textContent = '实际力位 ' + fmt(pl.screw.forceDeg, 0) + '° / 可用行程 ' + PLANT.screwTravel + '°';
+  // 出膛动画
+  var since = now - flyT;
+  if (since >= 0 && since < 420) {
+    var t = since / 420;
+    $('flyDart').setAttribute('x', (cx - t * (cx + 120)).toFixed(1));
+    $('flyDart').setAttribute('opacity', (1 - t * 0.6).toFixed(2));
+  } else {
+    $('flyDart').setAttribute('opacity', 0);
+  }
+  $('tEvent').textContent = since >= 0 && since < 900 ? '飞镖出膛' : '';
+  // 标签
+  $('tagBelt').textContent = '带 ' + fmt(p, 0) + '°';
+  $('tagScrew').textContent = '丝杆力位 ' + fmt(pl.screw.forceDeg, 0) + '°';
+  $('tagLift').textContent = '升降 ' + fmt(h, 0) + 'mm';
+  $('tagTilt').className = 'tag ' + (Math.abs(tilt) < 1 ? 'ok' : 'err');
+  $('tagTilt').textContent = '倾斜 ' + fmt(tilt, 1) + '°';
+  $('tagDarts').textContent = '滑台' + (pl.carriage.dart ? '有弹' : '空') + ' · 过渡台' + (pl.platform.dart ? '有弹' : '空') + ' · 储存 ' + pl.storage + ' · 已发 ' + pl.fired;
+  $('tagMechNote').textContent = S.shoot ? 'shoot 已初始化' : 'shoot 未初始化（LOADER_ONLY=1）';
+}
+
+/* ================= 状态面板 ================= */
+var STATE_STEPS = ['IDLE', 'CALIBRATING', 'CHARGING', 'READY', 'FIRING', 'FAULT'];
+var CALI_STEPS = [['BELT_DRIVE_TO_STOP', '带顶限位'], ['BELT_BACKOFF', '带回撤'], ['SCREW_DRIVE_TO_STOP', '丝杆顶零位'], ['SCREW_VERIFY_BACKOFF', '回退确认'], ['SCREW_VERIFY_DRIVE', '再顶确认'], ['SCREW_TO_MID', '回中位']];
+var CHARGE_STEPS = [['PREP_SCREW', '丝杆就位'], ['DRIVE', '拉拽储能'], ['RETRACT', '回撤']];
+var FIRE_STEPS = [['RELEASE', '释放'], ['DWELL', '保持'], ['RESET', '回卡位']];
+var AUTO_STEPS = [['WAIT', 'S0 待命'], ['S1', 'S1 下降+后拉'], ['S2', 'S2 勾镖'], ['S3', 'S3 上升'], ['S4', 'S4 后拉储能'], ['S5', 'S5 回撤'], ['S6', 'S6 就绪'], ['S7', 'S7 发射'], ['EMPTY', '无弹']];
+
+function buildSteps(host, list) {
+  host.innerHTML = '';
+  list.forEach(function (it) {
+    var s = document.createElement('span');
+    s.className = 'step';
+    s.dataset.k = Array.isArray(it) ? it[0] : it;
+    s.textContent = Array.isArray(it) ? it[1] : it;
+    host.appendChild(s);
+  });
+}
+
+function markSteps(host, cur, order) {
+  var idx = order.indexOf(cur);
+  host.querySelectorAll('.step').forEach(function (el, i) {
+    el.classList.toggle('on', el.dataset.k === cur);
+    el.classList.toggle('done', idx > i && el.dataset.k !== cur);
+    el.classList.toggle('bad', cur === 'FAULT' && el.dataset.k === 'FAULT');
+  });
+}
+
+function renderState() {
+  var sh = S.shoot, L = S.loader, pl = S.plant;
+  $('tagTime').textContent = 't = ' + (S.t / 1000).toFixed(2) + ' s';
+  $('tagMode').textContent = S.rc.online ? (S.rc.swR === 'down' ? '急停' : (S.rc.swR === 'up' ? '调试档' : '正常档')) : '遥控失联';
+  $('tagMode').className = 'tag ' + (S.rc.online && S.rc.swR !== 'down' ? 'ok' : 'err');
+  if (sh) {
+    $('tagState').textContent = 'shoot: ' + sh.state;
+    $('tagState').className = 'tag ' + (sh.state === 'FAULT' ? 'err' : (sh.state === 'READY' ? 'ok' : ''));
+    $('tagCali').textContent = 'is_calibrated=' + (sh.is_calibrated ? 1 : 0);
+    $('tagCali').className = 'tag ' + (sh.is_calibrated ? 'ok' : 'ph');
+    $('tagZero').textContent = '带零点' + (sh.belt.zero_valid ? '✓' : '✗') + ' 丝杆零点' + (sh.screw.zero_valid ? '✓' : '✗');
+    $('tagZero').className = 'tag ' + (sh.belt.zero_valid && sh.screw.zero_valid ? 'ok' : 'ph');
+  } else {
+    $('tagState').textContent = 'shoot: 未初始化';
+    $('tagState').className = 'tag ph';
+    $('tagCali').textContent = 'is_calibrated=—';
+    $('tagZero').textContent = '零点 —';
+  }
+  markSteps($('stState'), sh ? sh.state : '', STATE_STEPS);
+  markSteps($('stCali'), sh && sh.state === 'CALIBRATING' ? sh.cali.step : '', CALI_STEPS.map(function (x) { return x[0]; }));
+  markSteps($('stCharge'), sh && sh.state === 'CHARGING' ? sh.charge.step : '', CHARGE_STEPS.map(function (x) { return x[0]; }));
+  markSteps($('stFire'), sh && sh.state === 'FIRING' ? sh.fire.step : '', FIRE_STEPS.map(function (x) { return x[0]; }));
+  markSteps($('stAuto'), P.DART_AUTO_LOAD_ENABLE ? S.auto.step : 'OFF', AUTO_STEPS.map(function (x) { return x[0]; }));
+  var an = $('autoNote');
+  if (P.DART_AUTO_LOAD_ENABLE && S.auto.wait) { an.classList.remove('hidden'); an.innerHTML = '<b>当前：</b>' + S.auto.wait; }
+  else an.classList.add('hidden');
+
+  var kv = [];
+  if (sh) {
+    var b = sh.belt;
+    kv.push(['带 pos_rel（两侧平均）', fmt(0.5 * (b.pos_rel[0] + b.pos_rel[1]), 0) + ' °']);
+    kv.push(['带 v_common / 前馈', fmt(b.v_common, 0) + ' / ' + fmt(b.v_ff, 0) + ' °/s']);
+    kv.push(['两侧位置差 / 目标', fmt(b.pos_rel[0] - b.pos_rel[1], 0) + ' / ' + fmt(b.diff_ref, 0) + ' °']);
+    kv.push(['差模 u / 均张力 trim', fmt(b.sync_u, 0) + ' / ' + fmt(b.tension_trim, 0)]);
+    kv.push(['丝杆 pos_deg（固件）', sh.screw.zero_valid ? fmt(ScrewPosDeg(S, P), 1) + ' °' : '零点无效']);
+    kv.push(['丝杆实际力位（物理）', fmt(pl.screw.forceDeg, 1) + ' °']);
+    kv.push(['扳机舵机', fmt(sh.servo.angle, 0) + ' °']);
+    kv.push(['recovery_retract', sh.recovery_retract ? '1' : '0']);
+  }
+  kv.push(['CH2 / CH3 实际角', fmt(pl.servo[0].angle, 0) + ' / ' + fmt(pl.servo[1].angle, 0) + ' °']);
+  kv.push(['delta 当前 / 目标', fmt(L.lift_delta_cur, 1) + ' / ' + fmt(L.lift_delta_target, 1) + ' °']);
+  kv.push(['delta 范围', '[' + fmt(L.lift_delta_min, 0) + ', ' + fmt(L.lift_delta_max, 0) + ']']);
+  kv.push(['升降到位 / 手动接管', (L.lift_settled ? '是' : '否') + ' / ' + (L.lift_override ? '是' : '否')]);
+  kv.push(['挡块到位 / 手动接管', (L.stopper_settled ? '是' : '否') + ' / ' + (L.stopper_override ? '是' : '否')]);
+  kv.push(['滑台位置 / 棘爪', fmt(pl.carriage.c, 0) + ' / ' + fmt(pl.carriage.latchC, 0) + ' °']);
+  $('kv').innerHTML = kv.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('');
+  updateMatrixHighlight();
+}
+
+/* ================= 场景 ================= */
+var SCENARIOS = [
+  ['恢复默认', function () { P = defaultParams(); P.DART_LOADER_ONLY = 0; }],
+  ['假堵转（丝杆卡一下）', function () { P.PLANT_JAM_SCREW_AT = 40; P.PLANT_JAM_SCREW_PERSIST = 0; }],
+  ['真卡死（丝杆一直卡）', function () { P.PLANT_JAM_SCREW_AT = 40; P.PLANT_JAM_SCREW_PERSIST = 1; }],
+  ['丝杆方向配反', function () { P.DART_SCREW_CALI_DIRECTION = 1; }],
+  ['同步带单侧卡滞', function () { P.PLANT_JAM_BELT_SIDE = 1; P.PLANT_JAM_BELT_AT = 3000; }],
+  ['储能目标超机械末端', function () { P.DART_BELT_CHARGE_DEG = 50000; }],
+  ['带载上电（违反安全前置）', function () { P.PLANT_BELT_POWERON = 20000; }],
+  ['调试档上电（不自动校准）', function () { P.DART_LOADER_ONLY = 0; }, function () { S.rc.swR = 'up'; }],
+  ['射力上限超行程', function () { P.DART_SCREW_POS_MAX_DEG = 500; }],
+  ['示例标定值（升降/挡块）', function () { P.DART_LOADER_DEBUG_JOG = 0; P.DART_LOAD_LIFT_UP_DELTA_DEG = 25; P.DART_LOAD_LIFT_DOWN_DELTA_DEG = -25; P.DART_LOAD_LIFT_DELTA_MAX_DEG = 40; P.DART_LOAD_STOPPER_LOCK_DEG = 90; P.DART_LOAD_STOPPER_OPEN_DEG = 150; }],
+  ['自动装填全流程（规划）', function () { P.DART_AUTO_LOAD_ENABLE = 1; P.DART_LOADER_DEBUG_JOG = 0; P.DART_LOAD_LIFT_UP_DELTA_DEG = 25; P.DART_LOAD_LIFT_DOWN_DELTA_DEG = -25; P.DART_LOAD_LIFT_DELTA_MAX_DEG = 40; P.DART_LOAD_STOPPER_LOCK_DEG = 90; P.DART_LOAD_STOPPER_OPEN_DEG = 150; P.DART_LOADER_ONLY = 0; }],
+];
+
+function buildScenarios() {
+  var host = $('scenarios');
+  SCENARIOS.forEach(function (sc) {
+    var b = document.createElement('button');
+    b.className = 'sm';
+    b.textContent = sc[0];
+    b.addEventListener('click', function () {
+      P = defaultParams();
+      P.DART_LOADER_ONLY = 0;
+      sc[1](P);
+      deriveParams(P);
+      resetSim(false);
+      if (sc[2]) sc[2]();
+      syncControlsFromSim();
+      refreshParamUI();
+      renderTiming();
+      renderFindings();
+    });
+    host.appendChild(b);
+  });
+}
+
+/* ================= 主循环 ================= */
+function frame(ts) {
+  if (!lastTs) lastTs = ts;
+  var dtReal = Math.min(0.1, (ts - lastTs) / 1000);
+  lastTs = ts;
+  if (running) {
+    acc += dtReal * speed * 1000;
+    var steps = Math.floor(acc);
+    acc -= steps;
+    if (steps > 6000) steps = 6000;
+    for (var i = 0; i < steps; i++) {
+      simStep(S, P);
+      if (S.plant.carriage.launchedAt === S.t) flyT = performance.now();
+    }
+  }
+  if (ts - lastRender > 45) {
+    lastRender = ts;
+    renderState();
+    renderMech(ts);
+    renderScope();
+    renderLog(false);
+    watchCmdResult();
+    if (S.tick % 250 === 0) { renderTiming(); renderFindings(); renderCmdNotes(); }
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ================= 事件绑定 ================= */
+function bindUI() {
+  $('btnRun').addEventListener('click', function () {
+    running = !running;
+    $('btnRun').textContent = running ? '暂停' : '继续';
+    $('btnRun').classList.toggle('pri', running);
+  });
+  $('btnStep').addEventListener('click', function () {
+    running = false;
+    $('btnRun').textContent = '继续'; $('btnRun').classList.remove('pri');
+    for (var i = 0; i < 1; i++) simStep(S, P);
+  });
+  document.querySelectorAll('#speedSeg button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      speed = parseFloat(b.dataset.v);
+      document.querySelectorAll('#speedSeg button').forEach(function (x) { x.classList.toggle('on', x === b); });
+    });
+  });
+  $('btnReset').addEventListener('click', function () { resetSim(false); });
+  $('btnFull').addEventListener('click', function () {
+    P.DART_LOADER_ONLY = P.DART_LOADER_ONLY ? 0 : 1;
+    deriveParams(P);
+    resetSim(false);
+    refreshParamUI(); renderTiming(); renderFindings();
+  });
+  document.querySelectorAll('#swR button').forEach(function (b) {
+    b.addEventListener('click', function () { setSwitch('swR', b.dataset.v); });
+  });
+  document.querySelectorAll('#swL button').forEach(function (b) {
+    b.addEventListener('click', function () { setSwitch('swL', b.dataset.v); });
+  });
+  $('btnOnline').addEventListener('click', function () {
+    S.rc.online = !S.rc.online; syncControlsFromSim();
+    setResult(S.rc.online ? '遥控器恢复在线' : '遥控器失联：右开关无效 → 失能急停', S.rc.online ? 'info' : 'rej');
+  });
+  document.querySelectorAll('[data-cmd]').forEach(function (b) {
+    b.addEventListener('click', function () { cmd(b.dataset.cmd); });
+  });
+  $('btnAdjScrewP').addEventListener('click', function () { runCmd('adjScrew', 5); });
+  $('btnAdjScrewN').addEventListener('click', function () { runCmd('adjScrew', -5); });
+  $('btnLiftUp').addEventListener('click', function () { var h = liftHint(); runCmd('lift', true, '已下发 LoaderDartSetLift(up)' + h, h ? 'rej' : 'ok'); });
+  $('btnLiftDown').addEventListener('click', function () { var h = liftHint(); runCmd('lift', false, '已下发 LoaderDartSetLift(down)' + h, h ? 'rej' : 'ok'); });
+  $('btnStopOpen').addEventListener('click', function () { var h = stopperHint(); runCmd('stopper', true, '已下发 挡块放行' + h, h ? 'rej' : 'ok'); });
+  $('btnStopLock').addEventListener('click', function () { var h = stopperHint(); runCmd('stopper', false, '已下发 挡块锁止' + h, h ? 'rej' : 'ok'); });
+  $('btnSafeHold').addEventListener('click', function () { runCmd('safeHold', undefined, '已下发 LoaderDartSetSafeHold()'); });
+  $('btnSetDelta').addEventListener('click', function () { runCmd('liftDelta', parseFloat($('inpDelta').value) || 0); });
+  $('btnSetAll').addEventListener('click', function () { runCmd('setAll', 135); });
+  $('inpX').addEventListener('input', function () { S.x = parseFloat($('inpX').value) || 0; $('lblD').textContent = fmt((S.x - S.y) / 2, 1); });
+  $('inpY').addEventListener('input', function () { S.y = parseFloat($('inpY').value) || 0; $('lblD').textContent = fmt((S.x - S.y) / 2, 1); });
+  $('btnPair').addEventListener('click', function () {
+    var d = parseFloat($('inpDelta').value) || 0;
+    S.x = P.DART_LOAD_LIFT_CENTER_DEG + d;
+    S.y = P.DART_LOAD_LIFT_CENTER_DEG - d;
+    $('inpX').value = S.x; $('inpY').value = S.y;
+    $('lblD').textContent = fmt(d, 1);
+    setResult('已设置 x / y = ' + S.x + ' / ' + S.y + (P.DART_LOADER_DEBUG_JOG ? '（DEBUG_JOG=1：直接驱动 CH2/CH3）' : '（DEBUG_JOG=0：x / y 不生效）'), P.DART_LOADER_DEBUG_JOG ? 'ok' : 'rej');
+  });
+  $('btnAutoStart').addEventListener('click', function () { runCmd('autoStart', undefined, '已请求自动装填（时序器为规划 P3/P4，固件未实现）'); });
+  $('btnAutoFire').addEventListener('click', function () { runCmd('autoFire', undefined, '已请求自动装填发射'); });
+  $('btnClearLog').addEventListener('click', function () { S.log = []; lastLogSeq = 0; $('log').innerHTML = ''; });
+  $('paramSearch').addEventListener('input', function () {
+    var q = $('paramSearch').value.trim().toLowerCase();
+    Object.keys(paramRows).forEach(function (k) {
+      var r = paramRows[k];
+      var hit = !q || k.toLowerCase().indexOf(q) >= 0 || (r.meta.note || '').toLowerCase().indexOf(q) >= 0;
+      r.row.style.display = hit ? '' : 'none';
+    });
+    document.querySelectorAll('.pgroup').forEach(function (g) {
+      var any = Array.prototype.some.call(g.querySelectorAll('.prow'), function (r) { return r.style.display !== 'none'; });
+      g.style.display = any ? '' : 'none';
+      if (q && any) g.open = true;
+    });
+  });
+  $('btnResetParams').addEventListener('click', function () {
+    P = defaultParams();
+    deriveParams(P);
+    resetSim(false); refreshParamUI(); renderTiming(); renderFindings();
+  });
+  $('btnDemoCal').addEventListener('click', function () {
+    P.DART_LOADER_DEBUG_JOG = 0;
+    P.DART_LOAD_LIFT_UP_DELTA_DEG = 25; P.DART_LOAD_LIFT_DOWN_DELTA_DEG = -25;
+    P.DART_LOAD_LIFT_DELTA_MAX_DEG = 40;
+    P.DART_LOAD_STOPPER_LOCK_DEG = 90; P.DART_LOAD_STOPPER_OPEN_DEG = 150;
+    deriveParams(P);
+    resetSim(false); refreshParamUI(); renderTiming(); renderFindings();
+    log(S, 'WARNING', '[示例] 已填入示例标定值（升降 ±25°、挡块 90/150°、DEBUG_JOG=0）—— 仅用于演示，不是实机标定值');
+  });
+}
+
+/* ================= 启动 ================= */
+buildParams();
+buildMatrix();
+buildSteps($('stState'), STATE_STEPS);
+buildSteps($('stCali'), CALI_STEPS);
+buildSteps($('stCharge'), CHARGE_STEPS);
+buildSteps($('stFire'), FIRE_STEPS);
+buildSteps($('stAuto'), AUTO_STEPS);
+buildScopeTabs();
+buildScenarios();
+bindPad('padL', 'lx', 'ly');
+bindPad('padR', 'rx', 'ry');
+bindUI();
+resetSim(false);
+renderTiming();
+renderFindings();
+requestAnimationFrame(frame);
+})();
+
+</script>
+</body>
+</html>
