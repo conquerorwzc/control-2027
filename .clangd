@@ -4,7 +4,7 @@ CompileFlags:
     -Wextra
   ]
   CompilationDatabase: cmake-build-debug
-  
+
 Diagnostics:
   ClangTidy:
     Add: [
@@ -22,14 +22,17 @@ Diagnostics:
     CheckOptions:
       readability-identifier-naming.VariableCase: lower_case
       readability-identifier-naming.ProtectedMemberCase: lower_case
-      readability-identifier-naming.ProtectedMemberSuffix: _ 
+      readability-identifier-naming.ProtectedMemberSuffix: _
       readability-identifier-naming.PrivateMemberCase: lower_case
-      readability-identifier-naming.PrivateMemberSuffix: _ 
+      readability-identifier-naming.PrivateMemberSuffix: _
       readability-identifier-naming.PublicMemberCase: lower_case
       readability-identifier-naming.NamespaceCase: lower_case
-      readability-identifier-naming.EnumCase: CamelCase
-      readability-identifier-naming.ClassCase: CamelCase
-      readability-identifier-naming.StructCase: CamelCase
+      # 枚举常量用大写下划线(DART_STATE_IDLE / ROBOT_POWER_ON)
+      readability-identifier-naming.EnumConstantCase: UPPER_CASE
+      # 类型名允许带下划线后缀: RobotInstance / DartBelt_t / Robot_Mode_e / Motor_Init_Config_s
+      readability-identifier-naming.ClassCaseRegex: '^[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$'
+      readability-identifier-naming.StructCaseRegex: '^[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$'
+      readability-identifier-naming.TypedefCaseRegex: '^[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$'
       readability-identifier-naming.FunctionCase: CamelCase
       readability-identifier-naming.ClassMethodCase: CamelCase
       readability-identifier-naming.MethodCase: CamelCase
