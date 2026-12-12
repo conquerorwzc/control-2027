@@ -42,17 +42,19 @@
 #define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
 #define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
 
-// 双板通信：云台板发送 0x10，底盘板发送 0x11，走 CAN1。
-#define BOARD_TX_ID 0x10
-#define BOARD_RX_ID 0x11
+// 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
+// 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
+// （0x12 是大 Pitch 的 Master 反馈 ID，原来的角度高速报文正好撞上它）。
+#define BOARD_TX_ID 0x210
+#define BOARD_RX_ID 0x211
 // 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
 #define BOARD_COMM_PERIOD_MS 10.0f
 
 /* 角度高速报文（独立 ID，走同一条 CAN1）：只带大 Yaw 关节角 + 小 Yaw 偏角，
  * 500 Hz（2 ms）单独发送，用来压低底盘算 offset_angle 的延时。
  * 4B 净荷 + 4B 帧头尾 = 8B，一帧 CAN 发完；主报文保持 100 Hz 不变。 */
-#define BOARD_ANGLE_TX_ID 0x12
-#define BOARD_ANGLE_RX_ID 0x13
+#define BOARD_ANGLE_TX_ID 0x212
+#define BOARD_ANGLE_RX_ID 0x213
 #define BOARD_ANGLE_PERIOD_MS 2.0f
 
 // DJI 驱动把反馈 rpm 转为 °/s，速度目标也必须乘以 6。
@@ -274,7 +276,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .tx_id = 0x04, // 联合运行保留原硬件 CAN ID，避免反馈与拨弹盘重叠。
                     .rx_id = 0x14,
                 },
-            .tx_period_ms = 5,  // 大 Yaw 降到 200 Hz，给 CAN1 让出带宽
+            .tx_period_ms = 2,  // 大 Yaw 500 Hz（原为给 CAN1 让带宽降到 200 Hz，见 2f0009b）
             .controller_param_init_config =
                 {
 //TODO：大YAW参数目前无法确认这是12/11极限版本

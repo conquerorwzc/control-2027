@@ -371,8 +371,8 @@ static Chassis_Init_Config_s chassis_init_config = {
 #define BOARD_RX_ID 0x219
 #else
 // 接收板配置
-#define BOARD_TX_ID 0x11
-#define BOARD_RX_ID 0x10
+#define BOARD_TX_ID 0x211
+#define BOARD_RX_ID 0x210
 #endif
 
 static CANComm_Init_Config_s comm_config = {
@@ -396,8 +396,8 @@ static CANComm_Init_Config_s angle_comm_config = {
   .daemon_count = 100,   // 100 * 10ms = 1s
   .can_config = {
     .can_handle = &hcan3,
-    .tx_id = 0x13,
-    .rx_id = 0x12,
+    .tx_id = 0x213,
+    .rx_id = 0x212,
     .id = NULL
   }
 };
