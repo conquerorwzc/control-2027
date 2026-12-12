@@ -14,13 +14,13 @@
 - 订阅者：获取消息的对象。订阅者在订阅了某个话题之后，可以通过接口获得该话题的消息。
 - 话题（topic）：用于区分消息来源的对象。可以将一个话题看作一刊杂志，不同的发布者会将文章汇集到杂志上，而订阅者选择订阅一种杂志，然后就可以获取所有写在杂志上的文章。
 
-Message Center不同应用间进行消息传递的中介，它的存在可以在相当大的程度上解耦不同的app，使得不同的应用之间**不存在包含关系**，让代码的自由度更大，将不同模块之间的关系降为**松耦合**。在以往，如果一个.c文件中的数据需要被其他任务/源文件共享，那么其他模块应该要包含前者的头文件，且头文件中应当存在获取该模块数据的接口（即函数，一般是返回数据指针或直接返回数据，**强烈建议不要使用全局变量**）；但现在，不同的应用之间完全隔离，他们不需要了解彼此的存在，而是只能看见一个**消息中心**以及一些**话题**。
+`message_center` 是可选的发布订阅模块，适合多个订阅者分别获取同一份最新状态。由机器人层直接传递数据的组件无需注册话题。参见 [应用层通信机制](../../UserApp/APP层应用编写指引.md)。
 
 需要被共享的消息，将会被**发布者**（publisher）发送到消息中心；要获取消息，则由**订阅者**（subscriber）从消息中心根据订阅的话题获取。在这之前，发布者要在消息中心完成**注册**，将自己要发布的消息类型和话题名称提交到消息中心；订阅者同样要先在消息中心完成订阅，将自己要接收的消息类型和话题名称提交到订阅中心。消息中心会根据**话题名称**，把订阅者绑定到发布相同名称的发布者上。
 
 > 为了节省空间，数据结构上采用了链表+循环数组模拟队列的方式。C没有哈希表，因此让发布者保存所有订阅者的地址（实际上只保存首地址，然后通过链表访问所有订阅者）。
 
-Message Center对外提供了四个接口，所有原本要进行信息交互的应用都应该包含`message_center.h`，并在初始化的时候进行注册。
+选用发布订阅的应用包含 `message_center.h`，在初始化时注册相应话题。以下四个接口用于注册和收发。
 
 ## 代码结构
 
@@ -37,7 +37,7 @@ Publisher_t* PubRegister(char* name,uint8_t data_len);
 
 uint8_t SubGetMessage(Subscriber_t* sub,void* data_ptr);
 
-void PubPushMessage(Publisher_t* pub,void* data_ptr);
+uint8_t PubPushMessage(Publisher_t* pub,void* data_ptr);
 ```
 
 ### 订阅者
@@ -62,23 +62,23 @@ my_sub=SubRegister("event_name",sizeof(float));
 ### 可修改的宏
 
 ```c
-#define MAX_EVENT_NAME_LEN  32  //最大的话题名长度,每个话题都由字符串来命名
+#define MAX_TOPIC_NAME_LEN  32  //最大的话题名长度,每个话题都由字符串来命名
 #define QUEUE_SIZE 1            //消息队列的长度
 ```
 
-修改第一个可以扩大话题名长度，第二个确定消息队列的长度，数量越大可以保存的消息越多。
+`CheckName()` 要求话题名的字节数严格小于 `MAX_TOPIC_NAME_LEN`，当前最多 31 字节。`QUEUE_SIZE` 为 1 时，新消息覆盖未读旧值。需要逐条处理的事件不能依赖这一队列。
 
 ## 私有函数和定义
 
 ```c
 static Publisher_t message_center = {
-    .event_name = "Message_Manager",
+    .topic_name = "Message_Manager",
     .first_subs = NULL,
-    .next_event_node = NULL};
+    .next_topic_node = NULL};
 
 static void CheckName(char* name)
 {
-    if(strnlen(name,MAX_EVENT_NAME_LEN+1)>=MAX_EVENT_NAME_LEN)
+    if(strnlen(name,MAX_TOPIC_NAME_LEN+1)>=MAX_TOPIC_NAME_LEN)
     {
         while (1); // 进入这里说明话题名超出长度限制
     }
@@ -103,7 +103,7 @@ static void CheckName(char* name)
 
 > 对于电控程序目前的情况，不存在多个publisher向同一个话题推送消息的情况。
 
-**对于相同话题，其消息长度必须相同**。发布者和订阅者在注册时都会传入消息长度，用`sizof(your_data)`获取。应当保证不同的模块在进行交互式，使用相同的数据长度。
+**同一话题的发布者和订阅者应使用相同的消息类型。** 注册时传入 `sizeof(your_data)`，长度须能用 `uint8_t` 表示。长度相同不能证明字段布局一致。
 
 ### 发布者和订阅者注册的流程
 

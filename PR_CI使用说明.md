@@ -1,6 +1,6 @@
-# control-2026 协作开发指南
+# control-2027 协作开发指南
 
-本文面向 `control-2026` 的开发者，说明如何提交 Pull Request（PR）、使用仓库 CI、调用 Codex 进行 AI 代码审查和修改，以及安全地合并代码。
+本文面向 `control-2027` 的开发者，说明如何提交 Pull Request（PR）、使用仓库 CI、调用 Codex 进行 AI 代码审查和修改，以及安全地合并代码。
 
 ## 1. 功能概览
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Pull Request | 将开发分支推送到 GitHub 后创建 PR | 集中展示变更、讨论、审查和合并代码 |
 | 分层审查 CI | PR 创建、更新、重新打开或转为 Ready for review | 根据修改目录添加标签，并邀请对应审查人 |
-| 本机 `master` 自动更新 | GitHub 上配置的目标分支发生 push | 自托管 Runner 安全地快进本机 `master` 引用 |
+| 后台同步本地分支 | `AUTO_PULL_BRANCH` 指定的分支发生 push | 自托管 Runner 创建或快进对应的本地分支引用 |
 | Codex AI 审查 | 在 PR 中评论 `@codex review`，或开启自动审查 | 检查代码并在 PR 中给出审查意见 |
 | Codex AI 修改 | 在 PR 中通过 `@codex` 描述修改任务 | 修复审查问题或合并冲突，并将提交推送回 PR 分支 |
 
@@ -19,8 +19,8 @@
 ### 2.1 获取仓库
 
 ```powershell
-git clone https://github.com/conquerorwzc/control-2026.git
-cd control-2026
+git clone https://github.com/conquerorwzc/control-2027.git
+cd control-2027
 ```
 
 已有仓库时先确认远端：
@@ -32,7 +32,7 @@ git remote -v
 `origin` 应指向：
 
 ```text
-https://github.com/conquerorwzc/control-2026.git
+https://github.com/conquerorwzc/control-2027.git
 ```
 
 ### 2.2 可选：安装 GitHub CLI
@@ -52,13 +52,13 @@ gh auth status
 
 ## 3. 标准开发流程
 
-### 3.1 从最新 `master` 创建开发分支
+### 3.1 从最新 `dev` 创建开发分支
 
-不要直接在 `master` 上开发或向其强制推送。
+`dev` 是集成分支，日常功能和机器人改动通过 PR 合入 `dev`。`master` 用于稳定版本。不要直接在这两个分支上开发或向其强制推送。
 
 ```powershell
-git switch master
-git pull --ff-only origin master
+git switch dev
+git pull --ff-only origin dev
 git switch -c <开发分支名>
 ```
 
@@ -78,22 +78,22 @@ git commit -m "<type>: <简要说明>"
 git push -u origin <开发分支名>
 ```
 
-不要提交本地构建输出、IDE 缓存或临时文件。提交前确认 `.gitignore` 已正确排除这些内容。
+提交和 PR 标题采用 `<type>: <简要说明>`。需要解释取舍时可在提交正文补充。不要提交构建产物、IDE 缓存和临时文件。本机专用忽略项写入 `.git/info/exclude`，团队共享的忽略规则写入 `.gitignore`。
 
 ### 3.3 创建 PR
 
 在 GitHub 的 **Pull requests → New pull request** 中选择：
 
-- base：`master`
-- compare：开发分支
+- base 选择 `dev`
+- compare 选择自己的开发分支
 
 也可以使用 GitHub CLI：
 
 ```powershell
-gh pr create --base master --head <开发分支名> --fill
+gh pr create --base dev --head <开发分支名> --fill
 ```
 
-PR 描述至少应包含：
+使用 `--fill` 后仍需检查 PR 描述并补全以下三项。未执行的检查请注明原因。
 
 ```md
 ## 修改内容
@@ -112,11 +112,11 @@ PR 描述至少应包含：
 - [ ] 已完成实机测试，或明确标注“未进行实机测试”
 ```
 
-尚未完成的 PR 应创建为 Draft；准备接受审查后再点击 **Ready for review**。
+尚未完成的 PR 应创建为 Draft，准备接受审查后再点击 **Ready for review**。
 
 ## 4. PR 分层审查 CI
 
-工作流文件：`.github/workflows/assign-layer-reviewers.yml`。
+[分层审查工作流](.github/workflows/assign-layer-reviewers.yml) 负责分配标签和审查人。它与后台同步工作流均不编译固件，构建结果需单独验证。
 
 非 Draft PR 创建、更新、重新打开或转为 Ready for review 时，CI 会根据改动路径自动处理：
 
@@ -127,9 +127,9 @@ PR 描述至少应包含：
 | `UserApp/**` | `area:userapp` | UserApp 审查人 |
 | 其他路径 | `area:other` | 默认审查人 |
 
-一个 PR 修改多个区域时，会同时添加多个标签并邀请对应审查人。PR 作者不会被邀请审查自己的 PR。
+一个 PR 涉及多个区域时，工作流会添加相应的多个标签，并按配置邀请审查人。PR 作者不会被邀请审查自己的 PR。
 
-在 PR 的 **Checks** 页面或仓库的 [Actions 页面](https://github.com/conquerorwzc/control-2026/actions)可以查看运行结果。
+在 PR 的 **Checks** 页面或仓库的 [Actions 页面](https://github.com/conquerorwzc/control-2027/actions)可以查看运行结果。
 
 > 审查人名单由仓库管理员通过 Actions Variables 配置。管理员设置方法见 `.github/CI_SETUP.md`。
 
@@ -137,7 +137,7 @@ PR 描述至少应包含：
 
 ### 5.1 首次使用前
 
-仓库管理员需要在 [Codex Code Review 设置](https://chatgpt.com/codex/settings/code-review)中连接 GitHub，并授权 `conquerorwzc/control-2026`。（已完成）
+仓库管理员需要在 [Codex Code Review 设置](https://chatgpt.com/codex/settings/code-review)中连接 GitHub，并授权 `conquerorwzc/control-2027`。
 
 如果设置页面搜索仓库后仍显示“无存储库”，说明 GitHub App 尚未获得该仓库权限，需要重新配置连接器或 GitHub App 的 Repository access。
 
@@ -159,7 +159,7 @@ Codex 正常收到任务后，通常会先对评论添加反应，随后发布 R
 
 ### 5.3 自动审查
 
-管理员可以在 Codex Code Review 设置中开启自动审查(已开)。开启后，新建 PR 会自动触发审查；已经存在的 PR 通常仍应通过 `@codex review` 手动触发。
+管理员可以在 Codex Code Review 设置中开启自动审查。开启后，新建 PR 会自动触发审查；已经存在的 PR 通常仍应通过 `@codex review` 手动触发。
 
 Codex 审查会消耗 Codex 使用额度。可在 [Codex Usage](https://chatgpt.com/codex/settings/usage)查看使用情况；如不希望套餐额度耗尽后继续消耗额外 credits，应关闭额度超限使用或自动充值。
 
@@ -175,12 +175,12 @@ Codex 审查会消耗 Codex 使用额度。可在 [Codex Usage](https://chatgpt.
 
 如果有多条问题，建议明确优先级或逐条处理，不要只写“全部修复”而不说明行为边界。
 
-### 6.2 解决与 `master` 的合并冲突
+### 6.2 解决与 `dev` 的合并冲突
 
 当 PR 显示 **Merge conflicts** 时，可以在 PR 中评论：
 
 ```text
-@codex resolve the merge conflicts with master. Preserve the intended behavior of this branch, run the available build checks, and push the conflict-resolution commit to this pull request.
+@codex resolve the merge conflicts with dev. Preserve the intended behavior of this branch, run the available build checks, and push the conflict-resolution commit to this pull request.
 ```
 
 Codex 需要对仓库具有写入权限，才能把修复提交推送到 PR 分支。完成后必须再次检查 **Files changed**、构建结果和关键控制逻辑。
@@ -190,12 +190,14 @@ Codex 需要对仓库具有写入权限，才能把修复提交推送到 PR 分�
 ```powershell
 git fetch origin
 git switch <开发分支名>
-git merge origin/master
+git merge origin/dev
 # 解决冲突并完成验证
 git add <已解决的文件>
 git commit
 git push origin <开发分支名>
-```共享开发分支优先使用 `merge`。除非团队已经协调，否则不要通过 `rebase` 后强制推送来重写其他开发者的提交历史。
+```
+
+共享开发分支优先使用 `merge`。不要通过 `rebase` 后强制推送来重写共享历史。
 
 ## 7. 合并 PR
 
@@ -205,8 +207,8 @@ git push origin <开发分支名>
 - 没有未解决的 Merge conflicts；
 - 必要的 CI Checks 已通过；
 - 人工审查和 Codex 审查中的阻塞问题已处理；
-- 已完成本地编译，并清楚标注实机测试状态；
-- PR 的 base 确实是 `master`。
+- 固件改动已完成本地编译、检查警告并注明实机测试状态。纯文档改动说明文档检查结果和未执行的检查。
+- 日常开发 PR 的 base 确实是 `dev`。
 
 确认无误后，可以在 GitHub 点击 **Merge pull request**，或使用：
 
@@ -216,33 +218,32 @@ gh pr merge <PR编号> --merge
 
 也可以明确要求本地 Codex 在检查上述条件后执行 `gh pr merge`。最终合并是远程写操作，必须给出明确的 PR 编号和授权；AI 审查或解决冲突不会自动等同于最终合并 PR。
 
-## 8. 本机 `master` 自动更新 CI
+## 8. 后台同步本地分支
 
-工作流文件：`.github/workflows/auto-pull.yml`。
+[后台同步工作流](.github/workflows/auto-pull.yml) 的目标由 `AUTO_PULL_BRANCH` 独立指定。PR 的目标分支不会改变这个配置。
 
-当 GitHub 上配置的目标分支（通常为 `master`）出现新 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 会：
+变量为空时跳过。目标分支发生 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 执行以下操作。
 
 1. 检查目标目录和 `origin` 是否属于本仓库；
 2. 获取远程目标分支；
-3. 确认本地分支能够安全地 fast-forward；
-4. 更新本地 `master` 引用。
+3. 本地目标分支不存在时创建引用，已存在时仅允许快进。
 
 它不会：
 
 - 切换当前工作分支；
 - 修改开发者当前工作区文件；
 - 修改暂存区或未提交内容；
-- 自动把最新 `master` 合入开发分支；
+- 自动把目标分支合入开发分支；
 - 在本地和远程分叉时覆盖本地提交。
 
-如果任意 worktree 正在检出 `master`、本地与远程已经分叉，或发现并发 Git 操作，工作流会安全失败并要求人工处理。
+如果任意 worktree 正在检出目标分支、本地与远程已经分叉，或发现并发 Git 操作，工作流会安全失败并要求人工处理。
 
-因此，开发分支仍需定期同步 `master`：
+无论后台同步配置如何，长期开发分支仍需定期合入 `dev`。
 
 ```powershell
 git fetch origin
 git switch <开发分支名>
-git merge origin/master
+git merge origin/dev
 ```
 
 管理员关于自托管 Runner、`AUTO_PULL_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
@@ -264,13 +265,13 @@ git merge origin/master
 4. 检查 Codex 使用额度；
 5. 授权是在评论之后补充的，应重新发送一条新评论。
 
-### 自动更新 `master` 失败
+### 后台同步失败
 
 1. 打开 Actions 中的 `Auto update local master ref` 日志；
 2. 确认自托管 Runner 在线并具有 `Windows` 和 `auto-pull` 标签；
-3. 确认 `AUTO_PULL_PATH` 和 `AUTO_PULL_BRANCH` 正确；
-4. 确认没有 worktree 正在检出 `master`；
-5. 如果本地 `master` 已分叉，人工确认并处理本地提交，不要强制覆盖。
+3. 确认 `AUTO_PULL_PATH`、`AUTO_PULL_BRANCH` 及目标仓库的 `origin` 地址正确。仓库更名后需核对地址中的仓库名。
+4. 确认没有 worktree 正在检出目标分支。
+5. 如果本地目标分支已分叉，人工确认并处理本地提交，不要强制覆盖。
 
 ### 如何停止审查
 

@@ -8,7 +8,7 @@
 - 根配置默认使用 `stm32-f4`。先读 `UserApp/robot/<type>/robot.cmake`，它可以按 `BOARD_TYPE` 改选 `stm32-h7`。核对配置输出中的 `Robot type`、`MCU type` 和 `Hardware/<MCU_TYPE>/<MCU_TYPE>.cmake` 选用的链接脚本。
 - 板型宏 `ONE_BOARD`、`CHASSIS_BOARD`、`GIMBAL_BOARD` 只能启用一个。检查 `robot_config.h` 和 CMake 编译定义，避免重复配置。条件编译以实际目标为准，核对 `compile_commands.json` 中的 `STM32F407xx`、`STM32H723xx` 等宏，别假定自动定义了 `ROBOT_TYPE_<name>`。
 
-在仓库根目录使用 CMake 3.16+、Ninja 和 `arm-none-eabi-gcc` 交叉编译 C11。按需选择构建类型。
+在仓库根目录使用 CMake 3.16+、Ninja 和 `arm-none-eabi-gcc` 交叉编译 C11。日常开发默认用 Debug，`cmake-build-debug` 与 `.clangd` 的编译数据库路径一致。验证部署性能或体积时另建 Release 目录。
 
 ```sh
 cmake -S . -B cmake-build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -26,11 +26,13 @@ cmake --build build/release
 - [Modules](Modules/module.md) 提供驱动和通用功能。沿用配置结构体初始化实例，后续操作传实例指针。
 - [UserApp](UserApp/application.md) 组织应用。`UserApp/components/` 放可复用子系统。`UserApp/robot/<type>/` 的 `robot.cmake` 选择组件和源码，`robot.h` 定义实例和接口，`robot.c` 实现 `RobotInit()` 和 `RobotTask()`，`robot_config.h` 集中管理硬件参数、CAN ID 和 PID 配置。
 
-遵循 [APP 层应用编写指引](UserApp/APP层应用编写指引.md)。**并列应用之间必须通过 [message_center](Modules/message_center/message_center.c) 发布订阅，禁止相互包含头文件或用共享全局变量传递消息。**
+组件在自己的头文件中定义 `*_Init_Config_s`，机器人层在 `robot_config.h` 中填写参数，由 `RobotInit()` 传给组件。实例只保存运行期需要的值。确需长期引用只读配置时，确认其生命周期覆盖所有使用者，不保留临时配置的地址。
 
-- `PubRegister` 和 `SubRegister` 使用相同的话题名和消息类型，长度传 `sizeof`，须能用 `uint8_t` 表示。话题名须短于 32 字节。按 [头文件](Modules/message_center/message_center.h) 规划最多 12 个话题，注册函数未强制检查总数。
+遵循 [APP 层应用编写指引](UserApp/APP层应用编写指引.md)。**并列组件不得相互包含头文件或用共享全局变量传递消息。** 默认由 `robot.c` 持有实例，按调用顺序通过公开接口传递命令和反馈。需要按话题分发最新状态时，可选用 [message_center](Modules/message_center/message_center.md)。
+
+- 选用消息中心时，`PubRegister` 和 `SubRegister` 使用相同的话题名和消息类型，长度传 `sizeof`，须能用 `uint8_t` 表示。话题名须短于 32 字节。按 [头文件](Modules/message_center/message_center.h) 规划最多 12 个话题，注册函数未强制检查总数。
 - `PubPushMessage` 向各订阅者推送。当前队列深度为 1，新消息会覆盖未读旧消息。`SubGetMessage` 返回 1 才有新值，返回 0 时不能把旧数据当作新反馈。
-- 跨板 CAN 通信核对两端的 ID、载荷布局及总线负载。通信结构体使用 `#pragma pack(1)`，定义后立即用 `#pragma pack()` 恢复对齐。
+- 跨板 CAN 通信核对两端的 ID、载荷布局及总线负载。CAN 通信结构体使用 `#pragma pack(1)`，定义后立即用 `#pragma pack()` 恢复对齐。
 
 ## 命名与格式
 
@@ -72,6 +74,12 @@ cmake --build build/release
 
 ## 提交与 PR
 
-按 [PR 协作指南](PR_CI使用说明.md) 第 3.2、3.3 节操作。核对目标分支，只提交本次任务相关文件，排除构建产物、IDE 缓存和临时文件。提交和 PR 标题采用 `<type>: <简要说明>`，例如 `docs: 更新构建指引`，不用方括号前缀。
+日常开发从最新的 `dev` 创建分支，机器人和功能 PR 默认合入 `dev`。`master` 用于稳定版本。同步共享开发分支时，先 `git fetch origin`，再在开发分支上 `git merge origin/dev`。不要变基后强推共享历史。
+
+按 [PR 协作指南](PR_CI使用说明.md) 第 3.2、3.3 节操作。核对目标分支，只提交本次任务相关文件，排除构建产物、IDE 缓存和临时文件。本机专用忽略项写入 `.git/info/exclude`，团队通用规则才写入 `.gitignore`。
+
+提交和 PR 标题采用 `<type>: <简要说明>`，例如 `docs: 更新构建指引`，不用方括号前缀。必要时在提交正文说明原因或兼容性影响。
 
 PR 描述包含 **修改内容**（改了什么及原因）、**影响范围**（机器人、模块或硬件）、**验证情况**（构建目标、编译警告及实机测试）。明确列出未执行的检查。合并前核对差异、冲突、必要检查和阻塞审查意见。
+
+[分层审查](.github/workflows/assign-layer-reviewers.yml) 按非草稿 PR 的改动路径分配标签和审查人。[后台同步](.github/workflows/auto-pull.yml) 只更新 `AUTO_PULL_BRANCH` 指定的本地分支引用，不会把 `dev` 合入当前分支。两项工作流均不编译固件，配置见 [CI 说明](.github/CI_SETUP.md)。
