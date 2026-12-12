@@ -1,143 +1,30 @@
-# AGENTS.md — control-2026
+# 写容易接手的代码
 
-## Build
+让下一个人知道一条规则在哪里改，改坏了会有什么表现。按任务选用下面的判断，小改动直接做，无需输出整套流程。
 
-Cross-compile for STM32 (arm-none-eabi-gcc, C11, CMake 3.16+). Ninja recommended.
+## 动手前，找一个能区分对错的例子
 
-```bash
-cmake -DbuildType=Release -G Ninja -B cmake-build-debug-stm32
-cmake --build cmake-build-debug-stm32
-```
+- 新功能先找一个真实用法，沿用项目里相近的做法。加接口、依赖或配置前，先看现有机制缺哪项能力。
+- 修 Bug 时尽量先复现，沿实际调用链找出结果第一次偏离预期的位置。优先修正那里的规则。一次检验一个猜想，失败就撤掉自己为它加的试验代码，再根据证据调整方向。
+- 纯重构先确认要保持的行为，包括错误返回、调用顺序和副作用。发现旧缺陷单独指出，别借重构改变行为。
+- 只要求审查时不改文件。按影响列出位置、触发条件、后果和最小修正。没有实质问题可以直说。
 
-Outputs: `.elf`, `.hex`, `.bin` in the build directory.
+## 判断哪些代码值得保留
 
-### Selecting robot and MCU
+**删掉这层，复杂性去了哪里？** 如果调用者得自己记住单位换算、资源释放或执行顺序，保留封装，哪怕只有一个调用者。纯转发且没有承担接口约定时可以内联。合并相似代码前，想一个需要改其中一处的需求。如果另一处应当保持不动，就让它们分开。
 
-Edit `CMakeLists.txt` (lines 23–37). Uncomment exactly one `MCU_TYPE` and one `ROBOT_TYPE`:
+**这个状态记住了什么？** 能从同一份稳定输入直接得到的值，通常无需另存标志。若两个时刻输入相同、正确动作却因历史不同而不同，就需要保留这段历史。查清谁写、谁读、何时复位，再合并或删除。
 
-```cmake
-set(MCU_TYPE "stm32-f4")           # or stm32-h7
-set(ROBOT_TYPE "sentry_omni_chassis")  # ~13 options listed in comments
-```
+**这个判断拦住哪条失败路径？** 新增前找出可达的失败，删除前确认谁已保证条件成立、保证何时失效。看调用方和测试，别凭变量名猜输入范围。初始化失败仍能进入主循环时，不能直接删掉运行期检查。需要修复时，先让初始化失败进入明确的故障处理路径。保留对外部输入、运行期故障和物理限位的必要检查。
 
-- `MCU_TYPE` picks the toolchain cmake (`Hardware/<type>/<type>.cmake`) and linker script.
-- `ROBOT_TYPE` sets the `ROBOT_TYPE_<name>` preprocessor define and includes the robot's `robot.cmake` from `UserApp/robot/<type>/`.
+**这段代码让读者少猜了什么？** 用项目现有名称和明确的单位。用局部变量写清中间含义，别为少几行压成嵌套表达式。注释留给原因、边界和容易被破坏的约定，删掉本次引入的逐行复述。
 
-### Build types
+## 涉及时序或硬件时
 
-| Type | Flags | Notes |
-|------|-------|-------|
-| Release | `-Ofast` | |
-| RelWithDebInfo | `-Ofast -g` | |
-| MinSizeRel | `-Os` | |
-| Debug | `-Og -g -gdwarf-2` | Adds `-DESC_DEBUG` |
+核对实际编译目标、任务与中断、数据所有权。按时间顺序看一遍正常、失败和恢复路径。相同调用处在不同阶段可能承担不同职责，例如 DMA 接收前后各一次的缓存维护。区分本周期无需更新、更新失败和数据已过期。不要靠任意延时、重试或放宽阈值掩盖原因。
 
-## Architecture
+## 交付前
 
-### Layers (bottom-up)
-
-- **Hardware/** — MCU-specific: CMSIS, HAL, FreeRTOS port, linker scripts, startup. Per-MCU subdirectory.
-- **Bsp/** — On-chip peripheral wrappers (CAN, GPIO, SPI, USART, PWM, I2C, DWT, etc.). Init functions are named `XXXRegister()` (preferred) or `XXXInit()`.
-- **Modules/** — Functional modules (motor drivers, IMU, referee system, message_center, daemon, etc.).
-- **UserApp/** — Application layer: robot definitions and shared components.
-  - `UserApp/robot/<type>/` — Per-robot entry: `robot.c`, `robot.h`, `robot.cmake`, `robot_config.h`.
-  - `UserApp/components/` — Reusable subsystems: chassis, gimbal, shoot, gantry, grab.
-
-### Robot directory structure
-
-Each robot has these 4 files:
-- **`robot.cmake`** — Sets `CHASSIS_TYPE`, `GIMBAL_TYPE`, `SHOOT_TYPE` and declares sources. Included by root `CMakeLists.txt`.
-- **`robot.h`** — `RobotInstance` struct, enums, `RobotInit()` / `RobotTask()` declarations.
-- **`robot.c`** — Init and periodic control logic.
-- **`robot_config.h`** — All physical parameters, CAN IDs, PID constants, board type macro.
-
-### Instance-based design
-
-Almost every module follows this pattern:
-```c
-XXX_Init_Config_s config = { ... };
-XXXInstance* instance = XXXInit(&config);
-// All operations use the instance pointer
-XXXDoSomething(instance, ...);
-```
-
-### Pub-Sub message center (critical architecture rule)
-
-Inter-module communication **must** use the `message_center` module. Apps are NOT allowed to directly include each other.
-
-- `SubRegister(name, data_len)` → `Subscriber_t*`
-- `PubRegister(name, data_len)` → `Publisher_t*`
-- `SubGetMessage(sub, data_ptr)` — returns 0 (no new message) or 1
-- `PubPushMessage(pub, data_ptr)` — pushes to all subscribers
-
-Topics are C strings (max 32 chars). Max 12 topics, queue depth 1.
-
-### RTOS tasks
-
-Defined in `UserApp/os_task.c`:
-
-| Task | Priority | Stack | Freq | Function |
-|------|----------|-------|------|----------|
-| motor | BelowNormal | 256 | ~1kHz | `MotorControlTask()` |
-| daemon | Normal | 128 | 100Hz | `DaemonTask()` + `BuzzerTask()` |
-| robot | Normal | 1024 | ~1kHz | `RobotTask()` |
-| UI | Normal | 512 | — | `#if 0` disabled |
-
-Tasks use `DWT_GetTimeline_ms()` to measure latency; overruns logged with `LOGERROR`.
-
-### Board configuration
-
-Exactly one of these must be defined in `robot_config.h`:
-- `ONE_BOARD` — single MCU controls entire robot
-- `CHASSIS_BOARD` — chassis-side MCU
-- `GIMBAL_BOARD` — gimbal-side MCU
-
-Dual-board communication is via CAN (shared bus — watch out for ID conflicts and load).
-
-## Style & naming
-
-- `.clang-format`: Google style, 120 cols, 4-space indent, no tabs
-- `.clangd`: ClangTidy with `performance-*`, `modernize-*`, `clang-analyzer-*`, plus identifier naming rules.
-
-### Naming conventions (enforced by ClangTidy — different from typical C)
-
-| Element | Convention | Example |
-|---------|-----------|---------|
-| Functions, methods | `CamelCase` | `RobotInit()`, `PubPushMessage()` |
-| Structs, enums, classes | `CamelCase` | `RobotInstance`, `Robot_Mode_e` |
-| Variables, members | `lower_case` | `robot_mode`, `control_mode` |
-| Private/protected members | `lower_case` + `_` suffix | `data_`, `count_` |
-| Constants | `k` prefix + `CamelCase` | `kMaxSpeed` |
-| Namespaces | `lower_case` | |
-
-- Instance type names end with `Instance` or `_t`: `ChassisInstance`, `Subscriber_t`.
-- Init config structs end with `_Init_Config_s`.
-- Include guards: `#pragma once` preferred.
-- CAN communication structs MUST use `#pragma pack(1)` … `#pragma pack()`.
-
-## Conditional compilation patterns
-
-- `#ifdef ROBOT_TYPE_<NAME>` — robot-specific code paths
-- `#ifdef STM32F407xx` / `#elifdef STM32H7` — MCU-specific code
-- `#ifdef ONE_BOARD` / `#ifdef CHASSIS_BOARD` / `#ifdef GIMBAL_BOARD` — board configuration
-- `#ifdef ESC_DEBUG` — debug-only blocks
-- `#ifdef USE_DUAL_RC` / `#elifdef USE_DUAL_RC_NEW` — remote type
-- `#pragma message(...)` patters used for config-change warnings
-
-## Commit and PR style
-
-Follow [PR_CI使用说明.md](PR_CI使用说明.md), sections 3.2 and 3.3.
-
-- Commit subjects use `<type>: <简要说明>`, for example `fix: 恢复导航串口配置`. Do not use square-bracket prefixes such as `[fix]`.
-- Chinese descriptions are welcome. When generating PR titles, use the same `<type>: <简要说明>` format for consistency.
-- PR descriptions must include `修改内容` (what and why), `影响范围` (robots, modules, or hardware), and `验证情况` (build, warnings, and hardware test status). Clearly state any checks not performed.
-
-## Documentation
-
-Internal docs are per-layer `.md` files (mostly in Chinese):
-- `Bsp/bsp.md` — BSP layer design
-- `Modules/module.md` — Module layer notes
-- `UserApp/application.md` — Application layer architecture (52 lines, covers pub-sub model, task frequencies, dual-board setup)
-- `UserApp/APP层应用编写指引.md` — Chinese app dev guide (70 lines)
-
-No CI, no pre-commit hooks, no other instruction files exist.
+- 对照原始需求看本次差异。保护用户已有改动，只清理本次造成的冗余和明确要求整理的范围。现有实现已满足需求时，给出证据即可。
+- 选能发现这次改错的最小验证。修 Bug 用同一用例确认改前失败、改后通过，再检查一个最容易被误伤的相邻情况。重构前后对照相同用例。期望值取自规格、独立算例或可信记录，避免照抄被测算法或放宽断言。
+- 只报告证据支持的结论。区分静态阅读、编译、测试、仿真和实测。说明影响结果的假设和未验证项。
