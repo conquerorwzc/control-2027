@@ -48,6 +48,13 @@
 // 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
 #define BOARD_COMM_PERIOD_MS 10.0f
 
+/* 角度高速报文（独立 ID，走同一条 CAN1）：只带大 Yaw 关节角 + 小 Yaw 偏角，
+ * 500 Hz（2 ms）单独发送，用来压低底盘算 offset_angle 的延时。
+ * 4B 净荷 + 4B 帧头尾 = 8B，一帧 CAN 发完；主报文保持 100 Hz 不变。 */
+#define BOARD_ANGLE_TX_ID 0x12
+#define BOARD_ANGLE_RX_ID 0x13
+#define BOARD_ANGLE_PERIOD_MS 2.0f
+
 // DJI 驱动把反馈 rpm 转为 °/s，速度目标也必须乘以 6。
 #define FRICTION_SPEED_MIN_RPM 0.0f
 #define FRICTION_SPEED_MAX_RPM 16000.0f
@@ -88,7 +95,7 @@
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
 #define FRICTION_SPEED_MID_APS 55000.0f         //55000
-#define FRICTION_SPEED_UP_APS 15000.0f
+#define FRICTION_SPEED_UP_APS 500.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz，无需增加遥控档位。
 //遥控器方向
@@ -419,5 +426,18 @@ static CANInstance board_can_comm_data = {
         .IDE = CAN_ID_STD,
         .RTR = CAN_RTR_DATA,
         .DLC = 0x08,
+    },
+};
+
+// 角度高速报文：4 字节净荷，独立 ID，500 Hz 发送；接收方向暂不使用。
+static CANComm_Init_Config_s angle_comm_config = {
+    .recv_data_len = sizeof(GimbalAngleFast_s),
+    .send_data_len = sizeof(GimbalAngleFast_s),
+    .daemon_count = 100,  // 100 * 10ms = 1s 无数据判定离线
+    .can_config = {
+        .can_handle = &hcan1,
+        .tx_id = BOARD_ANGLE_TX_ID,
+        .rx_id = BOARD_ANGLE_RX_ID,
+        .id = NULL,
     },
 };

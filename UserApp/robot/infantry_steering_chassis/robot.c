@@ -20,6 +20,12 @@
 /* 跟随前馈增益：wz 指令 / (云台头部角速度 rad/s)。
  * 标定方法见下方 CalcFollowFeedforwardGain() 注释；先置 0（关闭），标定后再填。 */
 #define CHASSIS_FOLLOW_FF_GAIN 0.0f
+/* 小陀螺侧漂前馈增益：只在小陀螺(ROTATE)模式生效，vx_ff = -K * wz * vy。
+ * 物理：底盘自转角速度 wz 与四轮滚动角动量耦合(陀螺进动)产生稳态侧倾，进而稳态侧漂，
+ *       漂移量 ∝ wz × 前进速度，方向随自转方向反转(逆时针→左漂、顺时针→右漂)。
+ * 标定：先置 0 关闭；实测确认"逆时针左漂/顺时针右漂"后 K 取正，逐步加到直行不偏；
+ *       若漂移方向相反则 K 取负。量级参考：wz≈5000、vy≈40000 时 K≈1e-5 约等于前进速度 2% 的侧向补偿。 */
+#define CHASSIS_DRIFT_FF_GAIN 0.0000085f
 static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
@@ -33,6 +39,9 @@ static RC_ctrl_t *rc_data;  // 仅舵轮标定模式使用本地遥控器
 static float angle = 0;
 CANCommInstance *can_comm_instance = NULL;
 static const GimbalToChassis_s *rx = NULL;
+// 角度高速报文（500 Hz，独立 ID）；掉线时退回用主报文的字段。
+static CANCommInstance *angle_comm_instance = NULL;
+static const GimbalAngleFast_s *rx_angle_fast = NULL;
 static ChassisToGimbal_s tx;
 static float last_send = 0.0f;
 // static  DJIMotorInstance* debug_motor;
@@ -52,7 +61,14 @@ static void CalcOffsetAngle() {
   chassis_ctrl_cmd->big_yaw_lock_enable = rx->big_yaw_lock_enable;
   // 两种模式均以小 Yaw 当前枪口朝向为正向：大 Yaw 关节角 + 小 Yaw 相对中位偏角。
   // 锁大 Yaw 仅固定大 Yaw 电机，不把底盘的平移/跟随方向固定在小 Yaw 中位。
-  angle = (float)rx->gimbal_yaw_angle + (float)rx->small_yaw_delta_x10 * 0.1f;
+  // 优先用 500 Hz 的角度高速报文（0.1° 量化，延时 2 ms）；该链路掉线时退回主报文。
+  if (angle_comm_instance != NULL && CANCommIsOnline(angle_comm_instance)) {
+    CANCommGet(angle_comm_instance);
+    angle = (float)rx_angle_fast->gimbal_yaw_angle_x10 * 0.1f +
+            (float)rx_angle_fast->small_yaw_delta_x10 * 0.1f;
+  } else {
+    angle = (float)rx->gimbal_yaw_angle + (float)rx->small_yaw_delta_x10 * 0.1f;
+  }
   float delta = angle - YAW_ALIGN_DEG ;
   if (delta > 180.0f) {
     delta -= 360.0f;
@@ -123,6 +139,11 @@ static void DualBoardCtrlSet() {
       chassis_ctrl_cmd->wz +=
           CHASSIS_FOLLOW_FF_GAIN * ((float)rx->gimbal_yaw_rate_x100 * 0.01f);
     }
+  }
+  // 小陀螺侧漂前馈：补偿"自转 + 前进"耦合出的稳态侧漂，方向随自转方向反转。
+  // 只在小陀螺模式生效(其余模式 wz≈0，本就几乎无漂)。K 见宏 CHASSIS_DRIFT_FF_GAIN。
+  if (chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE) {
+    chassis_ctrl_cmd->vx += -CHASSIS_DRIFT_FF_GAIN * chassis_ctrl_cmd->wz * chassis_ctrl_cmd->vy;
   }
   chassis_ctrl_cmd->SuperCapBoost = rx->super_cap_boost;
 }
@@ -239,6 +260,9 @@ void RobotInit() {
   // 初始化CAN接收
   can_comm_instance = CANCommInit(&comm_config);
   rx = (const GimbalToChassis_s *)CANCommGet(can_comm_instance);
+  // 角度高速链路：4 字节、500 Hz，只用来算 offset_angle
+  angle_comm_instance = CANCommInit(&angle_comm_config);
+  rx_angle_fast = (const GimbalAngleFast_s *)CANCommGet(angle_comm_instance);
   robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
 
 #if RUDDER_CALIB_MODE

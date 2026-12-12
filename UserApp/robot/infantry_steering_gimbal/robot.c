@@ -14,6 +14,8 @@ static RobotInstance robot_instance;
 static RobotInstance *robot = &robot_instance;
 
 CANCommInstance *can_comm_instance = NULL;
+// 角度高速报文（大 Yaw 角 + 小 Yaw 偏角），500 Hz 独立发送。
+CANCommInstance *angle_comm_instance = NULL;
 // 底盘 -> 云台 的反向报文，CANCommGet() 拿到后一直有效。
 static const ChassisToGimbal_s *chassis_rx = NULL;
 static Int16ToBytes transmit_data;
@@ -336,6 +338,47 @@ static void BoardCommSend(void)
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }
 
+/**
+ * @brief 角度高速报文：只发"大 Yaw 关节角 + 小 Yaw 偏角"，500 Hz（BOARD_ANGLE_PERIOD_MS）。
+ *
+ * 底盘算 offset_angle 只依赖这两个量，单独走一帧 4 字节的报文可以把延时从
+ * 主报文的 10 ms 压到 2 ms；主报文仍按原周期发送，高速报文掉线时底盘退回用主报文。
+ * 角度统一用 0.1° 量化（主报文是 1°），顺带把量化噪声也降下来。
+ */
+static void AngleBoardCommSend(void)
+{
+    static float last_ms = -BOARD_ANGLE_PERIOD_MS;
+    if (angle_comm_instance == NULL || robot->gimbal == NULL)
+        return;
+
+    const float now_ms = DWT_GetTimeline_ms();
+    if (now_ms - last_ms < BOARD_ANGLE_PERIOD_MS)
+        return;
+    last_ms = now_ms;
+
+    float yaw_deg = 0.0f;
+    if (robot->gimbal->big_yaw_motor != NULL)
+    {
+        yaw_deg = robot->gimbal->big_yaw_motor->measure.total_angle * RAD_2_DEGREE;
+        yaw_deg = fmodf(yaw_deg, 360.0f);
+        if (yaw_deg < 0.0f)
+            yaw_deg += 360.0f;
+    }
+
+    float delta_x10 = 0.0f;
+    if (robot->gimbal->small_yaw_motor != NULL &&
+        DaemonIsOnline(robot->gimbal->small_yaw_motor->daemon))
+    {
+        delta_x10 = Delta_Yaw(robot->gimbal) * 10.0f;
+        delta_x10 = fmaxf(-32767.0f, fminf(32767.0f, delta_x10));
+    }
+
+    GimbalAngleFast_s fast;
+    fast.gimbal_yaw_angle_x10 = (uint16_t)(yaw_deg * 10.0f + 0.5f);
+    fast.small_yaw_delta_x10 = (int16_t)delta_x10;
+    CANCommSend(angle_comm_instance, (uint8_t *)&fast);
+}
+
 void RobotInit(void)
 {
     robot->robot_mode = ROBOT_POWER_OFF;
@@ -343,6 +386,7 @@ void RobotInit(void)
     robot->gimbal = GimbalInit(&gimbal_init_config);
     robot->shoot = ShootInit(&shoot_init_config);
     can_comm_instance = CANCommInit(&comm_config);
+    angle_comm_instance = CANCommInit(&angle_comm_config);
     // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
     chassis_rx = (const ChassisToGimbal_s *)CANCommGet(can_comm_instance);
     VofaInit();
@@ -366,6 +410,7 @@ void RobotTask(void)
     GimbalTask();
     ShootTask();
     BoardCommSend();
+    AngleBoardCommSend();
     VofaTick();
 }
 
