@@ -122,14 +122,24 @@ static Gimbal_Big_Pitch_Pose_e FoldHeadingPose(void)
                                                                      : GIMBAL_BIG_PITCH_VERTICAL;
 }
 
-// 大 Pitch 实测落在哪个姿态。两个容差都不在（正在运动 / 反馈未就绪）时沿用软件记录的 fold_pose。
-static Gimbal_Big_Pitch_Pose_e BigPitchMeasuredPose(void)
+// 失能期间大 Pitch 零力矩，姿态可能已经被重力或手动改变；用实测重新同步折叠状态机的
+// "当前稳定姿态"。否则重新使能后 fold_pose 过期，中档会误判"已经竖直"而跳过让位动作。
+static void SyncFoldPoseFromMeasurement(void)
 {
-    if (BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL))
-        return GIMBAL_BIG_PITCH_VERTICAL;
-    if (BigPitchNear(GIMBAL_BIG_PITCH_HORIZONTAL))
-        return GIMBAL_BIG_PITCH_HORIZONTAL;
-    return fold_pose;
+    const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
+    if (motor == NULL || !(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return;
+    const float mid_rad = 0.5f * (UP_ANGLE + DOWN_ANGLE);
+    fold_pose = motor->measure.total_angle < mid_rad ? GIMBAL_BIG_PITCH_VERTICAL
+                                                     : GIMBAL_BIG_PITCH_HORIZONTAL;
+}
+
+// 失能态统一复位：停止折叠流程，并用实测姿态重同步 fold_pose。
+static void ResetFoldWhenDisabled(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    fold_state = FOLD_IDLE;
+    gimbal_cmd->pitch_hold_active = 0;
+    SyncFoldPoseFromMeasurement();
 }
 
 // 每周期调用：want 是拨杆要求的姿态。IDLE 且与 fold_pose 不一致时启动同时折叠。
@@ -138,10 +148,6 @@ static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e wa
     const float now_ms = DWT_GetTimeline_ms();
 
     if (fold_state == FOLD_IDLE) {
-        // 软件记录的稳定姿态可能与实际不符（上电、云台失能期间、被手动掰过）：
-        // 以实测为准，否则"从失能直接切到直立档"会被误判成"已经在竖直"而不走折叠流程，
-        // 小 Pitch 不抬让位角、大 Pitch 直接抬起还可能刮到机构。
-        fold_pose = BigPitchMeasuredPose();
         if (want != fold_pose) {
             fold_state = (want == GIMBAL_BIG_PITCH_HORIZONTAL) ? FOLD_DOWN : FOLD_UP;
             fold_stage_start_ms = now_ms;
@@ -300,8 +306,7 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         UpdateBurstSelection(0, 0, 0);
         return;
@@ -312,8 +317,7 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         UpdateBurstSelection(0, 0, 0);
         return;
@@ -350,8 +354,7 @@ static void RemoteControlSet(void)
         shoot_cmd->shoot_mode = SHOOT_OFF;
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         UpdateBurstSelection(0, 0, 0);
         return;

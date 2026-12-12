@@ -73,18 +73,19 @@
 #define BIG_YAW_FRICTION_NM 0.25f
 #define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
 
-/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 ±limit。
+/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 [MIN, MAX]。
  * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
- *   软限位 —— 目标夹到 ±limit_deg；
- *   硬故障 —— 实测 IMU 角超过 limit_deg + margin_deg 时零力矩锁存，回到 ±limit_deg 内自动恢复。
+ *   软限位 —— 目标夹到 [MIN, MAX]；越界时目标按 2 rad/s 从实测位置移回窗口内，
+ *             电机保持使能，自动回位（不再越界即停机）。
+ *   堵转   —— 越界后 800 ms 仍没有向窗口内靠近才停机；停机 1.5 s 后自动重试，
+ *             失能/重新使能也会清掉锁存重新尝试。
  * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
  * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
- *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。
- * 窗口非对称：[MIN, MAX]，原值为对称的 ±45°。 */
+ *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。 */
 #define SMALL_PITCH_IMU_LIMIT_ENABLE 1
 #define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-10.0f)
 #define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
-#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f
+#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f  // 保留配置项，当前堵转判据不再使用
 
 // 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
 // 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
@@ -289,8 +290,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 1.8f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -300,7 +301,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.4f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
