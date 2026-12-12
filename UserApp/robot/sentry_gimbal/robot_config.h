@@ -398,6 +398,52 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
             .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
         },
+    // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时自动换上。
+    // 正常 PID 见上面 small_pitch_motor_config / big_pitch_motor_config。
+    .pitch_soft_pid_enable = 1,
+    .pitch_soft_speed_PID =
+        {
+            .Kp = 0.3f,              // N*m/(rad/s)
+            .Ki = 1.8f,              // N*m/rad
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 7.0f,
+            .IntegralLimit = 0.65f,
+            .Output_LPF_RC = 0.002f,
+            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
+        },
+    .pitch_soft_angle_PID =
+        {
+            .Kp = 0.4f,        // (rad/s)/deg
+            .Ki = 0.0f,
+            .Kd = 0.007f,
+            .DeadBand = 0.01f,  // deg
+            .MaxOut = 25.0f,    // rad/s
+            .IntegralLimit = 0.0f,
+            .Improve = PID_IMPROVE_NONE,
+        },
+    // 大 Pitch 软速度环与正常完全一致，只把位置环 50 -> 30（其余同正常那套）。
+    .big_pitch_soft_speed_PID =
+        {
+            .Kp = 0.7f,
+            .Ki = 3.2f,
+            .Kd = 0.0f,
+            .DeadBand = 0.0f,
+            .MaxOut = 7.0f,
+            .IntegralLimit = 3.0f,
+            .Output_LPF_RC = 0.0005f,
+            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
+        },
+    .big_pitch_soft_angle_PID =
+        {
+            .Kp = 30.0f,            // (rad/s)/rad，正常 50，软 30
+            .Ki = 0.1f,
+            .Kd = 0.005f,
+            .DeadBand = 0.001f,
+            .MaxOut = 25.0f,
+            .IntegralLimit = 5.0f,
+            .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
+        },
     .gravity_config =
         {
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项

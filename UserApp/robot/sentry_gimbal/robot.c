@@ -379,6 +379,8 @@ static void RemoteControlSet(void)
     UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
 
     const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+    // 双 PID：只有"折叠完成且大 Pitch 在竖直位"才用正常 PID，其余（折臂/让位过程）用软 PID。
+    gimbal_cmd->pitch_soft_pid = fold_ready ? 0 : 1;
 
     // 视觉跟踪：有目标 + 折叠到位就接管，不再看左拨杆。
     const uint8_t vision_track = has_target && fold_ready;

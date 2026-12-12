@@ -289,6 +289,7 @@ static void RemoteControlSet(void)
         // 否则会把让位中的小 Pitch 顶开。三步折叠由 UpdateFold() 维护。
         shoot_cmd->friction_mode = FRICTION_OFF;
         gimbal_cmd->burst_feedforward_enabled = 0;
+        gimbal_cmd->pitch_soft_pid = 1;  // 水平档 + 折叠过程都用软 PID
         UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_HORIZONTAL);
     }
     else
@@ -303,6 +304,8 @@ static void RemoteControlSet(void)
         // 平放档（右上）与折叠过程中都不跟踪：平放时 HoldPitchTargetLevel() 会把 pitch 钉 0，
         // 折叠期间 pitch 由状态机接管。
         const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+        // 双 PID：只有"折叠完成且大 Pitch 在竖直位"才用正常 PID，其余（折臂/让位过程）用软 PID。
+        gimbal_cmd->pitch_soft_pid = fold_ready ? 0 : 1;
         if (has_target && fold_ready)
         {
             // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：

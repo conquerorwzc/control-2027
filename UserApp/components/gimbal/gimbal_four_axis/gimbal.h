@@ -96,6 +96,10 @@ typedef struct {
     int8_t big_yaw_friction_dir;
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
+    // 1 = 大小 Pitch 都换用"软" PID（大 Pitch 不在竖直位：水平档或折叠过程中），
+    // 0 = 用初始化时配置的正常 PID。只有 pitch_soft_pid_enable = 1 时才生效。
+    // 由机器人层按折叠状态每周期给出：fold 到位且竖直 -> 0，其余（含折叠中）-> 1。
+    uint8_t pitch_soft_pid;
     // 视觉前馈：由机器人层每周期按视觉下发的目标运动填充，非视觉模式必须清 0。
     float yaw_vel_ff;    // 大 Yaw 速度环前馈，rad/s
     float pitch_vel_ff;  // 小 Pitch 速度环前馈，rad/s
@@ -209,6 +213,13 @@ typedef struct {
     BurstFeedforward_Init_Config_s burst_config;
     BigYawFrictionFeedforward_Init_Config_s big_yaw_friction_config;  // 大 Yaw 摩擦/突破前馈
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
+    // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时换上，
+    // 让让位、折臂这类动作柔和一些。enable = 0 时始终用上面 motor_config 里的 PID。
+    PID_Init_Config_s pitch_soft_speed_PID;        // 小 Pitch 软速度环：rad/s -> N*m
+    PID_Init_Config_s pitch_soft_angle_PID;        // 小 Pitch 软位置环：deg -> rad/s
+    PID_Init_Config_s big_pitch_soft_speed_PID;    // 大 Pitch 软速度环：rad/s -> N*m
+    PID_Init_Config_s big_pitch_soft_angle_PID;    // 大 Pitch 软位置环：rad -> rad/s
+    uint8_t pitch_soft_pid_enable;
 } Gimbal_Init_Config_s;
 
 typedef struct {
@@ -239,6 +250,17 @@ typedef struct {
     AxisLimit_State_e small_pitch_imu_hard_fault;
     AxisLimit_State_e small_pitch_hard_fault;
     AxisLimit_State_e big_pitch_hard_fault;
+    // 双 Pitch 双 PID：正常/软两套参数副本（Ozone 可在线改），active 表示当前生效的是软 PID。
+    PID_Init_Config_s small_pitch_normal_speed_PID;
+    PID_Init_Config_s small_pitch_normal_angle_PID;
+    PID_Init_Config_s small_pitch_soft_speed_PID;
+    PID_Init_Config_s small_pitch_soft_angle_PID;
+    PID_Init_Config_s big_pitch_normal_speed_PID;
+    PID_Init_Config_s big_pitch_normal_angle_PID;
+    PID_Init_Config_s big_pitch_soft_speed_PID;
+    PID_Init_Config_s big_pitch_soft_angle_PID;
+    uint8_t pitch_soft_pid_enable;
+    uint8_t pitch_soft_pid_active;
 } GimbalInstance;
 /**
  * @brief 初始化云台,会被RobotInit()调用

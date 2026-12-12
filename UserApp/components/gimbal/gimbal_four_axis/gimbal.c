@@ -1017,6 +1017,18 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->small_pitch_motor = DMMotorInit(small_pitch_config);
     DMMotorStop(gimbal->small_pitch_motor);
 
+    // 双 Pitch 双 PID：保存正常/软两套参数，上电默认用正常那套。
+    gimbal->small_pitch_normal_speed_PID = small_pitch_config->controller_param_init_config.speed_PID;
+    gimbal->small_pitch_normal_angle_PID = small_pitch_config->controller_param_init_config.angle_PID;
+    gimbal->big_pitch_normal_speed_PID = big_pitch_config->controller_param_init_config.speed_PID;
+    gimbal->big_pitch_normal_angle_PID = big_pitch_config->controller_param_init_config.angle_PID;
+    gimbal->small_pitch_soft_speed_PID = gimbal_init_config->pitch_soft_speed_PID;
+    gimbal->small_pitch_soft_angle_PID = gimbal_init_config->pitch_soft_angle_PID;
+    gimbal->big_pitch_soft_speed_PID = gimbal_init_config->big_pitch_soft_speed_PID;
+    gimbal->big_pitch_soft_angle_PID = gimbal_init_config->big_pitch_soft_angle_PID;
+    gimbal->pitch_soft_pid_enable = gimbal_init_config->pitch_soft_pid_enable;
+    gimbal->pitch_soft_pid_active = 0;
+
     // 重力+连发补偿前馈指针绑定；重力单独保留供原VOFA通道观察。
     // CURRENT_FEEDFORWARD 在速度 PID 后叠加 N*m；SPEED_FEEDFORWARD 的单位是 rad/s。
     gimbal->big_pitch_motor->motor_controller.current_feedforward_ptr =
@@ -1066,6 +1078,37 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     DMMotorStop(gimbal->small_yaw_motor);
 
     return gimbal;
+}
+
+/**
+ * @brief 双 Pitch 双 PID 切换：大 Pitch 在竖直位用正常 PID，水平档/折叠过程中用软 PID。
+ *
+ * 触发由机器人层给（gimbal_ctrl_cmd->pitch_soft_pid），这里只在值变化的那一拍
+ * 用 PIDSwitchConfig() 覆盖增益块——它只拷头部参数，保留 Iout / Last_Err / Last_Output，
+ * 所以切换瞬间不会因为积分清零而跳变。
+ */
+static void UpdatePitchPidMode(void)
+{
+    if (!gimbal->pitch_soft_pid_enable)
+        return;
+
+    const uint8_t want_soft = gimbal_ctrl_cmd->pitch_soft_pid ? 1U : 0U;
+    if (want_soft == gimbal->pitch_soft_pid_active)
+        return;
+
+    Motor_Controller_s *small = &gimbal->small_pitch_motor->motor_controller;
+    PIDSwitchConfig(&small->speed_PID,
+                    want_soft ? &gimbal->small_pitch_soft_speed_PID : &gimbal->small_pitch_normal_speed_PID);
+    PIDSwitchConfig(&small->angle_PID,
+                    want_soft ? &gimbal->small_pitch_soft_angle_PID : &gimbal->small_pitch_normal_angle_PID);
+
+    Motor_Controller_s *big = &gimbal->big_pitch_motor->motor_controller;
+    PIDSwitchConfig(&big->speed_PID,
+                    want_soft ? &gimbal->big_pitch_soft_speed_PID : &gimbal->big_pitch_normal_speed_PID);
+    PIDSwitchConfig(&big->angle_PID,
+                    want_soft ? &gimbal->big_pitch_soft_angle_PID : &gimbal->big_pitch_normal_angle_PID);
+
+    gimbal->pitch_soft_pid_active = want_soft;
 }
 
 void GimbalTask(void)
@@ -1144,6 +1187,8 @@ void GimbalTask(void)
     // 小轴角度反馈为 deg，速度反馈为 rad/s；角度 PID 的输出须按 rad/s 整定。
     if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK && (!use_virtual_yaw || gimbal->big_yaw_virtual_imu.valid))
         DMMotorSetPIDRef(gimbal->small_yaw_motor, small_yaw_target_deg);
+    // 双 PID：大 Pitch 不在竖直位（水平档/折叠过程中）时给两个 Pitch 轴换软 PID。
+    UpdatePitchPidMode();
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);
     UpdateBigPitch();
