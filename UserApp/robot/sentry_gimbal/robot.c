@@ -1,4 +1,4 @@
-﻿#include "robot.h"
+#include "robot.h"
 
 #include <math.h>
 
@@ -300,9 +300,7 @@ static void RemoteControlSet(void)
     gimbal_cmd->pitch_vel_ff = 0.0f;
     gimbal_cmd->yaw_acc_ff = 0.0f;
     gimbal_cmd->pitch_acc_ff = 0.0f;
-#if VISION_ENABLE
     VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
-#endif
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
@@ -565,11 +563,9 @@ void RobotInit(void)
     robot->rc_data = RemoteControlInit(&huart3);
     robot->gimbal = GimbalInit(&gimbal_init_config);
     robot->shoot = ShootInit(&shoot_init_config);
-#if VISION_ENABLE
     // 视觉通信走 USB(CDC)；INS_Init 内部有幂等保护，与 GimbalInit 共用同一个 IMU 实例。
     robot->vision_recv_data = VisionInit(&gimbal_init_config.imu_init_config);
     vision_recv_data = robot->vision_recv_data;
-#endif
     can_comm_instance = CANCommInit(&comm_config);
     angle_comm_instance = CANCommInit(&angle_comm_config);
     // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
@@ -591,9 +587,7 @@ void RobotCMDTask(void)
 
 void RobotTask(void)
 {
-#if VISION_ENABLE
     VisionSend();  // 每周期把姿态/弹速发给视觉，视觉据此算目标绝对角
-#endif
     RobotCMDTask();
     GimbalTask();
     ShootTask();

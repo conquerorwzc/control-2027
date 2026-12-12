@@ -7,6 +7,7 @@
 #include "daemon.h"
 #include "general_def.h"
 #include "robot_config.h"
+#include "user_lib.h"
 #include "vofa.h"
 
 
@@ -19,6 +20,18 @@ CANCommInstance *angle_comm_instance = NULL;
 // 底盘 -> 云台 的反向报文，CANCommGet() 拿到后一直有效。
 static const ChassisToGimbal_s *chassis_rx = NULL;
 static Int16ToBytes transmit_data;
+// 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
+static Vision_Receive_s *vision_recv_data = NULL;
+
+/* 视觉目标是否有效：任一字段非零即认为有目标。
+ * 上位机丢目标时应主动发全零帧——recv_data 在帧之间保持旧值，模块里没有超时清零。 */
+static uint8_t HasVisionTarget(const Vision_Receive_s *data)
+{
+    if (data == NULL)
+        return 0;
+    return (data->gimbal_receive.pitch != 0) || (data->gimbal_receive.yaw != 0) ||
+           (data->shoot_receive.fire_flag != 0);
+}
 
 //连发模式切换
 static uint8_t UpdateBurstSelection(uint8_t left, int16_t dial, uint8_t control_enabled)
@@ -202,6 +215,12 @@ static void RemoteControlSet(void)
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
+    // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
+    gimbal_cmd->yaw_vel_ff = 0.0f;
+    gimbal_cmd->pitch_vel_ff = 0.0f;
+    gimbal_cmd->yaw_acc_ff = 0.0f;
+    gimbal_cmd->pitch_acc_ff = 0.0f;
+    VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
@@ -242,9 +261,14 @@ static void RemoteControlSet(void)
     else
         load_period_ms = LOADER_STEP_PERIOD_MID_MS;
 
-    // 右中垂直、右上水平；两档均使能云台，右下关闭云台。
+    // 右中垂直、右上水平；两档均使能云台，右下 = 整车急停（发射也一起关）。
     if (!(switch_is_mid(right) || switch_is_up(right)))
     {
+        // 发射相关的写操作在前面的左拨杆分支里做过，这里必须显式覆盖回全关，
+        // 否则 左[中]/左[上] + 右[下] 会出现"车停着、摩擦轮还在转/拨盘还在打"。
+        shoot_cmd->shoot_mode = SHOOT_OFF;
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        shoot_cmd->load_mode = LOAD_STOP;
         ResetFoldWhenDisabled(gimbal_cmd);
         UpdateBurstSelection(0, 0, 0);
         return;
@@ -252,6 +276,9 @@ static void RemoteControlSet(void)
 
     robot->robot_mode = ROBOT_POWER_ON;
     gimbal_cmd->gimbal_mode = GIMBAL_ON;
+
+    // 视觉目标状态：任一字段非零即认为有目标。
+    const uint8_t has_target = HasVisionTarget(vision_recv_data);
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
@@ -271,8 +298,37 @@ static void RemoteControlSet(void)
         gimbal_cmd->burst_feedforward_enabled = UpdateBurstSelection(
             left, robot->rc_data[TEMP].rc.dial, 1);
         UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
-        if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+
+        // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
+        // 平放档（右上）与折叠过程中都不跟踪：平放时 HoldPitchTargetLevel() 会把 pitch 钉 0，
+        // 折叠期间 pitch 由状态机接管。
+        const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+        if (has_target && fold_ready)
+        {
+            // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
+            // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360
+            // 的回绕值会让大 Yaw 反向跨圈。
+            const float cur_yaw = gimbal_cmd->yaw;
+            gimbal_cmd->yaw = cur_yaw + wrap180(vision_recv_data->gimbal_receive.yaw - cur_yaw);
+            gimbal_cmd->pitch = vision_recv_data->gimbal_receive.pitch;
+            gimbal_cmd->yaw_vel_ff = VISION_VEL_FF_YAW * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
+            gimbal_cmd->pitch_vel_ff = VISION_VEL_FF_PITCH * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
+            gimbal_cmd->yaw_acc_ff = VISION_ACC_FF_YAW * vision_recv_data->gimbal_acc.yaw_acc;
+            gimbal_cmd->pitch_acc_ff = VISION_ACC_FF_PITCH * vision_recv_data->gimbal_acc.pitch_acc;
+            VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
+            gimbal_cmd->gimbal_mode = GIMBAL_VISION;
+
+            // 视觉开火：左[上] 武装时 fire_flag 直接触发连发；其余情况保留拨轮选出的手动节拍。
+            if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
+            {
+                shoot_cmd->load_mode = LOAD_BURSTFIRE;
+                gimbal_cmd->burst_feedforward_enabled = 1;
+            }
+        }
+        else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+        {
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+        }
     }
 }
 
@@ -402,6 +458,9 @@ void RobotInit(void)
     robot->rc_data = RemoteControlInit(&huart3);
     robot->gimbal = GimbalInit(&gimbal_init_config);
     robot->shoot = ShootInit(&shoot_init_config);
+    // 视觉通信走 USB(CDC)；INS_Init 内部有幂等保护，与 GimbalInit 共用同一个 IMU 实例。
+    robot->vision_recv_data = VisionInit(&gimbal_init_config.imu_init_config);
+    vision_recv_data = robot->vision_recv_data;
     can_comm_instance = CANCommInit(&comm_config);
     angle_comm_instance = CANCommInit(&angle_comm_config);
     // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
@@ -423,6 +482,7 @@ void RobotCMDTask(void)
 
 void RobotTask(void)
 {
+    VisionSend();  // 每周期把姿态/弹速发给视觉，视觉据此算目标绝对角
     RobotCMDTask();
     GimbalTask();
     ShootTask();

@@ -12,13 +12,6 @@
 #error "Select exactly one board type."
 #endif
 
-/* 视觉（自瞄）总开关。
- * 1 = 初始化视觉通信并接收目标角（绝对角），直立档 + 左[中]/[上] 时交给视觉跟踪；
- * 0 = 整段关闭，不初始化、不发送、不接收。
- * 注意：没有接视觉小电脑时建议置 0——视觉 daemon 的离线回调会以 100 Hz（DaemonTask 频率）
- * 重复打印 "vision offline, restart communication."。 */
-#define VISION_ENABLE 1
-
 /* ---- 扫头 ----
  * 右[上] = 直立档，折叠到位且视觉连续 SWEEP_LOST_TIMEOUT_MS 没有目标就立刻扫头
  * （没有额外延时）：

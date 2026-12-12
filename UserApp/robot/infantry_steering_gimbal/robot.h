@@ -2,6 +2,7 @@
 
 #include "can_comm.h"
 #include "gimbal.h"
+#include "master_process.h"
 #include "shoot.h"
 #include "remote_control.h"
 
@@ -24,6 +25,7 @@ typedef struct
     RC_ctrl_t *rc_data;
     GimbalInstance *gimbal;
     ShootInstance *shoot;
+    Vision_Receive_s *vision_recv_data;  // 视觉上位机下发的目标角（绝对角）与开火标志
 } RobotInstance;
 
 void RobotInit(void);

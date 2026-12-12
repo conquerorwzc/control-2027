@@ -12,6 +12,12 @@
 #error "Select exactly one board type."
 #endif
 
+//视觉前馈增益
+#define VISION_VEL_FF_YAW   0.0f
+#define VISION_VEL_FF_PITCH 0.0f
+#define VISION_ACC_FF_YAW   0.0f
+#define VISION_ACC_FF_PITCH 0.0f
+
 // ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
 //   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
 //   2026-12-11 重新实测 total_angle = -0.1520176 rad，换算 -8.7100°。
@@ -39,7 +45,7 @@
  * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
  *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。 */
 #define SMALL_PITCH_IMU_LIMIT_ENABLE 1
-#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-15.0f)
+#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-10.0f)
 #define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
 #define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f  // 保留配置项，当前堵转判据不再使用
 
