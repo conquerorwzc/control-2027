@@ -2,7 +2,7 @@
 
 本仓库包含两个 GitHub Actions 工作流：
 
-- `assign-layer-reviewers.yml`：PR 修改 `Bsp/`、`Modules/`、`UserApp/` 时，自动添加层级标签并请求对应人员或团队审查。
+- `assign-layer-reviewers.yml`：非草稿 PR 按 `Bsp/`、`Modules/`、`UserApp/` 及其他路径分类，添加标签并按配置请求审查。
 - `auto-pull.yml`：指定分支发生 push 后，由 Windows 自托管 Runner 在后台获取远程提交，并仅将对应本地分支引用安全地快进。
 
 ## 1. 配置审查人
@@ -26,24 +26,24 @@
 
 如果审查必须通过才能合并，还需要在 **Settings → Branches/Rulesets** 中为目标分支启用 “Require a pull request before merging” 和 “Require approvals”。
 
-## 2. 配置后台更新 master
+## 2. 配置后台分支同步
 
 1. 在目标 Windows 机器上安装 GitHub Actions self-hosted Runner。
 2. 为 Runner 添加 `auto-pull` 标签，并将其作为该仓库的专用 Runner。
 3. 确保 Runner 服务账号能够访问目标仓库目录及 GitHub 远程仓库。
 4. 添加仓库变量：
-   - `AUTO_PULL_BRANCH`：需要自动更新的分支，例如 `master`。
+   - `AUTO_PULL_BRANCH`：需要自动更新的分支，例如 `dev` 或 `master`。未配置时跳过。
    - `AUTO_PULL_PATH`：本机仓库绝对路径，例如 `D:\github`。
 
-工作流不会 checkout、merge 或修改开发者当前所在的分支。它只执行 fetch，并在满足 fast-forward 条件时原子地推进本地 `master` 引用。因此开发者可以留在其他分支工作，当前文件、暂存区和未提交修改不会被改变。
+工作流检查目标仓库的 `origin` 是否匹配当前 GitHub 仓库名。仓库更名后，即使旧地址可重定向，名称校验也可能失败。工作流仅创建或快进 `AUTO_PULL_BRANCH` 指定的本地分支引用，保留当前工作区和暂存区。
 
 以下情况任务会安全停止：
 
-- `master` 正在任意 Git worktree 中被签出；
-- 本地 `master` 与 `origin/master` 已经分叉；
+- 目标分支正在任意 Git worktree 中被签出；
+- 本地目标分支与其远端分支已经分叉；
 - 远程地址、目标目录或分支配置不匹配；
 - 有其他 Git 操作与引用更新并发发生。
 
-开发分支不会自动包含新的 `master` 提交。需要时仍应手动执行 `git rebase master` 或 `git merge master`。
+共享开发分支仍需手动同步 `dev`。在开发分支执行 `git fetch origin` 和 `git merge origin/dev`，详见 [PR 协作指南](../PR_CI使用说明.md)。
 
 > 安全提示：自托管 Runner 应仅用于受信任的仓库和分支。不要允许不受信任的工作流在存有敏感资料的个人机器上执行。
