@@ -20,11 +20,14 @@
 /* 跟随前馈增益：wz 指令 / (云台头部角速度 rad/s)。
  * 标定方法见下方 CalcFollowFeedforwardGain() 注释；先置 0（关闭），标定后再填。 */
 #define CHASSIS_FOLLOW_FF_GAIN 0.0f
-/* 小陀螺侧漂前馈增益：只在小陀螺(ROTATE)模式生效，vx_ff = -K * wz * vy。
- * 物理：底盘自转角速度 wz 与四轮滚动角动量耦合(陀螺进动)产生稳态侧倾，进而稳态侧漂，
- *       漂移量 ∝ wz × 前进速度，方向随自转方向反转(逆时针→左漂、顺时针→右漂)。
- * 标定：先置 0 关闭；实测确认"逆时针左漂/顺时针右漂"后 K 取正，逐步加到直行不偏；
- *       若漂移方向相反则 K 取负。量级参考：wz≈5000、vy≈40000 时 K≈1e-5 约等于前进速度 2% 的侧向补偿。 */
+/* 小陀螺侧漂前馈增益：只在小陀螺(ROTATE)模式生效。
+ * 物理：底盘自转角速度 wz 与四轮滚动角动量耦合(陀螺进动)产生稳态侧倾，进而稳态漂移；
+ *       漂移速度 drift = K·wz·(vy, -vx)，恒垂直于当前速度矢量：
+ *         - 前进(vy) → 左右漂(vx)：逆时针→左漂、顺时针→右漂；
+ *         - 左右(vx) → 前后漂(vy)：逆时针→向右前漂/向左后漂，顺时针相反。
+ * 补偿：vx += -K·wz·vy，vy += +K·wz·vx（等大反向抵消，两方向共用一个 K）。
+ * 标定：先置 0 关闭；确认漂移方向后 K 取正，逐步加到直行不偏；方向相反则 K 取负。
+ * 垂直补偿占比 = K·wz；当前 K=8.5e-6、wz=15000 时约 12.75%。 */
 #define CHASSIS_DRIFT_FF_GAIN 0.0000085f
 static RobotInstance *robot;
 
@@ -140,10 +143,13 @@ static void DualBoardCtrlSet() {
           CHASSIS_FOLLOW_FF_GAIN * ((float)rx->gimbal_yaw_rate_x100 * 0.01f);
     }
   }
-  // 小陀螺侧漂前馈：补偿"自转 + 前进"耦合出的稳态侧漂，方向随自转方向反转。
-  // 只在小陀螺模式生效(其余模式 wz≈0，本就几乎无漂)。K 见宏 CHASSIS_DRIFT_FF_GAIN。
+  // 小陀螺侧漂前馈：陀螺进动耦合出的漂移恒垂直于当前速度矢量(前进→左右、左右→前后)，
+  // 只在小陀螺模式生效(其余模式 wz≈0)。K 见宏 CHASSIS_DRIFT_FF_GAIN。
   if (chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE) {
-    chassis_ctrl_cmd->vx += -CHASSIS_DRIFT_FF_GAIN * chassis_ctrl_cmd->wz * chassis_ctrl_cmd->vy;
+    const float vx_ff = -CHASSIS_DRIFT_FF_GAIN * chassis_ctrl_cmd->wz * chassis_ctrl_cmd->vy;
+    const float vy_ff = +CHASSIS_DRIFT_FF_GAIN * chassis_ctrl_cmd->wz * chassis_ctrl_cmd->vx;
+    chassis_ctrl_cmd->vx += vx_ff;
+    chassis_ctrl_cmd->vy += vy_ff;
   }
   chassis_ctrl_cmd->SuperCapBoost = rx->super_cap_boost;
 }
