@@ -133,8 +133,9 @@ static void UpdatePitchFeedforward(void)
                          gimbal->pitch_feedforward.burst_config.small_pitch_nm) : 0.0f;
     gimbal->pitch_feedforward.big_total_nm = gimbal->gravity_feedforward.big_pitch_feedforward +
         gimbal->pitch_feedforward.big_burst_nm;
+    // 小 Pitch 力矩前馈 = 重力 + 连发补偿 + 视觉加速度前馈（N*m，非视觉模式为 0）。
     gimbal->pitch_feedforward.small_total_nm = gimbal->gravity_feedforward.small_pitch_feedforward +
-        gimbal->pitch_feedforward.small_burst_nm;
+        gimbal->pitch_feedforward.small_burst_nm + gimbal_ctrl_cmd->pitch_acc_ff;
 }
 static void ResetController(Motor_Controller_s *controller)
 {
@@ -430,7 +431,15 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     }
 
     if (big_pitch_transition.state == BIG_PITCH_IDLE) {
-        big_pitch_transition.initial_pose = pose;
+        // 用「实测位置」判断当前姿态，而不是用指令值。
+        // 原实现直接取 pose：云台从 POWER_OFF 重新使能时，指令往往已经是目标姿态
+        // （例如直立档一直下发 VERTICAL），latch 会把它当成"当前姿态"，于是
+        // pose == initial_pose 恒成立、云台保持原地不动，必须先把拨杆切到别的姿态
+        // 再切回来才会动。改用实测后：实测姿态与指令不同就立刻开始姿态运动。
+        big_pitch_transition.initial_pose =
+            fabsf(measured_rad - UP_ANGLE) <= fabsf(measured_rad - DOWN_ANGLE)
+                ? GIMBAL_BIG_PITCH_VERTICAL
+                : GIMBAL_BIG_PITCH_HORIZONTAL;
         big_pitch_transition.state = BIG_PITCH_WAITING_FOR_SWITCH;
     }
 
@@ -878,6 +887,10 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->small_pitch_motor->motor_controller.current_feedforward_ptr =
         &gimbal->pitch_feedforward.small_total_nm;
     gimbal->small_pitch_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
+    // 视觉速度前馈：小 Pitch 速度环目标叠加，单位 rad/s（与 IMU Gyro[0] 同量纲）。
+    gimbal->small_pitch_motor->motor_controller.speed_feedforward_ptr =
+        &gimbal_ctrl_cmd->pitch_vel_ff;
+    gimbal->small_pitch_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
 
     gimbal->big_yaw_motor = DMMotorInit(big_yaw_config);
     DMMotorStop(gimbal->big_yaw_motor);
@@ -889,8 +902,9 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
 
     // 大 Yaw 摩擦/突破前馈：速度 PID 之后叠加 N*m，和 pitch 的 CURRENT_FEEDFORWARD 同一注入点。
+    // 这里绑的是「摩擦 + 视觉加速度前馈」的合成量，两个来源都在 GimbalTask 里算完再写。
     gimbal->big_yaw_motor->motor_controller.current_feedforward_ptr =
-        &gimbal->big_yaw_feedforward.friction_torque_nm;
+        &gimbal->big_yaw_feedforward.total_torque_nm;
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
 #else
     // 锁定模式使用独立参数，仍由 DM 驱动执行原有位置/速度串级闭环。
@@ -905,10 +919,9 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
 #endif
     if (gimbal->big_yaw_virtual_imu.config.enable) {
-        // 虚拟 IMU 模式仍需要速度前馈：小陀螺反向补偿（BIG_YAW_CHASSIS_SPIN_FF_*）就靠它，
-        // 之前这里把 SPEED_FEEDFORWARD 一起关掉，导致 speed_rad_s 算出来但驱动从不读取。
-        // 摩擦前馈只服务旧编码器路径，虚拟 IMU 模式继续关闭。
-        gimbal->big_yaw_motor->motor_settings.feedforward_flag &= ~CURRENT_FEEDFORWARD;
+        // 虚拟 IMU 模式仍需要速度前馈：小陀螺反向补偿（BIG_YAW_CHASSIS_SPIN_FF_*）就靠它。
+        // 摩擦前馈由 friction_enabled 单独控制（当前配置为 0），因此电流前馈通道保留，
+        // 供视觉加速度前馈（yaw_acc_ff）叠加——摩擦项为 0 时它就是纯视觉前馈。
     }
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
@@ -963,15 +976,17 @@ void GimbalTask(void)
     UpdatePitchFeedforward();
 
 #if !BIG_YAW_LOCK_ENABLE
-    // 大 Yaw 速度前馈由两部分相加：
+    // 大 Yaw 速度前馈由三部分相加：
     //   1) 头部世界角速度：让大 Yaw 先跟住"头部在转"，位置环只修残差；
     //   2) 底盘自转角速度：小陀螺时底盘在转，大 Yaw 必须反向跟着转，
-    //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点。
+    //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点；
+    //   3) 视觉目标角速度：由机器人层填 yaw_vel_ff（rad/s），非视觉模式必须为 0。
     // 小 Yaw 锁限位时置 0，避免拖着走。
     gimbal->big_yaw_feedforward.speed_rad_s =
         (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
             ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
-               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz)
+               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz +
+               gimbal_ctrl_cmd->yaw_vel_ff)
             : 0.0f;
 #else
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
@@ -996,9 +1011,13 @@ void GimbalTask(void)
     // 驱动会在速度 PID 之后读取 current_feedforward_ptr。
 #if !BIG_YAW_LOCK_ENABLE
     UpdateBigYawFrictionFeedforward();
+    // 电流前馈 = 摩擦补偿 + 视觉加速度前馈（yaw_acc_ff，N*m，非视觉模式为 0）。
+    gimbal->big_yaw_feedforward.total_torque_nm =
+        gimbal->big_yaw_feedforward.friction_torque_nm + gimbal_ctrl_cmd->yaw_acc_ff;
 #else
     gimbal_ctrl_cmd->big_yaw_friction_dir = 0;
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
+    gimbal->big_yaw_feedforward.total_torque_nm = 0.0f;
 #endif
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。

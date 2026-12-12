@@ -96,6 +96,11 @@ typedef struct {
     int8_t big_yaw_friction_dir;
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
+    // 视觉前馈：由机器人层每周期按视觉下发的目标运动填充，非视觉模式必须清 0。
+    float yaw_vel_ff;    // 大 Yaw 速度环前馈，rad/s
+    float pitch_vel_ff;  // 小 Pitch 速度环前馈，rad/s
+    float yaw_acc_ff;    // 大 Yaw 力矩前馈，N*m
+    float pitch_acc_ff;  // 小 Pitch 力矩前馈，N*m
 } Gimbal_Ctrl_Cmd_s;
 /* 重力补偿极性定义
  *      o--------o---------Δ
@@ -148,6 +153,7 @@ typedef struct {
 typedef struct {
     float speed_rad_s;                     // 速度 PID 目标前馈
     float friction_torque_nm;              // 速度 PID 后叠加的摩擦力矩
+    float total_torque_nm;                 // 摩擦 + 视觉加速度前馈；驱动的 current_feedforward 读它
     volatile uint8_t friction_enabled;     // Ozone 在线调参
     volatile float friction_magnitude_nm;
     volatile float friction_slew_nm_s;

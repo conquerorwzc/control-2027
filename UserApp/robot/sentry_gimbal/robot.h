@@ -2,8 +2,9 @@
 
 #include "can_comm.h"
 #include "gimbal.h"
-#include "shoot.h"
+#include "master_process.h"
 #include "remote_control.h"
+#include "shoot.h"
 
 //联合体定义，用于把 int16 拆成 CAN 字节
 typedef union
@@ -24,6 +25,7 @@ typedef struct
     RC_ctrl_t *rc_data;
     GimbalInstance *gimbal;
     ShootInstance *shoot;
+    Vision_Receive_s *vision_recv_data;  // 视觉上位机下发的目标角（绝对角）与开火标志
 } RobotInstance;
 
 void RobotInit(void);
