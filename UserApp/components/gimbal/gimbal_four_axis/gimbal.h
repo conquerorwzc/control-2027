@@ -169,15 +169,16 @@ typedef struct {
 
 /* 小 Pitch 的 IMU 反馈限位（命令域就是 IMU Pitch，单位 deg）。
  * 与编码器窗口 small_pitch_limit 串联使用，两者取交集，谁先到谁生效：
- *   - 软限位：目标夹到 [min_deg, max_deg]；
- *   - 硬故障：实测 IMU 角超出 [min_deg - margin, max_deg + margin] 时锁存零力矩，
- *     回到 [min_deg, max_deg] 内自动恢复。
+ *   - 软限位：目标夹到 [min_deg, max_deg]；越界时目标按 2 rad/s 从实测移回窗口内，
+ *     电机保持使能自动回位；
+ *   - 堵转：越界后 800 ms 没有向窗口内靠近才停机，1.5 s 后自动重试；失能/重新使能
+ *     会清掉锁存并重新尝试。
  * enable = 0 或 max_deg <= min_deg 时整段跳过，保持原行为。参数由机器人层配置。 */
 typedef struct {
     uint8_t enable;    // 1 = 开启
     float min_deg;     // 软限位下限，单位 deg（通常为负）
     float max_deg;     // 软限位上限，单位 deg
-    float margin_deg;  // 超出软限位多少后判硬故障，单位 deg
+    float margin_deg;  // 保留字段；当前堵转判据不再使用
 } ImuPitchLimit_Init_Config_s;
 
 typedef struct {
@@ -232,6 +233,10 @@ typedef struct {
     volatile float small_pitch_imu_limit_max_deg;
     volatile float small_pitch_imu_limit_margin_deg;
     AxisLimit_State_e small_yaw_hard_fault;
+    // 小 Pitch 的编码器窗口与枪口 IMU 窗口各自锁存，机器层只看聚合后的 small_pitch_hard_fault。
+    // 分开是为了避免“界内的窗口把另一个窗口的锁存清掉、下一周期又被重新锁存”的死循环。
+    AxisLimit_State_e small_pitch_enc_hard_fault;
+    AxisLimit_State_e small_pitch_imu_hard_fault;
     AxisLimit_State_e small_pitch_hard_fault;
     AxisLimit_State_e big_pitch_hard_fault;
 } GimbalInstance;

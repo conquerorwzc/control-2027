@@ -102,6 +102,26 @@ static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
     return fabsf(motor->measure.total_angle - target) <= kFoldBigTolRad;
 }
 
+// 失能期间大 Pitch 零力矩，姿态可能已经被重力或手动改变；用实测重新同步折叠状态机的
+// “当前稳定姿态”。否则重新使能后 fold_pose 过期，中档会误判“已经竖直”而跳过让位动作。
+static void SyncFoldPoseFromMeasurement(void)
+{
+    const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
+    if (motor == NULL || !(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return;
+    const float mid_rad = 0.5f * (UP_ANGLE + DOWN_ANGLE);
+    fold_pose = motor->measure.total_angle < mid_rad ? GIMBAL_BIG_PITCH_VERTICAL
+                                                     : GIMBAL_BIG_PITCH_HORIZONTAL;
+}
+
+// 失能态统一复位：停止折叠流程，并用实测姿态重同步 fold_pose。
+static void ResetFoldWhenDisabled(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    fold_state = FOLD_IDLE;
+    gimbal_cmd->pitch_hold_active = 0;
+    SyncFoldPoseFromMeasurement();
+}
+
 // 当前折叠序列要去的姿态（只在折叠中使用）。
 static Gimbal_Big_Pitch_Pose_e FoldHeadingPose(void)
 {
@@ -185,8 +205,7 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -196,8 +215,7 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         UpdateBurstSelection(0, 0, 0);
         return;
     }
@@ -227,8 +245,7 @@ static void RemoteControlSet(void)
     // 右中垂直、右上水平；两档均使能云台，右下关闭云台。
     if (!(switch_is_mid(right) || switch_is_up(right)))
     {
-        fold_state = FOLD_IDLE;
-        gimbal_cmd->pitch_hold_active = 0;
+        ResetFoldWhenDisabled(gimbal_cmd);
         UpdateBurstSelection(0, 0, 0);
         return;
     }
