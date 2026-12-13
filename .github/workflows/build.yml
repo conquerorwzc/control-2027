@@ -43,9 +43,18 @@ jobs:
           if ((Get-FileHash $archive).Hash -ne '836ebe51fd71b6542dd7884c8fb2011192464b16c28e4b38fddc9350daba5ee8') {
             throw 'Arm toolchain SHA-256 mismatch'
           }
-          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          $tools = New-Item -Type Directory -Path "$env:RUNNER_TEMP\arm"
+          tar.exe -xf $archive -C $tools.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "$env:RUNNER_TEMP\$name\bin" >> $env:GITHUB_PATH
+          $gcc = @(Get-ChildItem $tools.FullName -Recurse -File -Filter arm-none-eabi-gcc.exe)
+          if ($gcc.Count -ne 1) { throw 'Expected exactly one Arm GCC executable' }
+          $gcc[0].DirectoryName >> $env:GITHUB_PATH
+
+      - name: Ensure Ninja is available
+        run: |
+          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja --yes --no-progress
+          }
 
       - name: Configure Debug
         run: |
