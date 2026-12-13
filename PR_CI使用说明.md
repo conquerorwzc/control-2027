@@ -7,7 +7,8 @@
 | 功能 | 触发方式 | 作用 |
 | --- | --- | --- |
 | Pull Request | 将开发分支推送到 GitHub 后创建 PR | 集中展示变更、讨论、审查和合并代码 |
-| 分层审查 CI | PR 创建、更新、重新打开或转为 Ready for review | 根据修改目录添加标签，并邀请对应审查人 |
+| 固件构建 | 向 `dev` 或 `master` 提 PR、更新 PR 或推送到这两个分支 | 交叉编译 F4 和 H7 底盘 |
+| 分层审查 CI | 仓库内非草稿 PR 创建、更新、重新打开或转为 Ready for review | 根据修改目录添加标签，并邀请对应审查人 |
 | 后台同步本地分支 | `master` 或 `dev` 收到推送 | 自托管 Runner 创建或快进对应的本地分支引用 |
 | Codex AI 审查 | 在 PR 中评论 `@codex review`，或开启自动审查 | 检查代码并在 PR 中给出审查意见 |
 | Codex AI 修改 | 在 PR 中通过 `@codex` 描述修改任务 | 修复审查问题或合并冲突，并将提交推送回 PR 分支 |
@@ -114,11 +115,11 @@ gh pr create --base dev --head <开发分支名> --fill
 
 尚未完成的 PR 应创建为 Draft，准备接受审查后再点击 **Ready for review**。
 
-## 4. PR 分层审查 CI
+## 4. PR 构建与分层审查
 
-[分层审查工作流](.github/workflows/assign-layer-reviewers.yml) 负责分配标签和审查人。它与后台同步工作流均不编译固件，构建结果需单独验证。
+[分层审查工作流](.github/workflows/assign-layer-reviewers.yml) 负责分配标签和审查人。[固件构建](.github/workflows/build.yml) 单独检查两套 Debug 配置，覆盖范围和本地复现命令见 [CI 说明](.github/CI_SETUP.md#3-自动编译)。
 
-非 Draft PR 创建、更新、重新打开或转为 Ready for review 时，CI 会根据改动路径自动处理：
+仓库内非 Draft PR（不含 Dependabot）创建、更新、重新打开或转为 Ready for review 时，CI 会根据改动路径自动处理：
 
 | 改动路径 | 自动标签 | 审查人配置 |
 | --- | --- | --- |
