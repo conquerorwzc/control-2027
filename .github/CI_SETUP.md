@@ -32,10 +32,13 @@
 2. 为 Runner 添加 `auto-pull` 标签，并将其作为该仓库的专用 Runner。
 3. 确保 Runner 服务账号能够访问目标仓库目录及 GitHub 远程仓库。
 4. 添加仓库变量：
-   - `AUTO_PULL_BRANCH`：需要自动更新的分支，例如 `dev` 或 `master`。未配置时跳过。
+   - `AUTO_PULL_BRANCH` 填 `master`，保留稳定分支的自动更新。
+   - `AUTO_PULL_EXTRA_BRANCH` 填 `dev`，额外同步集成分支。每个变量只填一个分支名，不加 `origin/`，不使用逗号拼接。
    - `AUTO_PULL_PATH`：本机仓库绝对路径，例如 `D:\github`。
 
-工作流检查目标仓库的 `origin` 是否匹配当前 GitHub 仓库名。仓库更名后，即使旧地址可重定向，名称校验也可能失败。工作流仅创建或快进 `AUTO_PULL_BRANCH` 指定的本地分支引用，保留当前工作区和暂存区。
+两个分支独立更新。推送到 `dev` 时只同步本地 `dev`，推送到 `master` 时只同步本地 `master`。保留 `AUTO_PULL_BRANCH=master` 可兼容仅识别该变量的旧版工作流。
+
+工作流检查目标仓库的 `origin` 是否匹配当前 GitHub 仓库名。仓库更名后，即使旧地址可重定向，名称校验也可能失败。工作流仅创建或快进与本次推送同名的本地分支引用，保留当前工作区和暂存区。
 
 以下情况任务会安全停止：
 
