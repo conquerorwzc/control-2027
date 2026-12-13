@@ -1,5 +1,6 @@
 
-set(MCU_TYPE "stm32-h7") #采用DM MC02(H723)控制板
+set(MCU_TYPE "stm32-f4") #大疆C板(STM32F407IGH6); 切回MC-02用下一行
+#set(MCU_TYPE "stm32-h7") #采用DM MC02(H723)控制板
 
 # 自定义控制器(主臂)执行组件
 set(CustomController_TYPE custom_controller_6dof)

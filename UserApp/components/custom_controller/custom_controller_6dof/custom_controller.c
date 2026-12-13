@@ -30,11 +30,22 @@ static float grav_scale = CC_GRAVITY_COMP_SCALE;  // 整体补偿程度
 static float fb_tau[CC_MOTOR_NUM];      // 本周期力反馈力矩【关节域】(RUN 专用)
 static float follow_ref[CC_MOTOR_NUM];  // FOLLOW 速率限幅后的本地参考
 static CustomController_Mode_e last_mode = CC_ESTOP;
+static uint8_t homing_axis = CC_MOTOR_NUM;  // 堵转标定轴(无=CC_MOTOR_NUM); 仅 DJI 轴可标
 
 /* Private function prototypes -----------------------------------------------*/
 static void EnableHandshake(uint8_t idx);  // 上电 DM 使能握手, 有界阻塞
 static void FeedbackLawReset(void);
 static uint8_t ForceFeedbackUpdate(void);
+static int8_t HomingFindAxis(void);        // 找需标零的轴, 无则 -1
+static void HomingArm(uint8_t axis);       // 武装堵转标零(组件内部, INIT 步0)
+static void HomingStep(void);              // 堵转标零状态机步进(INIT 步0 执行器)
+static void HomingClampArm(CustomController_Joint_s *j);
+static void HomingRestoreClamps(CustomController_Joint_s *j);
+static void HomingFinish(void);
+static void HomingError(void);
+static void InitArm(void);                 // 进入 CC_INIT 时武装清单
+static void InitStep(void);                // 初始化清单步进(标零→初始位姿)
+static void InitFail(void);                // 初始化失败: 回写 ESTOP + Status=ERROR
 #if CC_GRAVITY_COMP_ENABLE
 static void GravityFeedforwardUpdate(void);
 #endif
@@ -255,6 +266,282 @@ void CustomControllerEngageEntry(void)
 }
 
 /**
+ * @brief 标定期缩小速度环输出/积分上限 + 清 PID 残留.
+ *        由 HomingRestoreClamps 恢复.
+ */
+static void HomingClampArm(CustomController_Joint_s *j)
+{
+    DJIMotorInstance *m = j->dji_motor;
+    j->homing.maxout_bak = m->motor_controller.speed_PID.MaxOut;
+    j->homing.ilimit_bak = m->motor_controller.speed_PID.IntegralLimit;
+    m->motor_controller.speed_PID.MaxOut = CC_HOME_MAXOUT;
+    m->motor_controller.speed_PID.IntegralLimit = CC_HOME_ILIMIT;
+    PIDClear(&m->motor_controller.speed_PID);
+    PIDClear(&m->motor_controller.angle_PID);
+}
+
+/**
+ * @brief 恢复标定前的速度环钳位
+ */
+static void HomingRestoreClamps(CustomController_Joint_s *j)
+{
+    DJIMotorInstance *m = j->dji_motor;
+    m->motor_controller.speed_PID.MaxOut = j->homing.maxout_bak;
+    m->motor_controller.speed_PID.IntegralLimit = j->homing.ilimit_bak;
+}
+
+/**
+ * @brief 标定完成: 恢复钳位, 零点=行程中点, 限位=±(行程/2−边距), 命令层重锚到新域零点.
+ */
+static void HomingFinish(void)
+{
+    CustomController_Joint_s *j = &cc->joint[homing_axis];
+    DJIMotorInstance *m = j->dji_motor;
+    float travel = fabsf(j->homing.theta_stop[0] - j->homing.theta_stop[1]) * DEGREE_2_RAD / fabsf(j->reduction);
+    float margin = travel * (1.0f - CC_HOME_SAFE_RATIO) * 0.5f;
+
+    HomingRestoreClamps(j);
+    PIDClear(&m->motor_controller.speed_PID);
+    PIDClear(&m->motor_controller.angle_PID);
+    j->q_zero = 0.5f * (j->homing.theta_stop[0] + j->homing.theta_stop[1]) * DEGREE_2_RAD / j->reduction;
+    j->q_min = -0.5f * travel + margin;
+    j->q_max = 0.5f * travel - margin;
+    j->homing.homed = 1;
+    j->homing.state = CC_HOME_S_DONE;
+
+    // 交棒 POSE 步: 速率参考按新域零点起步(命令层由清单完成时统一重锚)
+    follow_ref[homing_axis] = 0.0f;
+    LOGINFO("[cc] homing done, travel %d (0.01rad)", (int)(travel * 100.0f));
+}
+
+/**
+ * @brief 标定失败: 恢复钳位 + 立即停轴, 零点不更新; INIT 清单收尾(InitFail 回写 ESTOP).
+ */
+static void HomingError(void)
+{
+    CustomController_Joint_s *j = &cc->joint[homing_axis];
+    HomingRestoreClamps(j);
+    DJIMotorStop(j->dji_motor);
+    j->homing.state = CC_HOME_S_ERROR;
+    LOGERROR("[cc] homing axis %d ERROR", (int)homing_axis);
+}
+
+/**
+ * @brief 堵转标零步进:
+ *        A向斜坡推进→堵转→B向反向推进→堵转→退回行程中点→写 q_zero/限位.
+ *        判据: 斜坡+超前量钳位+电流/速度双判据+单向超时;
+ *        掉线/超时→ERROR 不更新零点.
+ */
+static void HomingStep(void)
+{
+    CustomController_Joint_s *j = &cc->joint[homing_axis];
+    DJIMotorInstance *m = j->dji_motor;
+    float theta = m->measure.total_angle;            // deg, 上电清零
+    float speed = m->measure.speed_aps;              // deg/s (0.85 IIR)
+    float current = (float)m->measure.real_current;  // raw (0.9 IIR)
+
+    switch (j->homing.state)
+    {
+    case CC_HOME_S_PUSH: {
+        float dir = (j->homing.leg == 0) ? j->homing.cfg.dir : -j->homing.cfg.dir;  //反向
+        j->homing.phase_cnt++;
+        if (!JointOnline(j))  // 掉线停止回零
+        {
+            HomingError();
+            break;
+        }
+        // 斜坡推进 + 超前量钳位: 目标不脱离实际位置太远, 堵转时 PID 误差有界
+        j->homing.target += dir * j->homing.cfg.speed;
+        if (dir > 0.0f && j->homing.target > theta + CC_HOME_SLIP) j->homing.target = theta + CC_HOME_SLIP;
+        if (dir < 0.0f && j->homing.target < theta - CC_HOME_SLIP) j->homing.target = theta - CC_HOME_SLIP;
+        DJIMotorSetPIDRef(m, j->homing.target);
+
+        if (j->homing.phase_cnt > CC_HOME_TIMEOUT_TICKS)  // 单向超时: 挡块没找到, 不更新零点
+        {
+            HomingError();
+            break;
+        }
+        // 堵转判据(宽限期后): 速度贴零 + 电流顶起, 连续满足 CC_HOME_STALL_TICKS
+        if (j->homing.phase_cnt > CC_HOME_GRACE_TICKS &&
+            fabsf(speed) < CC_HOME_STALL_SPEED && fabsf(current) > CC_HOME_STALL_CURRENT)
+            j->homing.stall_cnt++;
+        else
+            j->homing.stall_cnt = 0;
+
+        if (j->homing.stall_cnt >= CC_HOME_STALL_TICKS)
+        {
+            j->homing.theta_stop[j->homing.leg] = theta;
+            LOGINFO("[cc] homing leg %c stop @%d (0.1deg)",
+                    (int)(j->homing.leg == 0 ? 'A' : 'B'), (int)(theta * 10.0f));
+            j->homing.leg++;
+            j->homing.phase_cnt = 0;
+            j->homing.stall_cnt = 0;
+            if (j->homing.leg >= 2)
+                j->homing.state = CC_HOME_S_BACK;
+            else
+                j->homing.target = theta;  // 换向: 从当前位起步, 下一拍斜坡反向
+        }
+        break;
+    }
+    case CC_HOME_S_BACK: {
+        float mid = 0.5f * (j->homing.theta_stop[0] + j->homing.theta_stop[1]);
+        j->homing.phase_cnt++;
+        j->homing.target = mid;
+        DJIMotorSetPIDRef(m, j->homing.target);
+        if (fabsf(mid - theta) < CC_HOME_POS_TOL || j->homing.phase_cnt > CC_HOME_BACK_TICKS)
+            HomingFinish();
+        break;
+    }
+    default:  // DONE/ERROR/IDLE: 保持上一拍输出
+        break;
+    }
+}
+
+/**
+ * @brief 找需标零的轴(homing.cfg.speed>0 且未标零), 无则 -1
+ */
+static int8_t HomingFindAxis(void)
+{
+    for (uint8_t i = 0; i < cc->motor_num; i++)
+        if (cc->joint[i].homing.cfg.speed > 0.0f && !cc->joint[i].homing.homed) return (int8_t)i;
+    return -1;
+}
+
+/**
+ * @brief 堵转标零开始(组件内部, INIT 步0 入口): 压标定期钳位, 从当前位起步.
+ */
+static void HomingArm(uint8_t axis)
+{
+    CustomController_Joint_s *j = &cc->joint[axis];
+    homing_axis = axis;
+    HomingClampArm(j);
+    j->homing.target = j->dji_motor->measure.total_angle;  // 从当前位起步
+    j->homing.leg = 0;
+    j->homing.phase_cnt = 0;
+    j->homing.stall_cnt = 0;
+    j->homing.state = CC_HOME_S_PUSH;
+    LOGINFO("[cc] init step0: homing armed, axis %d", (int)axis);
+}
+
+/**
+ * @brief 进入 CC_INIT 时: 有轴需标零 → 步0 HOMING, 否则直入步1 POSE
+ */
+static void InitArm(void)
+{
+    cc->init_cnt = 0;
+    int8_t axis = HomingFindAxis();
+    if (axis >= 0)
+    {
+        HomingArm((uint8_t)axis);
+        cc->init_state = CC_INIT_S_HOMING;
+    }
+    else
+    {
+        cc->init_state = CC_INIT_S_POSE;
+        LOGINFO("[cc] init: no axis to home, go pose");
+    }
+}
+
+/**
+ * @brief 初始化失败: Status=ERROR 粘滞 + 组件回写 ESTOP(致命错回写契约).
+ *        标定失败时 HomingError 已恢复钳位并停轴; POSE 失败由 ESTOP 分支兜底停全轴.
+ */
+static void InitFail(void)
+{
+    cc->init_state = CC_INIT_S_ERROR;
+    cmd->mode = CC_ESTOP;
+    LOGERROR("[cc] init FAILED -> ESTOP");
+}
+
+/**
+ * @brief 初始化清单步进(1kHz, 仅 CC_INIT 态调用):
+ *        步0 HOMING: 标定轴跑堵转状态机, 其余轴锚定保持; 标完 → 进 POSE
+ *        步1 POSE:   全轴位置环逼近 init_q(follow_rate 限速), 全轴到位 → DONE
+ *                    (完成时命令层锚到位姿, 外层接管后从静止起步)
+ *        新增准备工作(自检/模型校验等)在 HOMING 与 POSE 之间插步即可.
+ */
+static void InitStep(void)
+{
+    switch (cc->init_state)
+    {
+    case CC_INIT_S_HOMING: {
+        // 其余轴锚定保持(标定轴由 HomingStep 驱动)
+        for (uint8_t i = 0; i < cc->motor_num; i++)
+        {
+            if (i == homing_axis) continue;
+            CustomController_Joint_s *j = &cc->joint[i];
+            if (!JointOnline(j))
+            {
+                TorqueZero(j);
+                continue;
+            }
+            float d = cmd->cmd_angle[i] - follow_ref[i];
+            float step = j->follow_rate * 0.001f;
+            LIMIT_MIN_MAX(d, -step, step);
+            follow_ref[i] += d;
+            j->tau_motor = 0.0f;
+            if (j->dm_motor != NULL)
+                DMMotorSetPIDRef(j->dm_motor, JointToMotor(i, follow_ref[i]));
+            else
+                DJIMotorSetPIDRef(j->dji_motor, JointToMotor(i, follow_ref[i]) * RAD_2_DEGREE);
+        }
+        HomingStep();  // 内部含掉线/超时→ERROR 处理
+        if (cc->joint[homing_axis].homing.state == CC_HOME_S_DONE)
+        {
+            cc->init_state = CC_INIT_S_POSE;
+            cc->init_cnt = 0;
+        }
+        else if (cc->joint[homing_axis].homing.state == CC_HOME_S_ERROR)
+        {
+            InitFail();
+        }
+        break;
+    }
+    case CC_INIT_S_POSE: {
+        uint8_t arrived = 1;
+        cc->init_cnt++;
+        for (uint8_t i = 0; i < cc->motor_num; i++)
+        {
+            CustomController_Joint_s *j = &cc->joint[i];
+            if (!JointOnline(j))
+            {
+                InitFail();
+                return;
+            }
+            float target = j->init_q;
+            if (j->q_max > j->q_min) LIMIT_MIN_MAX(target, j->q_min, j->q_max);  // 防占位限位外的配置
+            float d = target - follow_ref[i];
+            float step = j->follow_rate * 0.001f;
+            LIMIT_MIN_MAX(d, -step, step);
+            follow_ref[i] += d;
+            j->tau_motor = 0.0f;
+            if (j->dm_motor != NULL)
+                DMMotorSetPIDRef(j->dm_motor, JointToMotor(i, follow_ref[i]));
+            else
+                DJIMotorSetPIDRef(j->dji_motor, JointToMotor(i, follow_ref[i]) * RAD_2_DEGREE);
+            if (fabsf(j->q - target) > CC_INIT_POSE_TOL) arrived = 0;
+        }
+        if (cc->init_cnt > CC_INIT_POSE_TIMEOUT_TICKS)
+            InitFail();
+        else if (arrived)
+        {
+            for (uint8_t i = 0; i < cc->motor_num; i++) cmd->cmd_angle[i] = cc->joint[i].q;
+            cc->init_state = CC_INIT_S_DONE;
+            LOGINFO("[cc] init done at init pose");
+        }
+        break;
+    }
+    default:  // IDLE/DONE/ERROR: 保持上一拍输出
+        break;
+    }
+}
+
+CC_Init_Status_e CustomControllerInitStatus(void)
+{
+    return cc->init_state;
+}
+
+/**
  * @brief 主臂组件初始化: 按 motor_type 注册 DM/DJI 电机 + 拷贝关节档案
  */
 CustomControllerInstance *CustomControllerInit(CustomController_Init_Config_s *config)
@@ -286,9 +573,12 @@ CustomControllerInstance *CustomControllerInit(CustomController_Init_Config_s *c
         j->tau_step = ci->tau_step;
         j->follow_rate = ci->follow_rate;
         j->teach_damp = ci->teach_damp;
+        j->init_q = ci->init_q;
+        j->homing.cfg = ci->homing;  // 标定参数整体拷贝
 
         if (j->reduction == 0.0f) LOGERROR("[cc] joint[%d] reduction == 0!", i);
         if (j->q_max <= j->q_min) LOGINFO("[cc] joint[%d] q_max<=q_min, 行程限位未启用(未标零?)", i);
+        if (j->homing.cfg.speed > 0.0f && j->dji_motor == NULL) LOGERROR("[cc] joint[%d] homing 仅支持 DJI 轴!", i);
 
 #if CC_GRAVITY_COMP_ENABLE
         /* 前馈指针只绑 DM 槽位: DJI final_output 是 raw 域, N·m 前馈不可直挂
@@ -312,7 +602,7 @@ CustomControllerInstance *CustomControllerInit(CustomController_Init_Config_s *c
 }
 
 /**
- * @brief 主臂任务: 首调完成 DM 使能握手, 之后刷新反馈并按 mode 四态执行
+ * @brief 主臂任务: 首调完成 DM 使能握手, 之后刷新反馈并按 mode 六态执行
  */
 void CustomControllerTask(void)
 {
@@ -323,12 +613,30 @@ void CustomControllerTask(void)
         first_run = 0;
     }
 
-    // 模式切换边界: 进 RUN 重置反馈律, 进 FOLLOW 速率参考重锚(防跳变)
+    // 模式切换边界: 进 RUN 重置反馈力矩, 进 FOLLOW/RCPOS/INIT 速率参考重锚(防跳变)
     if (cmd->mode != last_mode)
     {
         if (cmd->mode == CC_RUN) FeedbackLawReset();
-        if (cmd->mode == CC_FOLLOW)
+        if (cmd->mode == CC_FOLLOW || cmd->mode == CC_RCPOS || cmd->mode == CC_INIT)
             for (uint8_t i = 0; i < cc->motor_num; i++) follow_ref[i] = cc->joint[i].q;
+        // 进入 INIT: 武装清单(有轴需标零→步0, 否则直入步1)
+        if (cmd->mode == CC_INIT) InitArm();
+        // 离开 INIT 的中止路径(DOWN/遥控离线): 标定钳位恢复, 清单作废(重走仪式即重跑)
+        if (last_mode == CC_INIT &&
+            (cc->init_state == CC_INIT_S_HOMING || cc->init_state == CC_INIT_S_POSE))
+        {
+            if (cc->init_state == CC_INIT_S_HOMING)  // 仅此步 homing_axis 有效
+            {
+                CustomController_Joint_s *j = &cc->joint[homing_axis];
+                if (j->homing.state == CC_HOME_S_PUSH || j->homing.state == CC_HOME_S_BACK)
+                {
+                    HomingRestoreClamps(j);
+                    j->homing.state = CC_HOME_S_IDLE;
+                }
+            }
+            cc->init_state = CC_INIT_S_IDLE;
+            LOGINFO("[cc] init aborted");
+        }
         last_mode = cmd->mode;
     }
 
@@ -362,7 +670,8 @@ void CustomControllerTask(void)
             TorqueApply(i, tau);
         }
         break;
-    case CC_FOLLOW:
+    case CC_FOLLOW:  // CC_RCPOS 同执行体: cmd_angle 源不同(链路帧 / 摇杆增量)
+    case CC_RCPOS:
         for (uint8_t i = 0; i < cc->motor_num; i++)
         {
             CustomController_Joint_s *j = &cc->joint[i];
@@ -371,7 +680,7 @@ void CustomControllerTask(void)
                 TorqueZero(j);
                 continue;
             }
-            // 速率限幅逼近从臂目标(RobotTask 1kHz, 步长=follow_rate×0.001)
+            // 速率限幅逼近目标(RobotTask 1kHz, 步长=follow_rate×0.001)
             float d = cmd->cmd_angle[i] - follow_ref[i];
             float step = j->follow_rate * 0.001f;
             LIMIT_MIN_MAX(d, -step, step);
@@ -382,6 +691,9 @@ void CustomControllerTask(void)
             else
                 DJIMotorSetPIDRef(j->dji_motor, JointToMotor(i, follow_ref[i]) * RAD_2_DEGREE);  // DJI 位置环 deg 域
         }
+        break;
+    case CC_INIT:  // 上电初始化清单: 步0 标零 → 步1 初始位姿 → DONE(交棒外层)
+        InitStep();
         break;
     default:  // CC_ESTOP
         for (uint8_t i = 0; i < cc->motor_num; i++)

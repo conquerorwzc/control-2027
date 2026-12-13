@@ -21,7 +21,7 @@
 #error "custom_controller_twin 与 custom_controller_link 共用 USART1: 二选一 (调参开孪生 CC_TWIN_ENABLE, 联调开链路 CC_LINK_ENABLE)"
 #endif
 
-#define CC_TWIN_UART huart1  // MC-02 P10 排针
+#define CC_TWIN_UART huart1  // C板 USART1 PA9=TX PA10=RX (同 MC-02 P10 引脚)
 #define CC_TWIN_BAUD 921600U
 #define CC_TWIN_PERIOD_MS 10U  // 100Hz, 每帧同一控制周期快照
 

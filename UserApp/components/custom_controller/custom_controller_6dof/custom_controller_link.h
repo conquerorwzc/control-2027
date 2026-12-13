@@ -16,7 +16,7 @@
 #include "main.h"
 
 #define CC_LINK_ENABLE 1          // 0 = 全部函数空实现
-#define CC_LINK_UART huart1       // MC-02 P10 排针 (PA9=TX PA10=RX)
+#define CC_LINK_UART huart1       // C板 USART1 PA9=TX PA10=RX (MC-02 时代为 P10 排针, 同引脚)
 #define CC_LINK_BAUD 921600u      // CubeMX 默认 115200, 此处提频(照 grab_twin 先例)
 #define CC_LINK_TX_PERIOD_MS 33u  // 30Hz 上行
 #define CC_LINK_NJ 6u
