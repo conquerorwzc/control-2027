@@ -39,6 +39,7 @@
 #include "remote_control.h"
 #include "controller.h"  // ErrorType_e / PID_MOTOR_BLOCKED_ERROR
 #include "dmmotor.h"     // 拨盘: 达妙 DM-J4310
+#include "master_process.h"
 
 #include <math.h>
 
@@ -85,6 +86,33 @@ static float BenchStickNorm(int16_t raw, float deadband) {
   return (v > 0.0f) ? mag : -mag;
 }
 
+/* 视觉协议中的机器人 ID/颜色还没有台架专用配置，先按 0 发送。 */
+#define BENCH_VISION_ROBOT_ID 0u
+
+/**
+ * @brief 判断应用层能够安全使用的视觉目标。
+ *
+ * 不改 module 层时无法取得视觉接收时间戳，所以这里只能检查数据本身。
+ * 右拨杆松开、遥控离线或左拨杆停火仍会立即退出视觉模式。
+ */
+static uint8_t BenchVisionTargetUsable(void) {
+  const Vision_Receive_s *vision = robot->vision_recv_data;
+  if (vision == NULL) return 0;
+
+  float yaw = vision->gimbal_receive.yaw;
+  float pitch = vision->gimbal_receive.pitch;
+  if (!isfinite(yaw) || !isfinite(pitch)) return 0;
+
+  /* 当前协议没有 target_valid，三个值全零视为没有目标。 */
+  if (yaw == 0.0f && pitch == 0.0f &&
+      vision->shoot_receive.fire_flag == 0) {
+    return 0;
+  }
+
+  return yaw >= -YAW_SOFT_LIMIT && yaw <= YAW_SOFT_LIMIT &&
+         pitch >= PITCH_MIN_ANGLE && pitch <= PITCH_MAX_ANGLE;
+}
+
 /**
  * @brief 遥控映射: 云台 + 三只摩擦轮
  *        云台: 右摇杆 -> 目标角累加(IMU 绝对角反馈)
@@ -112,22 +140,6 @@ static void RemoteControlSet(void) {
     gimbal_target_init = 1;
   }
 
-  gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-  gimbal_ctrl_cmd->yaw += (-0.0002f) * (float)rc_data[TEMP].rc.rocker_r_;
-  gimbal_ctrl_cmd->pitch += (0.00009f)   * (float)rc_data[TEMP].rc.rocker_r1;
-
-  if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
-    gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
-  } else if (gimbal_ctrl_cmd->yaw < -YAW_SOFT_LIMIT) {
-    gimbal_ctrl_cmd->yaw = -YAW_SOFT_LIMIT;
-  }
-
-  if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
-  } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
-  }
-
   /* ---------------- 摩擦轮 ----------------
    * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
    * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
@@ -136,10 +148,54 @@ static void RemoteControlSet(void) {
    * 断联时 switch_left 会变成 0(无效值), 之前写 else 会把它当成下档 -> 摩擦轮全速疯转 */
   uint8_t sw_left = rc_data[TEMP].rc.switch_left;
 
-  if (switch_is_mid(sw_left) || switch_is_down(sw_left)) {
+  /* ---------------- 云台 -----------------
+   * 右拨杆上档请求自瞄；只有左侧不在停火档且视觉目标在机械范围内时
+   * 才覆盖云台目标。右拨杆离开上档后下一帧立即恢复手动。 */
+  uint8_t auto_aim_request =
+      switch_is_up(rc_data[TEMP].rc.switch_right) &&
+      !switch_is_up(sw_left) &&
+      BenchVisionTargetUsable();
+
+  if (auto_aim_request) {
+    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_VISION;
+    gimbal_ctrl_cmd->yaw = robot->vision_recv_data->gimbal_receive.yaw;
+    gimbal_ctrl_cmd->pitch = robot->vision_recv_data->gimbal_receive.pitch;
+    VisionSetMode(1);
+  } else {
+    VisionSetMode(0);
+    gimbal_ctrl_cmd->gimbal_mode =
+        switch_is_up(sw_left) ? GIMBAL_POWER_OFF : GIMBAL_ON;
+
+    if (!switch_is_up(sw_left)) {
+      gimbal_ctrl_cmd->yaw +=
+          (-0.0002f) * (float)rc_data[TEMP].rc.rocker_r_;
+      gimbal_ctrl_cmd->pitch +=
+          (0.00009f) * (float)rc_data[TEMP].rc.rocker_r1;
+
+      if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
+        gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
+      } else if (gimbal_ctrl_cmd->yaw < -YAW_SOFT_LIMIT) {
+        gimbal_ctrl_cmd->yaw = -YAW_SOFT_LIMIT;
+      }
+
+      if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
+        gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
+      } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
+        gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
+      }
+    }
+  }
+
+  if (switch_is_down(sw_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-  } else {
+  }
+    else if (switch_is_mid(sw_left) )
+  {
+        shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
+        shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
+  }
+    else {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
@@ -461,6 +517,13 @@ void RobotInit() {
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
 
+  /* 视觉模块会返回同一个 INS 单例；这里只初始化 USB VCP 和协议收发。 */
+  robot->vision_recv_data =
+      VisionInit(&gimbal_init_config.imu_init_config);
+  VisionSetRefereeData(shoot_init_config.shoot_param.target_speed,
+                       BENCH_VISION_ROBOT_ID);
+  VisionSetMode(0);
+
   /* ---------------- 拨盘: 达妙 DM-J4310 ----------------
    * 注册在这里, os_task.c 里紧接着 RobotInit() 调用的 DMMotorTaskInit() 才会给它建发送任务。
    * 初始化后目标 = 当前角度, 上电不会动; 遥控在线之前由 BenchLoaderTask() 卸力。 */
@@ -513,6 +576,8 @@ static void RobotCMDTask(void) {
 }
 
 void RobotTask() {
+  VisionSend();
+
   /* pitch 达妙电机: 必经路径上的使能保活.
    * 放在最前面, 不受 bench_arm / 云台模式影响; 失能就每 500ms 补发 0xFC,
    * 保证上电顺序怎么变(板子先上电/电机后上电)都能激活 */

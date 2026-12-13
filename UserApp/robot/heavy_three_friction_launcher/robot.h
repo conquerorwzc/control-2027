@@ -8,6 +8,7 @@
 #include "gimbal.h"
 #include "shoot.h"
 #include "referee.h"
+#include "master_process.h"
 
 #if defined(USE_DUAL_RC)
 #include "remote_control.h"
@@ -34,6 +35,7 @@ typedef struct {
 
   GimbalInstance *gimbal;
   ShootInstance *shoot;
+  Vision_Receive_s *vision_recv_data;
 } RobotInstance;
 
 /**
