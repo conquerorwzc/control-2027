@@ -1,7 +1,7 @@
 name: Assign layer reviewers
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -13,7 +13,10 @@ jobs:
   assign-reviewers:
     name: Detect changed layers and request reviews
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     env:
       BSP_REVIEWERS: ${{ vars.BSP_REVIEWERS }}
       BSP_TEAM_REVIEWERS: ${{ vars.BSP_TEAM_REVIEWERS }}
@@ -25,7 +28,7 @@ jobs:
       OTHER_TEAM_REVIEWERS: ${{ vars.OTHER_TEAM_REVIEWERS }}
     steps:
       - name: Classify files and assign reviewers
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const owner = context.repo.owner;
@@ -147,7 +150,7 @@ jobs:
             await core.summary.write();
 
             if (reviewers.length === 0 && team_reviewers.length === 0) {
-              core.warning('Layers were detected, but their reviewer variables are empty.');
+              core.warning('No reviewers remain after excluding the PR author.');
               return;
             }
 

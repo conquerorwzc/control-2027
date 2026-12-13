@@ -1,11 +1,14 @@
 # CI 配置说明
 
-本仓库包含两个 GitHub Actions 工作流：
+本仓库包含三个 GitHub Actions 工作流：
 
-- `assign-layer-reviewers.yml`：非草稿 PR 按 `Bsp/`、`Modules/`、`UserApp/` 及其他路径分类，添加标签并按配置请求审查。
+- `build.yml` 在 GitHub 托管的 Windows 环境交叉编译两套 Debug 配置。
+- `assign-layer-reviewers.yml`：仓库内非草稿 PR 按 `Bsp/`、`Modules/`、`UserApp/` 及其他路径分类，添加标签并按配置请求审查。
 - `auto-pull.yml`：指定分支发生 push 后，由 Windows 自托管 Runner 在后台获取远程提交，并仅将对应本地分支引用安全地快进。
 
 ## 1. 配置审查人
+
+使用 `pull_request` 事件，仅调用 GitHub API，不检出 PR 代码。草稿、来自 fork 的 PR 和 Dependabot PR 跳过自动分配。
 
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中添加以下仓库变量。多人或多个团队使用英文逗号分隔；未使用的变量可以留空。
 
@@ -50,3 +53,23 @@
 共享开发分支仍需手动同步 `dev`。在开发分支执行 `git fetch origin` 和 `git merge origin/dev`，详见 [PR 协作指南](../PR_CI使用说明.md)。
 
 > 安全提示：自托管 Runner 应仅用于受信任的仓库和分支。不要允许不受信任的工作流在存有敏感资料的个人机器上执行。
+
+## 3. 自动编译
+
+`build.yml` 对目标为 `dev` 或 `master` 的 PR（含草稿）及这两个分支的推送运行。PR 构建检查合并后的代码。工作流使用只读权限，校验 Arm GNU Toolchain 14.3.Rel1 压缩包的 SHA-256 后安装。
+
+| 检查 | ROBOT_TYPE | BOARD_TYPE |
+| --- | --- | --- |
+| Debug (stm32-f4) | `sentry_omni_chassis` | 由项目配置选定 |
+| Debug (stm32-h7) | `infantry_wheel_legged_sjtu` | `CHASSIS_BOARD` |
+
+修改覆盖范围时更新 `build.yml` 的矩阵。每项检查都要求配置、编译和链接成功，并生成非空的 ELF、HEX 和 BIN。警告保留在日志中。其他机器人、其他板型、Release 和实机行为需另行验证。
+
+本地复现时使用独立构建目录，避免 CMake 沿用其他目标的缓存。
+
+```sh
+cmake -S . -B build/f4 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DROBOT_TYPE=sentry_omni_chassis
+cmake --build build/f4
+cmake -S . -B build/h7 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DROBOT_TYPE=infantry_wheel_legged_sjtu -DBOARD_TYPE=CHASSIS_BOARD
+cmake --build build/h7
+```
