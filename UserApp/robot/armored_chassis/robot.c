@@ -17,7 +17,7 @@ static DJIMotorInstance *wheel_lr;
 static DJIMotorInstance *wheel_rr;
 static DJIMotorInstance *guide_left;
 static DJIMotorInstance *guide_right;
-static volatile float guide_target_deg;  // 两台引导电机相对各自上电零位的共用转子角度目标，单位 °
+static volatile float guide_target_deg; // 两台引导电机相对各自上电零位的共用转子角度目标，单位 °
 static DJIMotorInstance *side_left_3508;
 static DJIMotorInstance *side_right_3508;
 static DJIMotorInstance *side_left_2006;
@@ -34,7 +34,7 @@ static DMMotorInstance *lift_rr;
 // 抬升数组按左前、右前、左后、右后排列。模数为 2，前侧 30 齿，后侧 50 齿。
 // 分度圆半径 r = 模数 × 齿数 / 2。齿条位移 s = r × 转角，线速度 v = r × 角速度。
 static const float kLiftPitchRadiusMm[4] = {30.0f, 30.0f, 50.0f, 50.0f};
-static const float kLiftSpeedMmS = 110.0f;  // 回零和正常升降共用的齿条轨迹速度，单位 mm/s
+static const float kLiftSpeedMmS = 110.0f; // 回零和正常升降共用的齿条轨迹速度，单位 mm/s
 static const float kLiftSyncGain = 2.0f;   // 将各轴跟踪误差与四轴平均误差之差换算为纠偏速度，单位 1/s
 static const float kLiftMaxSyncMmS = 1.0f; // 单轴纠偏速度的幅值上限，单位 mm/s
 
@@ -114,8 +114,10 @@ static float RemoteAxis(int16_t input)
 static void SetDjiMotorsEnabled(bool enabled)
 {
     DJIMotorInstance *const dji_motors[] = {
-        wheel_lf, wheel_rf,
-        wheel_lr, wheel_rr,
+        wheel_lf,
+        wheel_rf,
+        wheel_lr,
+        wheel_rr,
     };
 
     for (unsigned int i = 0; i < sizeof(dji_motors) / sizeof(dji_motors[0]); ++i)
@@ -262,7 +264,7 @@ static bool LiftHomeTask(DMMotorInstance *const motors[4], float dt)
  *          纠偏比较每轴相对本组目标的跟踪误差，使前后目标有意保留的位移差不参与纠偏。
  *          失能或反馈不可用时停止四路力矩输出，并重置尚未完成的回零搜索。
  */
-static void LiftTask(bool enabled, bool hold_position, float lift_stick)
+static bool LiftTask(bool enabled, bool hold_position, float lift_stick)
 {
     DMMotorInstance *const motors[] = {lift_lf, lift_rf, lift_lr, lift_rr};
 
@@ -287,7 +289,7 @@ static void LiftTask(bool enabled, bool hold_position, float lift_stick)
     else if (!lift_reference_ready)
     {
         if (LiftHomeTask(motors, dt))
-            return;
+            return false;
 
         all_ready = false;
     }
@@ -297,7 +299,7 @@ static void LiftTask(bool enabled, bool hold_position, float lift_stick)
         for (unsigned int i = 0; i < 4; ++i)
             DMMotorStop(motors[i]);
 
-        return;
+        return false;
     }
 
     // 共用目标取后侧下限到 0 mm 的范围，让轨迹能走完后侧行程。前侧下限在分组参考处应用。
@@ -363,19 +365,17 @@ static void LiftTask(bool enabled, bool hold_position, float lift_stick)
         // 纠偏幅值单独限幅，与共用轨迹速度相加后再换算成角速度。
         const float error_mm = lift_position_mm[i] - ref_mm;
         const float sync_mm_s = kLiftSyncGain * (average_error_mm - error_mm);
-        const float correction_mm_s =
-            fmaxf(-kLiftMaxSyncMmS, fminf(kLiftMaxSyncMmS, sync_mm_s));
+        const float correction_mm_s = fmaxf(-kLiftMaxSyncMmS, fminf(kLiftMaxSyncMmS, sync_mm_s));
 
         // 本组位置参考压在软限位时，关掉该组速度前馈。位置环继续追踪限位位置，按负载输出保持力矩。
-        lift_speed_ff_rad_s[i] = ref_mm <= min_mm
-            ? 0.0f
-            : (ref_speed_mm_s + correction_mm_s) / radius_mm;
+        lift_speed_ff_rad_s[i] = ref_mm <= min_mm ? 0.0f : (ref_speed_mm_s + correction_mm_s) / radius_mm;
 
         // 将分组位移参考换成相对转角，再加各轴的上挡块角度，得到位置环的多圈角度指令。
         const float angle_ref_rad = lift_start_angle_rad[i] + ref_mm / radius_mm;
         DMMotorSetPIDRef(motors[i], angle_ref_rad);
         DMMotorEnable(motors[i]);
     }
+    return true;
 }
 
 /**
@@ -386,7 +386,7 @@ static void LiftTask(bool enabled, bool hold_position, float lift_stick)
  *          中档每周期按横向杆量推进共用角度目标。上档传入零杆量，继续跟踪切档前的目标。
  *          失能或任一路掉线时停止两路电流输出。恢复使能后沿用已记录的零位和角度目标。
  */
-static void GuideTask(bool enabled, float guide_stick)
+static bool GuideTask(bool enabled, float guide_stick)
 {
     static uint32_t last_tick;
     static bool zero_recorded;
@@ -395,12 +395,10 @@ static void GuideTask(bool enabled, float guide_stick)
     // 失能期间也更新时间戳，避免把停机时间算进重新使能时的角度增量。
     const float dt = DWT_GetDeltaT(&last_tick);
 
-    const bool motors_online = DaemonIsOnline(guide_left->daemon) &&
-                               DaemonIsOnline(guide_right->daemon);
+    const bool motors_online = DaemonIsOnline(guide_left->daemon) && DaemonIsOnline(guide_right->daemon);
 
     // 守护进程上电即有初始计数，因此取零前还需确认两路都收过反馈帧。
-    if (!zero_recorded && motors_online &&
-        guide_left->motor_can_instance->rx_len == 8u &&
+    if (!zero_recorded && motors_online && guide_left->motor_can_instance->rx_len == 8u &&
         guide_right->motor_can_instance->rx_len == 8u)
     {
         left_zero_deg = guide_left->measure.total_angle;
@@ -412,7 +410,7 @@ static void GuideTask(bool enabled, float guide_stick)
     {
         DJIMotorStop(guide_left);
         DJIMotorStop(guide_right);
-        return;
+        return false;
     }
 
     // 归一化杆量乘满杆角速度和本次周期时长，得到本周期应增加的相对转子角度。
@@ -423,6 +421,7 @@ static void GuideTask(bool enabled, float guide_stick)
     DJIMotorSetPIDRef(guide_right, right_zero_deg + guide_target_deg);
     DJIMotorEnable(guide_left);
     DJIMotorEnable(guide_right);
+    return true;
 }
 
 /**
@@ -437,7 +436,10 @@ static void GuideTask(bool enabled, float guide_stick)
 static void SideTask(bool enabled, float stick_2006, float stick_3508)
 {
     DJIMotorInstance *const motors[] = {
-        side_left_2006, side_right_2006, side_left_3508, side_right_3508,
+        side_left_2006,
+        side_right_2006,
+        side_left_3508,
+        side_right_3508,
     };
 
     const float target_rate_3508_deg_s = 2700.0f; // 3508 满杆时的位置目标变化率，单位 °/s
@@ -462,8 +464,7 @@ static void SideTask(bool enabled, float stick_2006, float stick_3508)
         const bool is_3508 = i >= 2;
 
         // 在线且收过完整反馈帧后，才可用该轴反馈记零或闭环控制。
-        if (!enabled || !DaemonIsOnline(motor->daemon) ||
-            motor->motor_can_instance->rx_len != 8u)
+        if (!enabled || !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
         {
             // 失能或反馈中断时清除未完成的搜索计时，下次允许输出时从当前位置重新开始。
             if (is_3508 && !zero_recorded[i])
@@ -509,8 +510,8 @@ static void SideTask(bool enabled, float stick_2006, float stick_3508)
 
             // 转速幅值低于 60 °/s 且反馈电流幅值高于 300 原始计数时累计接触时间。
             // 任一条件断开即清零，要求两个条件连续满足 80 ms。
-            const bool at_stop = fabsf(motor->measure.speed_aps) < 60.0f &&
-                                 fabsf((float)motor->measure.real_current) > 300.0f;
+            const bool at_stop =
+                fabsf(motor->measure.speed_aps) < 60.0f && fabsf((float)motor->measure.real_current) > 300.0f;
             contact_s[home_index] = at_stop ? contact_s[home_index] + dt : 0.0f;
 
             if (contact_s[home_index] < 0.08f)
@@ -557,19 +558,160 @@ static void SideTask(bool enabled, float stick_2006, float stick_3508)
     }
 }
 
+/** @brief 根据引导启动后的时间，插值得到四个麦轮共用的速度指令。 */
+static float FirstStepWheelSpeed(float elapsed_s)
+{
+    static const struct
+    {
+        float time_s;
+        float speed_deg_s;
+    } points[] = {
+        {0.30f, 0.0f}, {0.62f, -20800.0f}, {1.15f, -10000.0f}, {1.50f, -7800.0f}, {1.60f, 0.0f},
+    };
+
+    if (elapsed_s < points[0].time_s)
+        return 0.0f;
+
+    for (unsigned int i = 1; i < sizeof(points) / sizeof(points[0]); ++i)
+    {
+        if (elapsed_s < points[i].time_s)
+        {
+            const float fraction = (elapsed_s - points[i - 1].time_s) / (points[i].time_s - points[i - 1].time_s);
+            return points[i - 1].speed_deg_s + fraction * (points[i].speed_deg_s - points[i - 1].speed_deg_s);
+        }
+    }
+
+    return 0.0f;
+}
+
+/** @brief 共用参考到达端点后，确认四根齿条分别跟到各自的位置。 */
+static bool FirstStepLiftAtTarget(float target_mm)
+{
+    if (lift_ref_mm != target_mm)
+        return false;
+
+    const float front_mm = fmaxf(kLiftFrontMinTargetMm, target_mm);
+    const float rear_mm = fmaxf(kLiftRearMinTargetMm, target_mm);
+    const float tolerance_mm = 5.0f;
+
+    return fabsf(lift_position_mm[0] - front_mm) <= tolerance_mm &&
+           fabsf(lift_position_mm[1] - front_mm) <= tolerance_mm &&
+           fabsf(lift_position_mm[2] - rear_mm) <= tolerance_mm && fabsf(lift_position_mm[3] - rear_mm) <= tolerance_mm;
+}
+
 /**
- * @brief 根据右拨杆选择右摇杆的控制对象。
- * @details 上档用右摇杆竖轴控制 3508、横轴控制 2006。已回零的抬升机构和引导轮维持位置参考。
- *          中档用右摇杆竖轴控制抬升、横轴控制引导，牵引保持位置目标。上档和中档均保留麦轮控制。
- *          右拨杆下档、拨杆状态无效或遥控离线时，停止各电机输出并清除麦轮的自转滤波值。
+ * @brief 周期执行一级台阶动作，依次抬升、推进和收回。
+ * @param[in] allowed 遥控在线且右拨杆处于中档。
+ * @param[in] start 左拨杆本周期刚切到上档。
+ * @return 本周期接管麦轮、抬升和引导时返回 true。
+ */
+static bool FirstStepTask(bool allowed, bool start)
+{
+    static enum
+    {
+        STEP_IDLE,
+        STEP_EXTEND,
+        STEP_ADVANCE,
+        STEP_RETRACT,
+    } stage;
+    static uint32_t last_tick;
+    static float advance_s;
+    static float guide_start_deg;
+
+    const float dt = DWT_GetDeltaT(&last_tick);
+    const float guide_move_deg = 79500.0f;
+    const float guide_time_s = 1.65f;
+    const float guide_tolerance_deg = 500.0f;
+
+    if (!allowed)
+    {
+        if (stage != STEP_IDLE)
+            lift_target_mm = lift_ref_mm;
+
+        stage = STEP_IDLE;
+        return false;
+    }
+
+    if (stage == STEP_IDLE)
+    {
+        if (!start || !lift_reference_ready)
+            return false;
+
+        stage = STEP_EXTEND;
+        guide_start_deg = guide_target_deg;
+        rotate_command = 0.0f;
+    }
+
+    // 伸出和推进期间保持伸出目标，收回阶段把目标设到上挡块零位。
+    lift_target_mm = stage == STEP_RETRACT ? 0.0f : kLiftRearMinTargetMm;
+    const bool lift_running = LiftTask(true, false, 0.0f);
+
+    if (stage == STEP_ADVANCE)
+    {
+        advance_s += dt;
+        guide_target_deg = guide_start_deg + guide_move_deg * fminf(1.0f, advance_s / guide_time_s);
+    }
+
+    const bool guide_running = GuideTask(true, 0.0f);
+    float wheel_speed_deg_s = 0.0f;
+
+    if (!lift_running || !guide_running)
+    {
+        lift_target_mm = lift_ref_mm;
+        stage = STEP_IDLE;
+    }
+    else if (stage == STEP_EXTEND && FirstStepLiftAtTarget(kLiftRearMinTargetMm))
+    {
+        advance_s = 0.0f;
+        stage = STEP_ADVANCE;
+    }
+    else if (stage == STEP_ADVANCE)
+    {
+        wheel_speed_deg_s = FirstStepWheelSpeed(advance_s);
+
+        const float left_error_deg = guide_left->motor_controller.pid_ref - guide_left->measure.total_angle;
+        const float right_error_deg = guide_right->motor_controller.pid_ref - guide_right->measure.total_angle;
+
+        // 引导斜坡完成时，麦轮曲线已经归零。左右引导均到位后开始收回。
+        if (advance_s >= guide_time_s && fabsf(left_error_deg) <= guide_tolerance_deg &&
+            fabsf(right_error_deg) <= guide_tolerance_deg)
+        {
+            stage = STEP_RETRACT;
+        }
+    }
+    else if (stage == STEP_RETRACT && FirstStepLiftAtTarget(0.0f))
+    {
+        stage = STEP_IDLE;
+    }
+
+    DJIMotorSetPIDRef(wheel_lf, wheel_speed_deg_s);
+    DJIMotorSetPIDRef(wheel_rf, wheel_speed_deg_s);
+    DJIMotorSetPIDRef(wheel_lr, wheel_speed_deg_s);
+    DJIMotorSetPIDRef(wheel_rr, wheel_speed_deg_s);
+    return true;
+}
+
+/**
+ * @brief 按右拨杆分配控制，并处理一级台阶的一次性触发。
+ * @details 中档下左拨杆由中档或下档切上档时启动，右拨杆离开中档时退出。
  */
 void RobotTask(void)
 {
+    static bool first_step_armed;
+
     const RC_ctrl_t *remote = &remote_data[TEMP];
+    const bool remote_online = RemoteControlIsOnline();
     const bool traction_mode = switch_is_up(remote->rc.switch_right);
     const bool lift_guide_mode = switch_is_mid(remote->rc.switch_right);
+    const bool left_up = switch_is_up(remote->rc.switch_left);
+    const bool start_first_step = first_step_armed && left_up;
 
-    if (!RemoteControlIsOnline() || (!traction_mode && !lift_guide_mode))
+    first_step_armed = remote_online && lift_guide_mode &&
+                       (switch_is_mid(remote->rc.switch_left) || switch_is_down(remote->rc.switch_left));
+
+    const bool first_step_active = FirstStepTask(remote_online && lift_guide_mode, start_first_step);
+
+    if (!remote_online || (!traction_mode && !lift_guide_mode))
     {
         LiftTask(false, false, 0.0f);
         GuideTask(false, 0.0f);
@@ -585,23 +727,28 @@ void RobotTask(void)
         return;
     }
 
-    // 将右摇杆统一为上推为正、左推为正，供两种工作挡位使用。
-    const float vertical = RemoteAxis(remote->rc.rocker_r1);
-    const float horizontal = -RemoteAxis(remote->rc.rocker_r_);
-
-    WheelTask(remote);
-
-    if (traction_mode)
+    if (first_step_active)
     {
-        LiftTask(true, true, 0.0f);
-        GuideTask(true, 0.0f);
-        SideTask(true, horizontal, vertical);
+        SideTask(true, 0.0f, 0.0f);
     }
     else
     {
-        LiftTask(true, false, vertical);
-        GuideTask(true, horizontal);
-        SideTask(true, 0.0f, 0.0f);
+        const float vertical = RemoteAxis(remote->rc.rocker_r1);
+        const float horizontal = -RemoteAxis(remote->rc.rocker_r_);
+
+        WheelTask(remote);
+        if (traction_mode)
+        {
+            LiftTask(true, true, 0.0f);
+            GuideTask(true, 0.0f);
+            SideTask(true, horizontal, vertical);
+        }
+        else
+        {
+            LiftTask(true, false, vertical);
+            GuideTask(true, horizontal);
+            SideTask(true, 0.0f, 0.0f);
+        }
     }
 
     if (!motors_enabled)
