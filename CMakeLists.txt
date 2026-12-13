@@ -32,6 +32,7 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "infantry_wheel_legged_sjtu")
 # set(ROBOT_TYPE "loader_test")
 # set(ROBOT_TYPE "sentry_friction")
+#set(ROBOT_TYPE "sentry_chassis")
 #set(ROBOT_TYPE "sentry_gimbal")
 # 云台板（F4）：infantry_steering_gimbal；底盘板（H7）：infantry_steering_chassis，二选一。
 #set(ROBOT_TYPE "infantry_steering_chassis")
