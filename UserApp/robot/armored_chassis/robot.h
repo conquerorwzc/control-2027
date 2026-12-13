@@ -1,27 +1,21 @@
-/**
- * @file robot.h
- * @brief 重装底盘提供给框架的初始化与周期运行接口。
- */
+#pragma once
 
-//
-// Created by CX330y on 2026/11/23.
-//
+#include "chassis.h"
+#include "remote_control.h"
 
-#ifndef CONTROL_2026_ROBOT_H
-#define CONTROL_2026_ROBOT_H
+/** 车型入口持有的整机状态，遥控解码数据由 remote 模块更新。 */
+typedef struct {
+    RC_ctrl_t *remote;
+    ChassisInstance chassis;
+    Publisher_t *cmd_pub;
+    bool first_step_armed; // 上周期在有效中档观察到左拨杆中／下档，允许下一次上拨触发。
+} RobotInstance;
 
-/**
- * @brief 注册重装底盘电机并初始化 DBUS 遥控接收，电机控制输出初始为停止。
- * @note 由框架在周期调用 RobotTask() 之前执行一次。
- */
+/** @brief 在机器人任务启动时注册底盘、UART5 DBUS 接收和命令发布者，电机初始停止输出。 */
 void RobotInit(void);
-
 /**
- * @brief 处理遥控档位切换、手动控制和一级台阶半自动控制。
- * @details 手动时上档用右摇杆控制牵引，中档用右摇杆控制抬升和引导，左摇杆和拨轮控制麦轮。
- *          右拨杆中档时，左拨杆从中档或下档拨到上档可触发一次上台阶。动作完成后恢复手动。
- *          右拨杆下档或遥控离线时停止电机输出。
- * @note 由框架在 RobotInit() 完成后周期调用。
+ * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
+ * @details 中档控制升降和引导，上档控制侧边牵引。两个档位都允许手动行驶，
+ *          中档还可通过左拨杆触发一级台阶。下档或遥控离线时发布失能命令。
  */
 void RobotTask(void);
-#endif // CONTROL_2026_ROBOT_H
