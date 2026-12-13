@@ -398,7 +398,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 // 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
 static CANComm_Init_Config_s comm_config = {
     .recv_data_len = 24,
-    .send_data_len = 24,
+    .send_data_len = sizeof(SentryGimbalToChassis_s),
     .daemon_count = 1000, // 1000 * 10ms = 10s 无数据判定离线
     .can_config = {
         .can_handle = &hcan1,

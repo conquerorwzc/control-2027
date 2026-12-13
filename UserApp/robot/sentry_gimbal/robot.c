@@ -1,6 +1,7 @@
 #include "robot.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "bsp_dwt.h"
 #include "daemon.h"
@@ -14,6 +15,7 @@ static RobotInstance *robot = &robot_instance;
 
 CANCommInstance *can_comm_instance = NULL;
 static Int16ToBytes transmit_data;
+static SentryGimbalToChassis_s send_data;
 
 //连发模式切换
 static uint8_t UpdateBurstSelection(uint8_t left, int16_t dial, uint8_t control_enabled)
@@ -191,14 +193,23 @@ static void RemoteControlSet(void)
     }
 }
 
+static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid)
+{
+    robot_cmd_t cmd;
+    *valid = NavigatorGetCmd(&cmd);
+    *vx = *valid ? cmd.speed_vector.vx : 0.0f;
+    *vy = *valid ? cmd.speed_vector.vy : 0.0f;
+    *wz = *valid ? cmd.speed_vector.wz : 0.0f;
+}
+
 /**
- * @brief 双板通信发送：与 infantry_steering_chassis 底盘板约定的 24 字节布局。
+ * @brief 双板通信发送：保留原 24 字节布局，追加导航数据，总长 40 字节。
  *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
  */
 static void BoardCommSend(void)
 {
     // RobotTask 约 1kHz，这里按 BOARD_COMM_PERIOD_MS 门控到约 100Hz；
-    // 24B 载荷每帧拆 4 个 CAN 帧，降频后 CAN 负载从约 44% 降到约 4.4%。
+    // 哨兵 40B 载荷加协议头尾共拆 6 个 CAN 帧。
     static float last_ms = -BOARD_COMM_PERIOD_MS;
     float now_ms = DWT_GetTimeline_ms();
     if (now_ms - last_ms < BOARD_COMM_PERIOD_MS)
@@ -267,7 +278,11 @@ static void BoardCommSend(void)
 
     board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE && !robot->gimbal->big_yaw_virtual_imu.config.enable;
 
-    CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
+    memcpy(&send_data.remote, board_can_comm_data.tx_buff, sizeof(send_data.remote));
+    send_data.switch_left = rc->rc.switch_left;
+    send_data.rc_online = RemoteControlIsOnline();
+    FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid);
+    CANCommSend(can_comm_instance, (uint8_t *)&send_data);
 }
 
 void RobotInit(void)
@@ -278,6 +293,8 @@ void RobotInit(void)
     robot->shoot = ShootInit(&shoot_init_config);
     can_comm_instance = CANCommInit(&comm_config);
     VofaInit();
+    // VOFA 保持 USART1，导航接收使用 USART6（115200 8N1）。
+    robot->navigator_data = navigator_init(&huart6);
 }
 
 void RobotCMDTask(void)
