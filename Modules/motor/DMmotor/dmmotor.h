@@ -66,6 +66,7 @@ typedef struct {
   CANInstance* motor_can_instance;
   Motor_Type_e motor_type;
   Motor_Working_Type_e stop_flag;
+  uint32_t tx_period_ms;  // 控制帧发送间隔，默认 1 ms，任务创建前可按机构设置
 
   DaemonInstance* daemon;
   uint32_t feed_cnt;
