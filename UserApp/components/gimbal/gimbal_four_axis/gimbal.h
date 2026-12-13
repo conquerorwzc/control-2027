@@ -32,8 +32,8 @@
  * ★ 量级：chassis_rotate_wz 是原始 wz 单位（小陀螺满速约 5000），不是 rad/s。
  *   1 圈/秒 = 6.28 rad/s → GAIN ≈ 6.28 / 5000 ≈ 0.0013。
  *   填 1.0 会给出 5000 rad/s 的速度目标，电机直接满力顶死，切勿这么填。 */
-#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0013f
-#define BIG_YAW_CHASSIS_SPIN_FF_SIGN (+1.0f)
+#define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0005f
+#define BIG_YAW_CHASSIS_SPIN_FF_SIGN (-1.0f)
 
 /* 水平档小 Yaw 保持中位：1 = 水平档把小 Yaw 目标取成虚拟 IMU 角，使关节回到中位，
  * 水平档的瞄准由大 Yaw 单独完成（精度只靠大 Yaw）；0 = 两轴共同瞄准（原行为）。
@@ -96,6 +96,15 @@ typedef struct {
     int8_t big_yaw_friction_dir;
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
+    // 1 = 大小 Pitch 都换用"软" PID（大 Pitch 不在竖直位：水平档或折叠过程中），
+    // 0 = 用初始化时配置的正常 PID。只有 pitch_soft_pid_enable = 1 时才生效。
+    // 由机器人层按折叠状态每周期给出：fold 到位且竖直 -> 0，其余（含折叠中）-> 1。
+    uint8_t pitch_soft_pid;
+    // 视觉前馈：由机器人层每周期按视觉下发的目标运动填充，非视觉模式必须清 0。
+    float yaw_vel_ff;    // 大 Yaw 速度环前馈，rad/s
+    float pitch_vel_ff;  // 小 Pitch 速度环前馈，rad/s
+    float yaw_acc_ff;    // 大 Yaw 力矩前馈，N*m
+    float pitch_acc_ff;  // 小 Pitch 力矩前馈，N*m
 } Gimbal_Ctrl_Cmd_s;
 /* 重力补偿极性定义
  *      o--------o---------Δ
@@ -148,6 +157,7 @@ typedef struct {
 typedef struct {
     float speed_rad_s;                     // 速度 PID 目标前馈
     float friction_torque_nm;              // 速度 PID 后叠加的摩擦力矩
+    float total_torque_nm;                 // 摩擦 + 视觉加速度前馈；驱动的 current_feedforward 读它
     volatile uint8_t friction_enabled;     // Ozone 在线调参
     volatile float friction_magnitude_nm;
     volatile float friction_slew_nm_s;
@@ -163,15 +173,16 @@ typedef struct {
 
 /* 小 Pitch 的 IMU 反馈限位（命令域就是 IMU Pitch，单位 deg）。
  * 与编码器窗口 small_pitch_limit 串联使用，两者取交集，谁先到谁生效：
- *   - 软限位：目标夹到 [min_deg, max_deg]；
- *   - 硬故障：实测 IMU 角超出 [min_deg - margin, max_deg + margin] 时锁存零力矩，
- *     回到 [min_deg, max_deg] 内自动恢复。
+ *   - 软限位：目标夹到 [min_deg, max_deg]；越界时目标按 2 rad/s 从实测移回窗口内，
+ *     电机保持使能自动回位；
+ *   - 堵转：越界后 800 ms 没有向窗口内靠近才停机，1.5 s 后自动重试；失能/重新使能
+ *     会清掉锁存并重新尝试。
  * enable = 0 或 max_deg <= min_deg 时整段跳过，保持原行为。参数由机器人层配置。 */
 typedef struct {
     uint8_t enable;    // 1 = 开启
     float min_deg;     // 软限位下限，单位 deg（通常为负）
     float max_deg;     // 软限位上限，单位 deg
-    float margin_deg;  // 超出软限位多少后判硬故障，单位 deg
+    float margin_deg;  // 保留字段；当前堵转判据不再使用
 } ImuPitchLimit_Init_Config_s;
 
 typedef struct {
@@ -202,6 +213,13 @@ typedef struct {
     BurstFeedforward_Init_Config_s burst_config;
     BigYawFrictionFeedforward_Init_Config_s big_yaw_friction_config;  // 大 Yaw 摩擦/突破前馈
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
+    // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时换上，
+    // 让让位、折臂这类动作柔和一些。enable = 0 时始终用上面 motor_config 里的 PID。
+    PID_Init_Config_s pitch_soft_speed_PID;        // 小 Pitch 软速度环：rad/s -> N*m
+    PID_Init_Config_s pitch_soft_angle_PID;        // 小 Pitch 软位置环：deg -> rad/s
+    PID_Init_Config_s big_pitch_soft_speed_PID;    // 大 Pitch 软速度环：rad/s -> N*m
+    PID_Init_Config_s big_pitch_soft_angle_PID;    // 大 Pitch 软位置环：rad -> rad/s
+    uint8_t pitch_soft_pid_enable;
 } Gimbal_Init_Config_s;
 
 typedef struct {
@@ -226,8 +244,23 @@ typedef struct {
     volatile float small_pitch_imu_limit_max_deg;
     volatile float small_pitch_imu_limit_margin_deg;
     AxisLimit_State_e small_yaw_hard_fault;
+    // 小 Pitch 的编码器窗口与枪口 IMU 窗口各自锁存，机器层只看聚合后的 small_pitch_hard_fault。
+    // 分开是为了避免“界内的窗口把另一个窗口的锁存清掉、下一周期又被重新锁存”的死循环。
+    AxisLimit_State_e small_pitch_enc_hard_fault;
+    AxisLimit_State_e small_pitch_imu_hard_fault;
     AxisLimit_State_e small_pitch_hard_fault;
     AxisLimit_State_e big_pitch_hard_fault;
+    // 双 Pitch 双 PID：正常/软两套参数副本（Ozone 可在线改），active 表示当前生效的是软 PID。
+    PID_Init_Config_s small_pitch_normal_speed_PID;
+    PID_Init_Config_s small_pitch_normal_angle_PID;
+    PID_Init_Config_s small_pitch_soft_speed_PID;
+    PID_Init_Config_s small_pitch_soft_angle_PID;
+    PID_Init_Config_s big_pitch_normal_speed_PID;
+    PID_Init_Config_s big_pitch_normal_angle_PID;
+    PID_Init_Config_s big_pitch_soft_speed_PID;
+    PID_Init_Config_s big_pitch_soft_angle_PID;
+    uint8_t pitch_soft_pid_enable;
+    uint8_t pitch_soft_pid_active;
 } GimbalInstance;
 /**
  * @brief 初始化云台,会被RobotInit()调用

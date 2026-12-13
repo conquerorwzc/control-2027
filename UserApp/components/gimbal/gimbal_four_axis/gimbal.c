@@ -53,6 +53,11 @@ static struct {
     BigPitchTransitionState state;
 } big_pitch_transition;
 
+// 1 = 本次 IDLE 由失能（GIMBAL_POWER_OFF 的 StopGimbal）产生。
+// 重新使能时直接跟随拨杆姿态（中=竖直、上=水平）；故障/掉线产生的 IDLE 仍保持
+// “先不动、换档再动”的原行为。
+static uint8_t big_pitch_track_on_enable;
+
 static float PitchTorqueToPID(const DMMotorInstance *motor, float direction, float torque_nm)
 {
     float output = direction * torque_nm;
@@ -133,8 +138,9 @@ static void UpdatePitchFeedforward(void)
                          gimbal->pitch_feedforward.burst_config.small_pitch_nm) : 0.0f;
     gimbal->pitch_feedforward.big_total_nm = gimbal->gravity_feedforward.big_pitch_feedforward +
         gimbal->pitch_feedforward.big_burst_nm;
+    // 小 Pitch 力矩前馈 = 重力 + 连发补偿 + 视觉加速度前馈（N*m，非视觉模式为 0）。
     gimbal->pitch_feedforward.small_total_nm = gimbal->gravity_feedforward.small_pitch_feedforward +
-        gimbal->pitch_feedforward.small_burst_nm;
+        gimbal->pitch_feedforward.small_burst_nm + gimbal_ctrl_cmd->pitch_acc_ff;
 }
 static void ResetController(Motor_Controller_s *controller)
 {
@@ -155,14 +161,22 @@ static float ClampFloat(float value, float min_value, float max_value)
 /* ---------------- 越限回位：只夹取 + 堵转超时 ----------------
  * 越界后不再立即停机锁存：目标从实测位置按限速向窗口内移动，电机保持使能，
  * 位置环自然把轴带回边界（上电时超出限位也能自动回位，不用手掰）。
- * 只有"越界后长时间没有向窗口内靠近"才判堵转、停机锁存，保留机械保护。
- * 每个轴一份运行时状态，互不干扰。 */
+ * 只有"越界后长时间没有向窗口内靠近"才判堵转、停机，保留机械保护。
+ * 每个轴一份运行时状态，互不干扰。
+ *
+ * 堵转停机不是永久锁死：冷却 kAxisStallRetryMs 后自动重新起一次回位曲线，
+ * 同时失能/重新使能会清掉全部锁存（见 ResetAxisLimitLatch()）。原实现只锁存
+ * 不清除，且恢复条件是实测回到软窗口内，一旦锁存就必须手动把轴掰回窗口才有
+ * 力矩——这正是"使能时越界不能自动回位"的原因。 */
 static const uint32_t kAxisStallTimeoutMs = 800U;      // 越界后无进展多久判堵转
-static const float kAxisStallProgressRad = 0.02f;      // 认为"有进展"的最小靠近量
+static const float kAxisStallProgressRad = 0.01f;      // 认为"有进展"的最小靠近量（约 0.57°）
+static const float kAxisOnLimitToleranceRad = 0.05f;   // 距窗口小于此值视为已贴边（约 2.9°），不判堵转
 static const float kAxisReturnSlewRadPerSec = 2.0f;    // 回位时目标的最大移动速度
+static const uint32_t kAxisStallRetryMs = 1500U;       // 堵转停机后多久自动重试一次回位
 
 typedef struct {
     uint32_t stall_since_ms;      // 0 = 当前未越界
+    uint32_t retry_at_ms;         // 0 = 无待重试；>0 = 冷却结束时刻
     float stall_best_out_rad;     // 越界期间离窗口的最近距离
     float return_target_rad;      // 回位期间的目标（指令域）
     uint8_t returning;            // 1 = 正在回位
@@ -172,6 +186,40 @@ static AxisLimitRuntime_s small_yaw_runtime;
 static AxisLimitRuntime_s small_pitch_runtime;
 static AxisLimitRuntime_s small_pitch_imu_runtime;
 static AxisLimitRuntime_s big_pitch_runtime;
+
+static void ResetAxisLimitRuntime(AxisLimitRuntime_s *rt)
+{
+    rt->stall_since_ms = 0U;
+    rt->retry_at_ms = 0U;
+    rt->stall_best_out_rad = 0.0f;
+    rt->return_target_rad = 0.0f;
+    rt->returning = 0U;
+}
+
+/* 失能/重新使能时清掉全部限位锁存与计时。
+ * 上层重新使能就应该重新尝试一次越界回位，而不是因为上一次的堵转锁存就一直零力矩。 */
+static void ResetAxisLimitLatch(void)
+{
+    gimbal->small_yaw_hard_fault = AXIS_LIMIT_OK;
+    gimbal->small_pitch_enc_hard_fault = AXIS_LIMIT_OK;
+    gimbal->small_pitch_imu_hard_fault = AXIS_LIMIT_OK;
+    gimbal->small_pitch_hard_fault = AXIS_LIMIT_OK;
+    gimbal->big_pitch_hard_fault = AXIS_LIMIT_OK;
+    ResetAxisLimitRuntime(&small_yaw_runtime);
+    ResetAxisLimitRuntime(&small_pitch_runtime);
+    ResetAxisLimitRuntime(&small_pitch_imu_runtime);
+    ResetAxisLimitRuntime(&big_pitch_runtime);
+}
+
+/* 大 Pitch 正在按 800 ms 曲线动作时，枪口 IMU 俯仰主要由大 Pitch 带动，
+ * 小 Pitch 无法独立把 IMU 角拉回窗口。这段时间不累计小 Pitch 的堵转时间，
+ * 避免大 Pitch 还没到位、小 Pitch 就先被判堵转锁存。 */
+static uint8_t BigPitchIsMoving(void)
+{
+    if (big_pitch_transition.state == BIG_PITCH_IDLE)
+        return 0U;
+    return (uint32_t)(HAL_GetTick() - big_pitch_transition.start_ms) <= kBigPitchTransitionDurationMs;
+}
 
 static void __attribute__((optimize("no-finite-math-only"))) UpdateBigYawVirtualImu(void)
 {
@@ -226,27 +274,56 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
     const float out_rad = fmaxf(joint_rad - limit->max_rad, limit->min_rad - joint_rad);
 
     if (out_rad > 0.0f) {
-        // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
         const uint32_t now = HAL_GetTick();
-        if (rt->stall_since_ms == 0U) {
-            rt->stall_since_ms = now;
-            rt->stall_best_out_rad = out_rad;
-        } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
-            rt->stall_best_out_rad = out_rad;
-            rt->stall_since_ms = now;
-        } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
-            if (*fault == AXIS_LIMIT_OK) {
+
+        // 已经贴到窗口边缘（只剩约 1°）：位置误差本身很小，不判堵转。
+        // 否则位置环停在软限位外一点点（重力/摩擦造成的稳态误差）时，800 ms 后会被
+        // 误判堵转停机，轴随后掉下去，现象就是“回到限位附近又掉回 -25°，再也要不回来”。
+        if (out_rad <= kAxisOnLimitToleranceRad) {
+            rt->stall_since_ms = 0U;
+            rt->retry_at_ms = 0U;
+            if (*fault == AXIS_LIMIT_FAULT) {
                 ResetController(&motor->motor_controller);
-                DMMotorStop(motor);
-                LOGERROR("[gimbal] axis stall: joint=%.1fdeg window=[%.1f, %.1f]deg",
-                         joint_rad * RAD_2_DEGREE, limit->min_rad * RAD_2_DEGREE,
-                         limit->max_rad * RAD_2_DEGREE);
+                *fault = AXIS_LIMIT_OK;
             }
-            *fault = AXIS_LIMIT_FAULT;
-            return AXIS_LIMIT_FAULT;
+        } else {
+            // 堵转锁存后不永久锁死：冷却结束后自动重新起一次回位。
+            if (*fault == AXIS_LIMIT_FAULT) {
+                if (rt->retry_at_ms == 0U || (int32_t)(now - rt->retry_at_ms) < 0)
+                    return AXIS_LIMIT_FAULT;
+                *fault = AXIS_LIMIT_OK;
+                rt->retry_at_ms = 0U;
+                rt->returning = 0U;
+                rt->stall_since_ms = now;
+                rt->stall_best_out_rad = out_rad;
+            }
+
+            // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
+            if (rt->stall_since_ms == 0U) {
+                rt->stall_since_ms = now;
+                rt->stall_best_out_rad = out_rad;
+            } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
+                rt->stall_best_out_rad = out_rad;
+                rt->stall_since_ms = now;
+            } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
+                if (*fault == AXIS_LIMIT_OK) {
+                    ResetController(&motor->motor_controller);
+                    DMMotorStop(motor);
+                    LOGERROR("[gimbal] axis stall: joint=%.1fdeg window=[%.1f, %.1f]deg, motor stopped",
+                             joint_rad * RAD_2_DEGREE, limit->min_rad * RAD_2_DEGREE,
+                             limit->max_rad * RAD_2_DEGREE);
+                }
+                *fault = AXIS_LIMIT_FAULT;
+                rt->retry_at_ms = now + kAxisStallRetryMs;
+                if (rt->retry_at_ms == 0U)
+                    rt->retry_at_ms = 1U;
+                rt->returning = 0U;
+                return AXIS_LIMIT_FAULT;
+            }
         }
     } else {
         rt->stall_since_ms = 0U;
+        rt->retry_at_ms = 0U;
         if (*fault == AXIS_LIMIT_FAULT) {
             if (isfinite(feedback_rad)) {
                 ResetController(&motor->motor_controller);
@@ -275,12 +352,15 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
 
     if (out_rad > 0.0f) {
         // 越界回位：目标从实测出发按限速移向窗口内，避免大角度越限时猛冲。
+        // 目标始终夹在“实测 -> 窗口边界”之间：轴被外力快速推回时不会反向把它拉出去。
         const float step_rad = kAxisReturnSlewRadPerSec * 0.001f;
         if (!rt->returning) {
             rt->returning = 1U;
             rt->return_target_rad = feedback_rad;
         }
         rt->return_target_rad += ClampFloat(cmd_target - rt->return_target_rad, -step_rad, step_rad);
+        rt->return_target_rad = ClampFloat(rt->return_target_rad, fminf(feedback_rad, cmd_target),
+                                           fmaxf(feedback_rad, cmd_target));
         *target_rad = rt->return_target_rad;
     } else {
         rt->returning = 0U;
@@ -293,12 +373,12 @@ static AxisLimit_State_e ApplyAxisLimit(DMMotorInstance *motor, const AxisLimit_
  * @brief 小 Pitch 的 IMU 反馈限位：命令域就是 IMU Pitch，非对称窗口 [min_rad, max_rad]。
  *
  * 和 ApplyAxisLimit() 的编码器窗口串联使用，两者取交集：编码器窗口先夹一次，
- * 这里再按 IMU 实测夹一次。硬故障判据用实测 IMU 角（不是编码器角），越过
- * min - margin / max + margin 锁存零力矩，回到窗口内自动恢复，语义与编码器窗口一致。
+ * 这里再按 IMU 实测夹一次。堵转判据用实测 IMU 角（不是编码器角）。
  * max_rad <= min_rad 视为不限，直接放行（用于整段关闭）。
+ * stall_enable = 0 时不累计堵转时间（大 Pitch 动作/折叠期间，IMU 俯仰不由小 Pitch 决定）。
  */
 static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_rad, float max_rad,
-                                            AxisLimitRuntime_s *rt, float imu_rad,
+                                            AxisLimitRuntime_s *rt, float imu_rad, uint8_t stall_enable,
                                             AxisLimit_State_e *fault, float *target_rad)
 {
     // 参数没填、反馈未就绪或 IMU 数据非法时不做判断
@@ -308,26 +388,62 @@ static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_ra
     const float out_rad = fmaxf(imu_rad - max_rad, min_rad - imu_rad);
 
     if (out_rad > 0.0f) {
-        // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
         const uint32_t now = HAL_GetTick();
-        if (rt->stall_since_ms == 0U) {
-            rt->stall_since_ms = now;
-            rt->stall_best_out_rad = out_rad;
-        } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
-            rt->stall_best_out_rad = out_rad;
-            rt->stall_since_ms = now;
-        } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
-            if (*fault == AXIS_LIMIT_OK) {
+
+        if (out_rad <= kAxisOnLimitToleranceRad) {
+            // 贴边（只剩约 1°）：位置误差很小，不判堵转，保持使能。
+            rt->stall_since_ms = 0U;
+            rt->retry_at_ms = 0U;
+            if (*fault == AXIS_LIMIT_FAULT) {
                 ResetController(&motor->motor_controller);
-                DMMotorStop(motor);
-                LOGERROR("[gimbal] small pitch IMU stall: %.1fdeg window=[%.1f, %.1f]deg",
-                         imu_rad * RAD_2_DEGREE, min_rad * RAD_2_DEGREE, max_rad * RAD_2_DEGREE);
+                *fault = AXIS_LIMIT_OK;
             }
-            *fault = AXIS_LIMIT_FAULT;
-            return AXIS_LIMIT_FAULT;
+        } else if (!stall_enable) {
+            // 大 Pitch 动作/折叠期间由大 Pitch 决定枪口俯仰，小 Pitch 不参与堵转判定；
+            // 上一拍的锁存也一并清掉，折叠期间小 Pitch 需要正常出力。
+            rt->stall_since_ms = 0U;
+            rt->retry_at_ms = 0U;
+            if (*fault == AXIS_LIMIT_FAULT) {
+                ResetController(&motor->motor_controller);
+                *fault = AXIS_LIMIT_OK;
+            }
+        } else {
+            // 堵转锁存后不永久锁死：冷却结束后自动重新起一次回位。
+            if (*fault == AXIS_LIMIT_FAULT) {
+                if (rt->retry_at_ms == 0U || (int32_t)(now - rt->retry_at_ms) < 0)
+                    return AXIS_LIMIT_FAULT;
+                *fault = AXIS_LIMIT_OK;
+                rt->retry_at_ms = 0U;
+                rt->returning = 0U;
+                rt->stall_since_ms = now;
+                rt->stall_best_out_rad = out_rad;
+            }
+
+            // 越界不立即停机：只有长时间没有向窗口内靠近才判堵转。
+            if (rt->stall_since_ms == 0U) {
+                rt->stall_since_ms = now;
+                rt->stall_best_out_rad = out_rad;
+            } else if (out_rad < rt->stall_best_out_rad - kAxisStallProgressRad) {
+                rt->stall_best_out_rad = out_rad;
+                rt->stall_since_ms = now;
+            } else if (now - rt->stall_since_ms > kAxisStallTimeoutMs) {
+                if (*fault == AXIS_LIMIT_OK) {
+                    ResetController(&motor->motor_controller);
+                    DMMotorStop(motor);
+                    LOGERROR("[gimbal] small pitch IMU stall: %.1fdeg window=[%.1f, %.1f]deg, motor stopped",
+                             imu_rad * RAD_2_DEGREE, min_rad * RAD_2_DEGREE, max_rad * RAD_2_DEGREE);
+                }
+                *fault = AXIS_LIMIT_FAULT;
+                rt->retry_at_ms = now + kAxisStallRetryMs;
+                if (rt->retry_at_ms == 0U)
+                    rt->retry_at_ms = 1U;
+                rt->returning = 0U;
+                return AXIS_LIMIT_FAULT;
+            }
         }
     } else {
         rt->stall_since_ms = 0U;
+        rt->retry_at_ms = 0U;
         if (*fault == AXIS_LIMIT_FAULT) {
             ResetController(&motor->motor_controller);
             *fault = AXIS_LIMIT_OK;
@@ -344,6 +460,9 @@ static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_ra
             rt->return_target_rad = imu_rad;
         }
         rt->return_target_rad += ClampFloat(cmd_target - rt->return_target_rad, -step_rad, step_rad);
+        // 目标始终夹在“实测 -> 窗口边界”之间，轴被外力快速推回时不会反向拉出去。
+        rt->return_target_rad = ClampFloat(rt->return_target_rad, fminf(imu_rad, cmd_target),
+                                           fmaxf(imu_rad, cmd_target));
         *target_rad = rt->return_target_rad;
     } else {
         rt->returning = 0U;
@@ -374,25 +493,32 @@ static float UpdateGimbalLimits(void)
         gimbal_ctrl_cmd->yaw = small_yaw_target_deg;
 
     // 小 Pitch：指令域是 IMU Pitch。先按编码器窗口夹一次，再按 IMU 反馈限位夹一次，取交集。
+    // 两个窗口各自维护故障锁存：共用一个标志时，界内的那个窗口会把另一个窗口刚锁存的
+    // 故障清掉，下一周期另一个窗口又立刻按旧计时重新锁存，电机就在“使能/停机”之间来回，
+    // 表现就是越界后一直没有力矩、只能手动掰回窗口才恢复。
     const float imu_pitch_rad = imu->PitchTotalAngle * DEGREE_2_RAD;
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
         &small_pitch_runtime, gimbal->small_pitch_motor->measure.total_angle, imu_pitch_rad,
-        &gimbal->small_pitch_hard_fault, &target_rad);
-    if (state != AXIS_LIMIT_FAULT) {
-        if (state == AXIS_LIMIT_RECOVERED)
-            target_rad = imu_pitch_rad;  // 恢复时重同步，避免目标跳变
-        state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
-            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg * DEGREE_2_RAD : 0.0f,
-            gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg * DEGREE_2_RAD : 0.0f,
-            &small_pitch_imu_runtime, imu_pitch_rad,
-            &gimbal->small_pitch_hard_fault, &target_rad);
-        if (state != AXIS_LIMIT_FAULT)
-            gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
-    }
+        &gimbal->small_pitch_enc_hard_fault, &target_rad);
+    const AxisLimit_State_e enc_state = state;
+    if (enc_state == AXIS_LIMIT_RECOVERED)
+        target_rad = imu_pitch_rad;  // 恢复时重同步，避免目标跳变
+    // 折叠流程或大 Pitch 曲线动作期间，枪口 IMU 俯仰由大 Pitch 带动，
+    // 小 Pitch 无法独立回窗，不累计堵转时间，避免误锁存。
+    const uint8_t stall_enable =
+        !gimbal_ctrl_cmd->pitch_hold_active && !BigPitchIsMoving();
+    state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
+        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg * DEGREE_2_RAD : 0.0f,
+        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg * DEGREE_2_RAD : 0.0f,
+        &small_pitch_imu_runtime, imu_pitch_rad, stall_enable,
+        &gimbal->small_pitch_imu_hard_fault, &target_rad);
+    gimbal->small_pitch_hard_fault =
+        (enc_state == AXIS_LIMIT_FAULT || state == AXIS_LIMIT_FAULT) ? AXIS_LIMIT_FAULT : AXIS_LIMIT_OK;
+    if (gimbal->small_pitch_hard_fault != AXIS_LIMIT_FAULT)
+        gimbal_ctrl_cmd->pitch = target_rad * RAD_2_DEGREE;
     return small_yaw_target_deg;
 }
-//TODO:现在如果运动到限位以外遥控器会无法让他回位，待解决
 static float InterpolateBigPitch(float start_rad, float target_rad, uint32_t duration_ms,
                                  uint32_t start_ms, uint32_t now_ms)
 {
@@ -429,14 +555,29 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
         return;
     }
 
+    // 失能后重新使能：拨杆在中档就是竖直、上档就是水平，直接从实测位置按 800 ms 曲线
+    // 跟过去。原实现先进 WAITING 保持实测位置、等拨杆换档，导致“中→不能直立，
+    // 上→中→才能直立”；故障/掉线仍走 WAITING，避免故障后自动重复动作。
+    const uint8_t follow_pose =
+        big_pitch_transition.state == BIG_PITCH_IDLE && big_pitch_track_on_enable;
     if (big_pitch_transition.state == BIG_PITCH_IDLE) {
-        big_pitch_transition.initial_pose = pose;
-        big_pitch_transition.state = BIG_PITCH_WAITING_FOR_SWITCH;
+        // 用「实测位置」判断当前姿态，而不是用指令值。
+        // 原实现直接取 pose：云台从 POWER_OFF 重新使能时，指令往往已经是目标姿态
+        // （例如直立档一直下发 VERTICAL），latch 会把它当成"当前姿态"，于是
+        // pose == initial_pose 恒成立、云台保持原地不动，必须先把拨杆切到别的姿态
+        // 再切回来才会动。改用实测后：实测姿态与指令不同就立刻开始姿态运动。
+        big_pitch_transition.initial_pose =
+            fabsf(measured_rad - UP_ANGLE) <= fabsf(measured_rad - DOWN_ANGLE)
+                ? GIMBAL_BIG_PITCH_VERTICAL
+                : GIMBAL_BIG_PITCH_HORIZONTAL;
+        big_pitch_transition.state = follow_pose ? BIG_PITCH_TRACKING : BIG_PITCH_WAITING_FOR_SWITCH;
+        big_pitch_track_on_enable = 0U;
     }
 
     const uint8_t waiting = big_pitch_transition.state == BIG_PITCH_WAITING_FOR_SWITCH;
     if (waiting && pose == big_pitch_transition.initial_pose) {
-        // 使能后先保持实测位置，切档后才开始姿态运动。
+        // 故障/掉线恢复后先保持实测位置，切档后才开始姿态运动；
+        // 失能后的重新使能不走这里（见上面的 follow_pose）。
         if (measured_rad < limit->min_rad || measured_rad > limit->max_rad) {
             // 越限不保持也不停机：转成 RETURNING，由下面按边界缓动回位。
             big_pitch_transition.state = BIG_PITCH_RETURNING;
@@ -462,7 +603,7 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     }
 
     const uint32_t now_ms = HAL_GetTick();
-    if (waiting || target_rad != big_pitch_transition.target_rad) {
+    if (follow_pose || waiting || target_rad != big_pitch_transition.target_rad) {
         // 停机后从实测角起步，运动中从上一拍的参考角续接。
         big_pitch_transition.start_rad = motor->stop_flag == MOTOR_STOP
                                              ? measured_rad : controller->pid_ref;
@@ -635,12 +776,16 @@ static void StopGimbal(void)
     }
     gimbal_enabled = 0;
     big_pitch_transition.state = BIG_PITCH_IDLE;
+    big_pitch_track_on_enable = 1U;
     // 重新使能时清掉大 Yaw 堵转锁存，让保护逻辑重新计时；速度前馈归零
     big_yaw_guard_fault = 0U;
     big_yaw_virtual_armed = 0U;
     big_yaw_stall_since_ms = -1.0f;
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
+    // 各轴限位锁存/计时一并清掉：重新使能时要重新尝试越界回位，
+    // 不能因为上一次堵转锁存就一直零力矩，只能手动掰回窗口。
+    ResetAxisLimitLatch();
 }
 
 /* ---------------- 小 Pitch 反馈源：平时 IMU，连发档切编码器 ----------------
@@ -805,11 +950,11 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     AxisLimit_Config_s *small_yaw_limit_config = &gimbal->small_yaw_limit;
     small_yaw_limit_config->direction = (-1.0f);//优先标定确保IMU和电机方向对应
-    // 2026-12-11 窗口 = 编码器中位 ±45°：中位 -1.1556797 rad，
-    //   下限 = -1.1556797 - 0.78539816 = -1.94108，
-    //   上限 = -1.1556797 + 0.78539816 = -0.37028。
-    small_yaw_limit_config->min_rad = (-1.94108f);
-    small_yaw_limit_config->max_rad = (-0.37028f);
+    // 2026-12-11 窗口 = 编码器中位 ±45°：中位 -0.1520176 rad，
+    //   下限 = -0.1520176 - 0.78539816 = -0.93741576，
+    //   上限 = -0.1520176 + 0.78539816 = 0.63338056。
+    small_yaw_limit_config->min_rad = (-0.93742f);
+    small_yaw_limit_config->max_rad = (0.63338f);
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;
@@ -824,6 +969,8 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     big_pitch_limit_config->max_rad = DOWN_ANGLE+0.2f;  // 标定的下位置，编码器值较大
     big_pitch_limit_config->margin_rad = (0.20f);
     gimbal->small_yaw_hard_fault = AXIS_LIMIT_OK;
+    gimbal->small_pitch_enc_hard_fault = AXIS_LIMIT_OK;
+    gimbal->small_pitch_imu_hard_fault = AXIS_LIMIT_OK;
     gimbal->small_pitch_hard_fault = AXIS_LIMIT_OK;
     gimbal->big_pitch_hard_fault = AXIS_LIMIT_OK;
 
@@ -870,6 +1017,18 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->small_pitch_motor = DMMotorInit(small_pitch_config);
     DMMotorStop(gimbal->small_pitch_motor);
 
+    // 双 Pitch 双 PID：保存正常/软两套参数，上电默认用正常那套。
+    gimbal->small_pitch_normal_speed_PID = small_pitch_config->controller_param_init_config.speed_PID;
+    gimbal->small_pitch_normal_angle_PID = small_pitch_config->controller_param_init_config.angle_PID;
+    gimbal->big_pitch_normal_speed_PID = big_pitch_config->controller_param_init_config.speed_PID;
+    gimbal->big_pitch_normal_angle_PID = big_pitch_config->controller_param_init_config.angle_PID;
+    gimbal->small_pitch_soft_speed_PID = gimbal_init_config->pitch_soft_speed_PID;
+    gimbal->small_pitch_soft_angle_PID = gimbal_init_config->pitch_soft_angle_PID;
+    gimbal->big_pitch_soft_speed_PID = gimbal_init_config->big_pitch_soft_speed_PID;
+    gimbal->big_pitch_soft_angle_PID = gimbal_init_config->big_pitch_soft_angle_PID;
+    gimbal->pitch_soft_pid_enable = gimbal_init_config->pitch_soft_pid_enable;
+    gimbal->pitch_soft_pid_active = 0;
+
     // 重力+连发补偿前馈指针绑定；重力单独保留供原VOFA通道观察。
     // CURRENT_FEEDFORWARD 在速度 PID 后叠加 N*m；SPEED_FEEDFORWARD 的单位是 rad/s。
     gimbal->big_pitch_motor->motor_controller.current_feedforward_ptr =
@@ -878,6 +1037,10 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->small_pitch_motor->motor_controller.current_feedforward_ptr =
         &gimbal->pitch_feedforward.small_total_nm;
     gimbal->small_pitch_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
+    // 视觉速度前馈：小 Pitch 速度环目标叠加，单位 rad/s（与 IMU Gyro[0] 同量纲）。
+    gimbal->small_pitch_motor->motor_controller.speed_feedforward_ptr =
+        &gimbal_ctrl_cmd->pitch_vel_ff;
+    gimbal->small_pitch_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
 
     gimbal->big_yaw_motor = DMMotorInit(big_yaw_config);
     DMMotorStop(gimbal->big_yaw_motor);
@@ -889,8 +1052,9 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= SPEED_FEEDFORWARD;
 
     // 大 Yaw 摩擦/突破前馈：速度 PID 之后叠加 N*m，和 pitch 的 CURRENT_FEEDFORWARD 同一注入点。
+    // 这里绑的是「摩擦 + 视觉加速度前馈」的合成量，两个来源都在 GimbalTask 里算完再写。
     gimbal->big_yaw_motor->motor_controller.current_feedforward_ptr =
-        &gimbal->big_yaw_feedforward.friction_torque_nm;
+        &gimbal->big_yaw_feedforward.total_torque_nm;
     gimbal->big_yaw_motor->motor_settings.feedforward_flag |= CURRENT_FEEDFORWARD;
 #else
     // 锁定模式使用独立参数，仍由 DM 驱动执行原有位置/速度串级闭环。
@@ -905,16 +1069,46 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
 #endif
     if (gimbal->big_yaw_virtual_imu.config.enable) {
-        // 虚拟 IMU 模式仍需要速度前馈：小陀螺反向补偿（BIG_YAW_CHASSIS_SPIN_FF_*）就靠它，
-        // 之前这里把 SPEED_FEEDFORWARD 一起关掉，导致 speed_rad_s 算出来但驱动从不读取。
-        // 摩擦前馈只服务旧编码器路径，虚拟 IMU 模式继续关闭。
-        gimbal->big_yaw_motor->motor_settings.feedforward_flag &= ~CURRENT_FEEDFORWARD;
+        // 虚拟 IMU 模式仍需要速度前馈：小陀螺反向补偿（BIG_YAW_CHASSIS_SPIN_FF_*）就靠它。
+        // 摩擦前馈由 friction_enabled 单独控制（当前配置为 0），因此电流前馈通道保留，
+        // 供视觉加速度前馈（yaw_acc_ff）叠加——摩擦项为 0 时它就是纯视觉前馈。
     }
 
     gimbal->small_yaw_motor = DMMotorInit(small_yaw_config);
     DMMotorStop(gimbal->small_yaw_motor);
 
     return gimbal;
+}
+
+/**
+ * @brief 双 Pitch 双 PID 切换：大 Pitch 在竖直位用正常 PID，水平档/折叠过程中用软 PID。
+ *
+ * 触发由机器人层给（gimbal_ctrl_cmd->pitch_soft_pid），这里只在值变化的那一拍
+ * 用 PIDSwitchConfig() 覆盖增益块——它只拷头部参数，保留 Iout / Last_Err / Last_Output，
+ * 所以切换瞬间不会因为积分清零而跳变。
+ */
+static void UpdatePitchPidMode(void)
+{
+    if (!gimbal->pitch_soft_pid_enable)
+        return;
+
+    const uint8_t want_soft = gimbal_ctrl_cmd->pitch_soft_pid ? 1U : 0U;
+    if (want_soft == gimbal->pitch_soft_pid_active)
+        return;
+
+    Motor_Controller_s *small = &gimbal->small_pitch_motor->motor_controller;
+    PIDSwitchConfig(&small->speed_PID,
+                    want_soft ? &gimbal->small_pitch_soft_speed_PID : &gimbal->small_pitch_normal_speed_PID);
+    PIDSwitchConfig(&small->angle_PID,
+                    want_soft ? &gimbal->small_pitch_soft_angle_PID : &gimbal->small_pitch_normal_angle_PID);
+
+    Motor_Controller_s *big = &gimbal->big_pitch_motor->motor_controller;
+    PIDSwitchConfig(&big->speed_PID,
+                    want_soft ? &gimbal->big_pitch_soft_speed_PID : &gimbal->big_pitch_normal_speed_PID);
+    PIDSwitchConfig(&big->angle_PID,
+                    want_soft ? &gimbal->big_pitch_soft_angle_PID : &gimbal->big_pitch_normal_angle_PID);
+
+    gimbal->pitch_soft_pid_active = want_soft;
 }
 
 void GimbalTask(void)
@@ -933,6 +1127,9 @@ void GimbalTask(void)
         ResetController(&gimbal->small_pitch_motor->motor_controller);
         ResetController(&gimbal->big_yaw_motor->motor_controller);
         ResetController(&gimbal->small_yaw_motor->motor_controller);
+        // 使能边沿重新武装限位回位：若使能时轴已经在窗口外，本周期先按实测角
+        // 同步目标，下一周期起由 UpdateGimbalLimits() 以 2 rad/s 带回窗口内。
+        ResetAxisLimitLatch();
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
         // 平放档使能时直接以水平为目标，避免先按当前俯仰值再被拉回 0 的多余摆动。
         gimbal_ctrl_cmd->pitch = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
@@ -963,15 +1160,17 @@ void GimbalTask(void)
     UpdatePitchFeedforward();
 
 #if !BIG_YAW_LOCK_ENABLE
-    // 大 Yaw 速度前馈由两部分相加：
+    // 大 Yaw 速度前馈由三部分相加：
     //   1) 头部世界角速度：让大 Yaw 先跟住"头部在转"，位置环只修残差；
     //   2) 底盘自转角速度：小陀螺时底盘在转，大 Yaw 必须反向跟着转，
-    //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点。
+    //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点；
+    //   3) 视觉目标角速度：由机器人层填 yaw_vel_ff（rad/s），非视觉模式必须为 0。
     // 小 Yaw 锁限位时置 0，避免拖着走。
     gimbal->big_yaw_feedforward.speed_rad_s =
         (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
             ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
-               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz)
+               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz +
+               gimbal_ctrl_cmd->yaw_vel_ff)
             : 0.0f;
 #else
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
@@ -988,6 +1187,8 @@ void GimbalTask(void)
     // 小轴角度反馈为 deg，速度反馈为 rad/s；角度 PID 的输出须按 rad/s 整定。
     if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK && (!use_virtual_yaw || gimbal->big_yaw_virtual_imu.valid))
         DMMotorSetPIDRef(gimbal->small_yaw_motor, small_yaw_target_deg);
+    // 双 PID：大 Pitch 不在竖直位（水平档/折叠过程中）时给两个 Pitch 轴换软 PID。
+    UpdatePitchPidMode();
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);
     UpdateBigPitch();
@@ -996,9 +1197,13 @@ void GimbalTask(void)
     // 驱动会在速度 PID 之后读取 current_feedforward_ptr。
 #if !BIG_YAW_LOCK_ENABLE
     UpdateBigYawFrictionFeedforward();
+    // 电流前馈 = 摩擦补偿 + 视觉加速度前馈（yaw_acc_ff，N*m，非视觉模式为 0）。
+    gimbal->big_yaw_feedforward.total_torque_nm =
+        gimbal->big_yaw_feedforward.friction_torque_nm + gimbal_ctrl_cmd->yaw_acc_ff;
 #else
     gimbal_ctrl_cmd->big_yaw_friction_dir = 0;
     gimbal->big_yaw_feedforward.friction_torque_nm = 0.0f;
+    gimbal->big_yaw_feedforward.total_torque_nm = 0.0f;
 #endif
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。

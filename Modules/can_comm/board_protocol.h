@@ -35,7 +35,18 @@ typedef struct {
     uint8_t reserved[10];
 } ChassisToGimbal_s;
 
+/* 云台 -> 底盘 的角度高速报文：独立 CAN ID，只带"头部相对底盘"的两个角度量，
+ * 用更高频率单独发送，降低底盘算 offset_angle 时的延时。
+ * 4 字节净荷 + 4 字节帧头尾 = 8 字节，正好一帧 CAN 发完。
+ * 与主报文的关系：主报文里仍有旧的 gimbal_yaw_angle / small_yaw_delta_x10，
+ * 高速报文掉线时底盘自动退回用主报文的字段。 */
+typedef struct {
+    uint16_t gimbal_yaw_angle_x10;  // 大 Yaw 关节角，0.0~360.0°，单位 0.1°
+    int16_t small_yaw_delta_x10;    // 小 Yaw 相对中位的偏角，单位 0.1°，±180°
+} GimbalAngleFast_s;
+
 #pragma pack()
 
 _Static_assert(sizeof(GimbalToChassis_s) == 24, "GimbalToChassis_s size");
 _Static_assert(sizeof(ChassisToGimbal_s) == 24, "ChassisToGimbal_s size");
+_Static_assert(sizeof(GimbalAngleFast_s) == 4, "GimbalAngleFast_s size");

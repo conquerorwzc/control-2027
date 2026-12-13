@@ -28,7 +28,7 @@
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
 // 云台参数
-#define YAW_ALIGN_DEG 327.0f
+#define YAW_ALIGN_DEG 347.0f
 #define PITCH_HORIZON_ECD 5748  // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
 #define PITCH_MAX_ANGLE 11.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE -15.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
@@ -371,8 +371,8 @@ static Chassis_Init_Config_s chassis_init_config = {
 #define BOARD_RX_ID 0x219
 #else
 // 接收板配置
-#define BOARD_TX_ID 0x11
-#define BOARD_RX_ID 0x10
+#define BOARD_TX_ID 0x211
+#define BOARD_RX_ID 0x210
 #endif
 
 static CANComm_Init_Config_s comm_config = {
@@ -384,6 +384,21 @@ static CANComm_Init_Config_s comm_config = {
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
     .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
     .id = NULL                   // 将在CANCommInit中设置
+  }
+};
+
+/* 角度高速报文（云台 -> 底盘，500 Hz）：只收 4 字节的大 Yaw 角 + 小 Yaw 偏角，
+ * 用来降低 offset_angle 的延时。ID 与云台板 BOARD_ANGLE_TX_ID / RX_ID 对应。
+ * 该链路掉线时 CalcOffsetAngle() 自动退回主报文的对应字段。 */
+static CANComm_Init_Config_s angle_comm_config = {
+  .recv_data_len = sizeof(GimbalAngleFast_s),
+  .send_data_len = sizeof(GimbalAngleFast_s),
+  .daemon_count = 100,   // 100 * 10ms = 1s
+  .can_config = {
+    .can_handle = &hcan3,
+    .tx_id = 0x213,
+    .rx_id = 0x212,
+    .id = NULL
   }
 };
 

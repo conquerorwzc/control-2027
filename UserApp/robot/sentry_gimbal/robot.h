@@ -5,7 +5,9 @@
 #include "navigator.h"
 #include "sentry_board_protocol.h"
 #include "shoot.h"
+#include "master_process.h"
 #include "remote_control.h"
+#include "shoot.h"
 
 //联合体定义，用于把 int16 拆成 CAN 字节
 typedef union
@@ -27,6 +29,7 @@ typedef struct
     GimbalInstance *gimbal;
     ShootInstance *shoot;
     navigator_recv_t *navigator_data;
+    Vision_Receive_s *vision_recv_data;  // 视觉上位机下发的目标角（绝对角）与开火标志
 } RobotInstance;
 
 void RobotInit(void);
