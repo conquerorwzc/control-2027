@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Pull Request | 将开发分支推送到 GitHub 后创建 PR | 集中展示变更、讨论、审查和合并代码 |
 | 分层审查 CI | PR 创建、更新、重新打开或转为 Ready for review | 根据修改目录添加标签，并邀请对应审查人 |
-| 后台同步本地分支 | `AUTO_PULL_BRANCH` 指定的分支发生 push | 自托管 Runner 创建或快进对应的本地分支引用 |
+| 后台同步本地分支 | `master` 或 `dev` 收到推送 | 自托管 Runner 创建或快进对应的本地分支引用 |
 | Codex AI 审查 | 在 PR 中评论 `@codex review`，或开启自动审查 | 检查代码并在 PR 中给出审查意见 |
 | Codex AI 修改 | 在 PR 中通过 `@codex` 描述修改任务 | 修复审查问题或合并冲突，并将提交推送回 PR 分支 |
 
@@ -220,9 +220,9 @@ gh pr merge <PR编号> --merge
 
 ## 8. 后台同步本地分支
 
-[后台同步工作流](.github/workflows/auto-pull.yml) 的目标由 `AUTO_PULL_BRANCH` 独立指定。PR 的目标分支不会改变这个配置。
+[后台同步工作流](.github/workflows/auto-pull.yml) 用 `AUTO_PULL_BRANCH` 和可选的 `AUTO_PULL_EXTRA_BRANCH` 分别指定一个分支。仓库使用 `master` 和 `dev`。每次只同步收到推送的分支，PR 的目标分支不会改变这个配置。
 
-变量为空时跳过。目标分支发生 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 执行以下操作。
+未匹配任何配置的分支会跳过。目标分支发生 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 执行以下操作。
 
 1. 检查目标目录和 `origin` 是否属于本仓库；
 2. 获取远程目标分支；
@@ -246,7 +246,7 @@ git switch <开发分支名>
 git merge origin/dev
 ```
 
-管理员关于自托管 Runner、`AUTO_PULL_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
+管理员关于自托管 Runner、`AUTO_PULL_BRANCH`、`AUTO_PULL_EXTRA_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
 
 ## 9. 常见问题
 
@@ -267,9 +267,9 @@ git merge origin/dev
 
 ### 后台同步失败
 
-1. 打开 Actions 中的 `Auto update local master ref` 日志；
+1. 在 Actions 中按分支查找 `auto-pull.yml` 的运行记录。
 2. 确认自托管 Runner 在线并具有 `Windows` 和 `auto-pull` 标签；
-3. 确认 `AUTO_PULL_PATH`、`AUTO_PULL_BRANCH` 及目标仓库的 `origin` 地址正确。仓库更名后需核对地址中的仓库名。
+3. 确认 `AUTO_PULL_PATH`、`AUTO_PULL_BRANCH`、`AUTO_PULL_EXTRA_BRANCH` 及目标仓库的 `origin` 地址正确。仓库更名后需核对地址中的仓库名。
 4. 确认没有 worktree 正在检出目标分支。
 5. 如果本地目标分支已分叉，人工确认并处理本地提交，不要强制覆盖。
 
