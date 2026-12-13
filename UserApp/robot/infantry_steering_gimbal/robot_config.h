@@ -109,7 +109,7 @@
 #ifdef SHOOT_LOADER_CALIB_SLOW
 #define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；只决定连发速度，模式由左拨杆短按/长按决定
 #else
-#define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz。
+#define LOADER_STEP_PERIOD_UP_MS 67U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
 #endif
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
@@ -280,7 +280,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 1.0f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -310,7 +310,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .Ki = 30.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
-                            .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
+                            .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅7.0
                             .IntegralLimit = 0.1f,  // N*m，积分输出限幅
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
@@ -365,7 +365,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
-    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
+    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.05f},
     .big_yaw_virtual_imu = {
         .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
         .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
