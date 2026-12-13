@@ -1,6 +1,6 @@
 /**
  * @file robot.c
- * @brief 重装底盘台架应用，负责电机注册、遥控挡位切换、麦轮运动、齿条抬升、引导和牵引控制。
+ * @brief 重装底盘台架应用，负责电机注册、手动控制和一级台阶半自动控制。
  */
 
 #include <math.h>
@@ -17,7 +17,7 @@ static DJIMotorInstance *wheel_lr;
 static DJIMotorInstance *wheel_rr;
 static DJIMotorInstance *guide_left;
 static DJIMotorInstance *guide_right;
-static volatile float guide_target_deg; // 两台引导电机相对各自上电零位的共用转子角度目标，单位 °
+static volatile float guide_target_deg; // 两台引导相对各自零位的共用转子角度目标，手动和上台阶共用，单位 °
 static DJIMotorInstance *side_left_3508;
 static DJIMotorInstance *side_right_3508;
 static DJIMotorInstance *side_left_2006;
@@ -38,7 +38,7 @@ static const float kLiftSpeedMmS = 110.0f; // 回零和正常升降共用的齿�
 static const float kLiftSyncGain = 2.0f;   // 将各轴跟踪误差与四轴平均误差之差换算为纠偏速度，单位 1/s
 static const float kLiftMaxSyncMmS = 1.0f; // 单轴纠偏速度的幅值上限，单位 mm/s
 
-static volatile float lift_target_mm;      // 共用位移目标，松杆时保持，也可在摇杆回中时由 Ozone 写入
+static volatile float lift_target_mm;      // 共用位移目标，由松杆保持、Ozone 或上台阶阶段给定，单位 mm
 static volatile float lift_ref_mm;         // 回零时为向上搜索位移，正常升降时为应用分组软限位前的共用轨迹参考
 static volatile float lift_position_mm[4]; // 各齿条相对上挡块的实测位移，回零后更新
 static float lift_start_angle_rad[4];      // 回零时保存搜索起始角，触顶后改存各轴零位角
@@ -136,8 +136,8 @@ static void SetDjiMotorsEnabled(bool enabled)
 /**
  * @brief 根据左摇杆和拨轮输入解算四个麦轮的速度目标并更新速度环。
  * @param[in] remote 当前有效的遥控数据。
- * @details 左摇杆竖直控制前后，水平控制横移，左拨轮控制自转。横移通道按实车方向直接取值。
- *          解算采用前进、左移和逆时针为正，四轮速度目标为电机转子角速度，单位为 °/s。
+ * @details 左摇杆竖直控制前后，水平控制横移，左拨轮控制自转。竖直通道按实车接线取反。
+ *          四轮速度目标为各电机的转子角速度，单位为 °/s。纯前进时四个速度目标相同。
  */
 static void WheelTask(const RC_ctrl_t *remote)
 {
@@ -258,10 +258,12 @@ static bool LiftHomeTask(DMMotorInstance *const motors[4], float dt)
  * @param[in] enabled 整机是否允许抬升电机输出。
  * @param[in] hold_position 右拨杆上档时为 true，冻结共用位置参考并继续闭环保持。
  * @param[in] lift_stick 应用死区后的右摇杆竖直输入。正值伸出齿条，负值收回，零值保持位置目标。
+ * @return 完成本周期的位置反馈更新和指令下发时返回 true，回零、失能或反馈不可用时返回 false。
  * @details 右拨杆在中档且四路反馈有效时进行机械回零。回零后，各轴以上挡块为 0 mm，向下伸出为负位移。
  *          前后组从同一条位移轨迹取得各自的位置参考，伸出时分别停在前侧和后侧软限位。
  *          从全伸位置收回时，后侧先收至前侧软限位，随后四轴沿共用轨迹收回。
  *          纠偏比较每轴相对本组目标的跟踪误差，使前后目标有意保留的位移差不参与纠偏。
+ *          上台阶时由阶段任务写入 lift_target_mm，并传入零杆量，沿用同一轨迹限速和分组软限位。
  *          失能或反馈不可用时停止四路力矩输出，并重置尚未完成的回零搜索。
  */
 static bool LiftTask(bool enabled, bool hold_position, float lift_stick)
@@ -379,11 +381,13 @@ static bool LiftTask(bool enabled, bool hold_position, float lift_stick)
 }
 
 /**
- * @brief 记录两路引导的上电零位，并按右摇杆更新共用角度目标。
+ * @brief 记录两路引导的上电零位，更新并下发共用角度目标。
  * @param[in] enabled 遥控在线且右拨杆处于上档或中档时为 true。
  * @param[in] guide_stick 应用死区并归一化后的右摇杆横向输入，左推为正，右推为负，回中为零。
+ * @return 两路都已建立零位，并在本周期收到位置指令时返回 true。
  * @details 两路首次都有有效反馈时，分别记录当时的转子角度为各自的零位。
- *          中档每周期按横向杆量推进共用角度目标。上档传入零杆量，继续跟踪切档前的目标。
+ *          中档手动操作时按横向杆量推进共用角度目标。上档传入零杆量以保持位置。
+ *          上台阶时由阶段任务更新 guide_target_deg，传入零杆量后直接下发该目标。
  *          失能或任一路掉线时停止两路电流输出。恢复使能后沿用已记录的零位和角度目标。
  */
 static bool GuideTask(bool enabled, float guide_stick)
@@ -558,7 +562,13 @@ static void SideTask(bool enabled, float stick_2006, float stick_3508)
     }
 }
 
-/** @brief 根据引导启动后的时间，插值得到四个麦轮共用的速度指令。 */
+/**
+ * @brief 根据一级台阶实测的速度指令，插值得到四个麦轮共用的前进速度。
+ * @param[in] elapsed_s 从引导 2006 启动开始计时，单位 s。
+ * @return 麦轮目标转子角速度，单位 °/s，负值对应实测的前进方向。
+ * @details 曲线起止时刻为 0.30 s 和 1.60 s，推进持续 1.30 s，区间两端的速度目标均为零。
+ *          区间内按相邻采样基准点线性插值，最后 0.10 s 将目标速度降至零。
+ */
 static float FirstStepWheelSpeed(float elapsed_s)
 {
     static const struct
@@ -566,7 +576,11 @@ static float FirstStepWheelSpeed(float elapsed_s)
         float time_s;
         float speed_deg_s;
     } points[] = {
-        {0.30f, 0.0f}, {0.62f, -20800.0f}, {1.15f, -10000.0f}, {1.50f, -7800.0f}, {1.60f, 0.0f},
+        {0.30f, 0.0f},       // 引导先行后开始推进
+        {0.62f, -20800.0f},  // 前进速度幅值峰值
+        {1.15f, -10000.0f},
+        {1.50f, -7800.0f},   // 开始最后一段减速
+        {1.60f, 0.0f},       // 麦轮停轮
     };
 
     if (elapsed_s < points[0].time_s)
@@ -584,9 +598,16 @@ static float FirstStepWheelSpeed(float elapsed_s)
     return 0.0f;
 }
 
-/** @brief 共用参考到达端点后，确认四根齿条分别跟到各自的位置。 */
+/**
+ * @brief 先确认共用轨迹走到端点，再确认四根齿条各自跟到目标。
+ * @param[in] target_mm 共用轨迹的阶段目标，伸出用后侧下限，收回用 0 mm。
+ * @return 共用参考已到目标且四轴实际位移均在各自目标的 ±5 mm 内时返回 true。
+ * @details 位置指令按前后软限位分别截取。伸出时前侧对照 −260 mm，后侧对照 −280 mm。
+ *          收回时四轴均对照各自的上挡块零位。
+ */
 static bool FirstStepLiftAtTarget(float target_mm)
 {
+    // LiftTask 到达最后一步时直接把参考赋值为目标，因此这里比较端点值。
     if (lift_ref_mm != target_mm)
         return false;
 
@@ -604,6 +625,9 @@ static bool FirstStepLiftAtTarget(float target_mm)
  * @param[in] allowed 遥控在线且右拨杆处于中档。
  * @param[in] start 左拨杆本周期刚切到上档。
  * @return 本周期接管麦轮、抬升和引导时返回 true。
+ * @details 抬升完成回零后可启动。伸出期间停轮，四轴到位后启动引导角度斜坡和麦轮计时。
+ *          麦轮曲线结束、引导斜坡走完且左右引导反馈到位后，开始收回抬升。
+ *          四轴回到 0 mm 后结束，下一周期恢复手动控制。
  */
 static bool FirstStepTask(bool allowed, bool start)
 {
@@ -615,16 +639,18 @@ static bool FirstStepTask(bool allowed, bool start)
         STEP_RETRACT,
     } stage;
     static uint32_t last_tick;
-    static float advance_s;
-    static float guide_start_deg;
+    static float advance_s;       // 推进阶段的时间基准，从引导开始增加角度时计时，单位 s
+    static float guide_start_deg; // 启动时的共用相对角度，在此基础上累加本次引导角增量
 
+    // 空闲时也更新时间戳，推进计时只累加相邻两次任务调用的实际间隔。
     const float dt = DWT_GetDeltaT(&last_tick);
-    const float guide_move_deg = 79500.0f;
-    const float guide_time_s = 1.65f;
-    const float guide_tolerance_deg = 500.0f;
+    const float guide_move_deg = 79500.0f;     // 一级台阶实测的引导目标角增量，单位 °
+    const float guide_time_s = 1.65f;         // 引导完成该角增量所用的斜坡时长，单位 s
+    const float guide_tolerance_deg = 500.0f; // 单侧引导转子角度的到位误差范围，单位 °
 
     if (!allowed)
     {
+        // 中途退出时，用当前轨迹参考作为交回手动后的保持目标。
         if (stage != STEP_IDLE)
             lift_target_mm = lift_ref_mm;
 
@@ -649,6 +675,7 @@ static bool FirstStepTask(bool allowed, bool start)
     if (stage == STEP_ADVANCE)
     {
         advance_s += dt;
+        // 进度最多为 1，到达本次目标角增量后保持，等待实际角度跟上。
         guide_target_deg = guide_start_deg + guide_move_deg * fminf(1.0f, advance_s / guide_time_s);
     }
 
@@ -657,11 +684,13 @@ static bool FirstStepTask(bool allowed, bool start)
 
     if (!lift_running || !guide_running)
     {
+        // 任一组无法继续闭环时结束本次动作，本周期的麦轮目标为零。
         lift_target_mm = lift_ref_mm;
         stage = STEP_IDLE;
     }
     else if (stage == STEP_EXTEND && FirstStepLiftAtTarget(kLiftRearMinTargetMm))
     {
+        // 以四根齿条到位的时刻作为引导与麦轮推进的共同时间零点。
         advance_s = 0.0f;
         stage = STEP_ADVANCE;
     }
@@ -693,7 +722,9 @@ static bool FirstStepTask(bool allowed, bool start)
 
 /**
  * @brief 按右拨杆分配控制，并处理一级台阶的一次性触发。
- * @details 中档下左拨杆由中档或下档切上档时启动，右拨杆离开中档时退出。
+ * @details 手动时，右拨杆上档用右摇杆控制牵引，保持抬升和引导位置。中档用右摇杆控制抬升和引导。
+ *          右拨杆在中档时，左拨杆由中档或下档切到上档可触发一次上台阶，完成后回到手动。
+ *          切出右拨杆中档会退出半自动，下档或遥控离线时停止各电机输出。
  */
 void RobotTask(void)
 {
@@ -706,6 +737,7 @@ void RobotTask(void)
     const bool left_up = switch_is_up(remote->rc.switch_left);
     const bool start_first_step = first_step_armed && left_up;
 
+    // 先在有效手动档位观察到左拨杆的中档或下档，再允许一次上拨触发。
     first_step_armed = remote_online && lift_guide_mode &&
                        (switch_is_mid(remote->rc.switch_left) || switch_is_down(remote->rc.switch_left));
 
@@ -729,10 +761,12 @@ void RobotTask(void)
 
     if (first_step_active)
     {
+        // 上台阶任务已下发麦轮、抬升和引导指令。牵引仍按中档的零杆量更新。
         SideTask(true, 0.0f, 0.0f);
     }
     else
     {
+        // 手动右摇杆按上推为正、左推为正换算，再交给当前档位对应的机构。
         const float vertical = RemoteAxis(remote->rc.rocker_r1);
         const float horizontal = -RemoteAxis(remote->rc.rocker_r_);
 
