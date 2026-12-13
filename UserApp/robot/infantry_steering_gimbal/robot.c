@@ -33,17 +33,21 @@ static uint8_t HasVisionTarget(const Vision_Receive_s *data)
            (data->shoot_receive.fire_flag != 0);
 }
 
-//连发模式切换
-static uint8_t UpdateBurstSelection(uint8_t left, int16_t dial, uint8_t control_enabled)
+// 左拨杆短按单发、长按连发：沿用 gimbal_test 等旧机器人的 trigger_time 思路，阈值 0.5 s。
+// shoot_dm_single 收到 LOAD_STOP 会立即停机，所以松手后继续保持单发命令 800 ms，
+// 保证这一颗推完；保持时间小于单发周期 1000 ms，不会自动补第二颗。
+static const float kLoaderBurstHoldMs = 500.0f;
+static const float kLoaderSingleHoldMs = 800.0f;
+static float loader_up_start_ms;
+static float loader_single_hold_until_ms;
+static uint8_t loader_left_up_last;
+
+// 失能/急停后清除计时，重新按上时视为新的短按。
+static void ResetLoaderTrigger(float now_ms)
 {
-    static uint8_t burst_selected;
-    if (!control_enabled || !switch_is_up(left))
-        burst_selected = 0;
-    else if (dial < -100)
-        burst_selected = 0;
-    else if (dial > 100)
-        burst_selected = 1;
-    return burst_selected;
+    loader_left_up_last = 0;
+    loader_up_start_ms = now_ms;
+    loader_single_hold_until_ms = now_ms;
 }
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
@@ -207,9 +211,8 @@ static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e wa
 static void RemoteControlSet(void)
 {
     Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
-
-    static uint32_t load_period_ms = LOADER_STEP_PERIOD_MID_MS;
     Shoot_Ctrl_Cmd_s *shoot_cmd = &robot->shoot->shoot_ctrl_cmd;
+    const float now_ms = DWT_GetTimeline_ms();
     *shoot_cmd = (Shoot_Ctrl_Cmd_s){0};
 
     robot->robot_mode = ROBOT_POWER_OFF;
@@ -223,9 +226,8 @@ static void RemoteControlSet(void)
     VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
-        // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
-        UpdateBurstSelection(0, 0, 0);
         return;
     }
 
@@ -233,14 +235,14 @@ static void RemoteControlSet(void)
     uint8_t right = robot->rc_data[TEMP].rc.switch_right;
     if (switch_is_off(left) || switch_is_off(right))
     {
-        // load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
-        UpdateBurstSelection(0, 0, 0);
         return;
     }
 
 
-    // 左中只开摩擦轮，左上拨弹；拨轮负向选 700 ms 位置步进，正向选 20 Hz 速度连发。
+    // 左中只开摩擦轮；左上短按（<0.5 s）单发，长按（>=0.5 s）连发。
+    // 拨轮不再参与发射模式，只由 BoardCommSend() 下发给底盘选跟随/小陀螺。
     if (switch_is_mid(left) || switch_is_up(left))
     {
         shoot_cmd->shoot_mode = SHOOT_ON;
@@ -249,17 +251,39 @@ static void RemoteControlSet(void)
         robot->robot_mode = ROBOT_POWER_ON;
     }
 
-    if (switch_is_up(left))
+    const uint8_t left_up = switch_is_up(left);
+    if (left_up && !loader_left_up_last)
     {
-        if (robot->rc_data[TEMP].rc.dial < -100)
-            load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        else if (robot->rc_data[TEMP].rc.dial > 100)
-            load_period_ms = LOADER_STEP_PERIOD_UP_MS;
-        shoot_cmd->load_mode = load_period_ms == LOADER_STEP_PERIOD_MID_MS ? LOAD_1_BULLET : LOAD_BURSTFIRE;
-        shoot_cmd->load_period_ms = load_period_ms;
+        loader_up_start_ms = now_ms;
+        loader_single_hold_until_ms = now_ms + kLoaderSingleHoldMs;
     }
-    else
-        load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+    loader_left_up_last = left_up;
+
+    if (left_up)
+    {
+        if (now_ms - loader_up_start_ms < kLoaderBurstHoldMs)
+        {
+            shoot_cmd->load_mode = LOAD_1_BULLET;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        }
+        else
+        {
+            shoot_cmd->load_mode = LOAD_BURSTFIRE;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+            // 已进入连发：松手后不再补单发，避免超过 0.5 s 的按住再松开时多打一发。
+            loader_single_hold_until_ms = now_ms;
+        }
+    }
+    else if (now_ms < loader_single_hold_until_ms)
+    {
+        // 短按后已回中/回下：继续下发单发命令，把这一颗推完。
+        shoot_cmd->shoot_mode = SHOOT_ON;
+        shoot_cmd->friction_mode = FRICTION_ON;
+        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
+        shoot_cmd->load_mode = LOAD_1_BULLET;
+        shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        robot->robot_mode = ROBOT_POWER_ON;
+    }
 
     // 右中垂直、右上水平；两档均使能云台，右下 = 整车急停（发射也一起关）。
     if (!(switch_is_mid(right) || switch_is_up(right)))
@@ -269,8 +293,8 @@ static void RemoteControlSet(void)
         shoot_cmd->shoot_mode = SHOOT_OFF;
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
+        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
-        UpdateBurstSelection(0, 0, 0);
         return;
     }
 
@@ -295,9 +319,8 @@ static void RemoteControlSet(void)
     else
     {
         // 右中垂直档：三步折叠回竖直；折叠完成后俯仰摇杆才生效。
-        // 发射由另一块板控制；镜像原遥控锁存语义，仅用于云台连发补偿。
-        gimbal_cmd->burst_feedforward_enabled = UpdateBurstSelection(
-            left, robot->rc_data[TEMP].rc.dial, 1);
+        // 云台连发前馈跟随拨弹盘实际模式，短按单发时不叠加大幅前馈。
+        gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
         UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
 
         // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
@@ -321,10 +344,11 @@ static void RemoteControlSet(void)
             VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
             gimbal_cmd->gimbal_mode = GIMBAL_VISION;
 
-            // 视觉开火：左[上] 武装时 fire_flag 直接触发连发；其余情况保留拨轮选出的手动节拍。
+            // 视觉开火：左[上] 武装时 fire_flag 直接触发连发；其余情况保留左拨杆选出的手动节拍。
             if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
             {
                 shoot_cmd->load_mode = LOAD_BURSTFIRE;
+                shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
                 gimbal_cmd->burst_feedforward_enabled = 1;
             }
         }

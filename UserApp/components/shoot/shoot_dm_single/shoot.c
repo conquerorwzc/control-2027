@@ -6,13 +6,14 @@
 #include "user_lib.h"
 #include <math.h>
 
-//标定连发用
-#ifdef SHOOT_LOADER_CALIB_RAW
-#pragma message("提示：SHOOT_LOADER_CALIB_RAW 已启用，退弹检测与拨弹前馈已关闭，仅用于原始曲线标定")
+#ifdef SHOOT_LOADER_CALIB_SLOW
+#pragma message("提示：SHOOT_LOADER_CALIB_SLOW 已启用，慢速连发扫相位，退弹关闭、分段前馈 1.5/4.2 N*m")
 #endif
-//标定单发用
 #ifdef SHOOT_LOADER_CALIB_SINGLE_FF
-#pragma message("提示：SHOOT_LOADER_CALIB_SINGLE_FF 已启用，单发推进段注入固定前馈，连发前馈与退弹检测保持")
+#pragma message("提示：SHOOT_LOADER_CALIB_SINGLE_FF 已启用，单发固定前馈 1.2 N*m，退弹保持")
+#endif
+#ifdef SHOOT_LOADER_CALIB_BURST
+#pragma message("提示：SHOOT_LOADER_CALIB_BURST 已启用，连发 FF=0，退弹与前馈关闭")
 #endif
 
 static ShootInstance *shoot;
@@ -102,7 +103,7 @@ static void LoaderMode(Load_Mode_e mode, uint32_t now)
     DMMotorOuterLoop(motor, mode == LOAD_BURSTFIRE ? SPEED_LOOP : ANGLE_LOOP);
     PIDClear(&motor->motor_controller.angle_PID);
     PIDClear(&motor->motor_controller.speed_PID);
-#ifdef SHOOT_LOADER_CALIB_RAW
+#ifdef SHOOT_LOADER_CALIB_BURST
     // 标定：预置积分，避免 Ki 从零建积分耗时数秒、而弹链只能维持 ~2.5 s。
     // 只影响均值收敛速度，稳态纹波形状与预置值无关。
     if (mode == LOAD_BURSTFIRE)
@@ -118,8 +119,8 @@ static void LoaderMode(Load_Mode_e mode, uint32_t now)
 // 返回 1 表示状态机已接管本周期输出；speed 为正常拨弹的目标平均角速度。
 static uint8_t LoaderJam(float speed, uint32_t now)
 {
-#ifdef SHOOT_LOADER_CALIB_RAW
-    // 标定模式：不检测卡弹，拨弹盘始终按原指令推进，避免退弹掩盖真实负载。
+#ifdef SHOOT_LOADER_CALIB_JAM_OFF
+    // SLOW/BURST 标定：不检测卡弹，拨弹盘始终按原指令推进，避免退弹掩盖真实负载。
     (void)speed;
     (void)now;
     return 0;
@@ -215,8 +216,8 @@ static void LoaderStop(void)
 // 连发与单发推进段共用：按实际拨盘角度所在的齿相位补偿阻力，返回力矩，单位 N*m。
 static float LoaderFeedforward(void)
 {
-#ifdef SHOOT_LOADER_CALIB_RAW
-    // 标定模式：不叠加阻力前馈，PI 输出即为待辨识的原始负载力矩。
+#ifdef SHOOT_LOADER_CALIB_BURST
+    // BURST 标定：不叠加阻力前馈，PI 输出即为待辨识的原始负载力矩。
     return 0.0f;
 #else
     // 相位以接触角为 0°，30° 齿距取模到 [0°, 30°)。
@@ -226,33 +227,49 @@ static float LoaderFeedforward(void)
         phase += shoot->config->loader_step_angle;
     phase *= RAD_2_DEGREE;
 
-    // 连发：261201 数据 117 齿稳态段（10.5~12.3 s，Iout 已收敛到 1.72）折叠的单谐波；
-    // 均值 1.67、幅值 0.47、峰位 +6.3°。旧五轮辨识为 2.9/0.8/+9°，对当前弹链过补偿约 1.2 N·m。
+#ifdef SHOOT_LOADER_CALIB_SLOW
+    // SLOW 标定：分段前馈把速度环拉到工作点附近，PI 只补余量；负载仍读 measure.torque。
+    // 段位来自进度1第三次（高载段 3.9~4.1 N*m，固定 3.2 会产生 65 Hz 极限环）。
+    // 接触角由 7.7139 改为实测 7.9139 后，断点整体左移 0.200 rad（11.46°），物理输出不变。
+    if (phase < 2.54f)
+        return 1.5f;
+    if (phase < 5.54f)
+        return 1.5f + 2.7f * (phase - 2.54f) / 3.0f;
+    if (phase < 15.54f)
+        return 4.2f;
+    if (phase < 18.54f)
+        return 4.2f - 2.7f * (phase - 15.54f) / 3.0f;
+    return 1.5f;
+#else
+    // 连发：261213 采集三 18 齿分箱折叠（7.9139 锚点）：均值 2.88、幅值 0.42、峰位 25.1°。
+    // 旧曲线峰 6.3°（旧锚点 7.7139）换算到新锚点 = 24.84°，两者相差 0.3°，相位只差锚点旋转。
+    // 均值由 1.67 提到 2.9（当前弹链比 261201 重约 1.2 N*m），幅值沿用整定后的 0.45。
     if (shoot->shoot_ctrl_cmd.load_mode == LOAD_BURSTFIRE)
-        return 1.67f + 0.47f * cosf((phase - 6.3f) * 0.20943951f);
+        return 2.9f + 0.45f * cosf((phase - 25.0f) * 0.20943951f);
 
 #ifdef SHOOT_LOADER_CALIB_SINGLE_FF
-    // 单发标定：注入固定前馈，PI 只承担剩余负载；总力矩 = 固定值 + PI。
-    // 固定值低于退弹力矩阈值，正常慢速推进不会被前馈直接触发退弹。
+    // 单发标定：固定前馈，PI 只承担剩余负载；总力矩直接读 measure.torque。
+    // final_output 已含此值，分析时不要再叠加 1.2 N*m。
     return SHOOT_LOADER_CALIB_SINGLE_FF_NM;
 #else
-    // 单发：2026-12-01 标定（1201单发标定.csv，81 个台阶）。折叠低速推进段，
-    // 落座阻力峰在 φ≈2~9°（约2.2~2.4 N*m），6.5°后回落；其余相位保持已验证的
-    // 1.2 N*m 基线。旧锚点 0.9→3.8（平台13~24°）与本次数据相位不符，已废弃。
-    float blend;
-    if (phase < 2.0f)
-        blend = (phase - 0.5f) / 1.5f;
-    else if (phase <= 6.5f)
-        return 2.3f;
-    else if (phase < 10.5f)
-        blend = (10.5f - phase) / 4.0f;
-    else
-        return 1.2f;
-    if (blend < 0.0f)
-        blend = 0.0f;
-    return 1.2f + 1.1f * blend * blend * (3.0f - 2.0f * blend);
+    // 单发：慢扫形状（阶段一第三次）+ 261213 采集二落座峰（7.9139 锚点）。
+    // 12 点 LUT，2.5° 间隔，线性插值；峰 3.4 @15°（中位实测 3.38 @14°）。
+    // 尾段按 261213 单发限位标定补力：φ20~28° 每发都要 2.2~4.85 N*m 才脱离，
+    // 原 LUT 只给 1.2~2.2，爬行/堵转并触发 4 次误退弹。现 20~25° 给 3.4~3.5，27.5° 2.6。
+    static const float kSingleFfLut[12] = {
+        1.2f, 1.2f, 1.4f, 2.0f, 2.8f, 3.3f, 3.4f, 3.4f, 3.5f, 3.5f, 3.4f, 2.6f};
+    float lut_pos = phase / 2.5f;
+    uint8_t index = (uint8_t)lut_pos;
+    float fraction = lut_pos - (float)index;
+    if (index >= 12U)
+    {
+        index = 0U;
+        fraction = 0.0f;
+    }
+    return kSingleFfLut[index] + (kSingleFfLut[(index + 1U) % 12U] - kSingleFfLut[index]) * fraction;
 #endif // SHOOT_LOADER_CALIB_SINGLE_FF
-#endif // SHOOT_LOADER_CALIB_RAW
+#endif // SHOOT_LOADER_CALIB_SLOW
+#endif // SHOOT_LOADER_CALIB_BURST
 }
 
 static void LoaderBurst(float speed, uint32_t now)
@@ -316,8 +333,14 @@ static void LoaderControl(void)
                 error = motor->motor_controller.pid_ref - motor->measure.total_angle;
             }
             // 正向未到位时叠加相位力矩前馈；到位或超调后清零，不使用速度前馈。
-            shoot->loader_torque_feedforward =
-                error > shoot->config->loader_angle_tolerance ? LoaderFeedforward() : 0.0f;
+            // 误差门控用 1 倍公差斜坡：误差 2 倍公差（约 3.44°）即全量。
+            // 4 倍斜坡在目标前 8.6° 内衰减过快，261213 细调第二次曾在 φ25°、差 3.2° 处
+            // 只剩 0.68 N*m 前馈而挂死 430 ms；N=1 时同样位置给 2.9 N*m，仍能过墙。
+            // 回摆 2~3° 时 gate 约 0.2~0.7，补踢 0.7~2.5 N*m，低于二值门控的全量 3.4。
+            float ff_gate = (error - shoot->config->loader_angle_tolerance) /
+                            shoot->config->loader_angle_tolerance;
+            LIMIT_MIN_MAX(ff_gate, 0.0f, 1.0f);
+            shoot->loader_torque_feedforward = ff_gate * LoaderFeedforward();
             DMMotorSetPIDRef(motor, motor->motor_controller.pid_ref);
             // 双环结果已写入final_output，力矩前馈叠加后统一限幅发送。
             float torque = motor->motor_controller.final_output + shoot->loader_torque_feedforward;

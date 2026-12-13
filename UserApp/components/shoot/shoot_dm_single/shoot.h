@@ -3,25 +3,41 @@
 #include "dji_motor.h"
 #include "dmmotor.h"
 
-// 标定开关：定义后关闭拨弹自动退弹和拨弹盘力矩前馈，仅保留 PI 原始输出，
-// 用于重新采集“角度-力矩”原始曲线；采集完成后取消定义，再按曲线更新 LoaderFeedforward()。
-// 注意：这个宏打开时退弹检测也是一直关闭的，标定期间不要注释它，
-// 否则打到弹链末端或粘滑时会被判卡弹并反转 18°，直接打断采集。
-//#define SHOOT_LOADER_CALIB_RAW
-
-// 标定期间连发积分的预置值，N*m。前馈关闭后积分需独自承担平均负载，
-// Ki=0.3 时从 0 建到 ~3 N*m 约需 4 s；而 600°/s（20 发/s）下 50 发只够 2.5 s。
-// 进入连发时直接预置，使速度约 0.3 s 内进入稳态；折叠取稳态段，预置不影响纹波形状。
-#define SHOOT_LOADER_CALIB_I_PRELOAD 2.9f
-
-// 单发标定开关：定义后向单发推进段注入固定前馈，连发前馈和自动退弹保持原样。
-// 固定值接近实测低载段力矩：既能越过低力矩蠕动区，又低于 1.5 N*m 退弹力矩阈值，
-// 避免正常慢速推进仅靠前馈就满足退弹条件。
-// 标定取总力矩直接读 measure.torque；final_output 在 DMMotorSetRef 后已被覆盖为
-// 含前馈的总输出，不要再叠加本固定值。
-// 2026-12-01 标定已完成，新曲线已写入 LoaderFeedforward()；保留宏和固定值便于复标。
+// 拨弹盘前馈标定开关。一次只开一个，采集完成后全部注释。
+//   SLOW      ：慢速连发 1001 ms/齿（约 0.52 rad/s），低增益速度环；
+//               分段 FF（低载 1.5、落座区 4.2 N*m）、退弹关闭；采集相位（单发侧）和单发曲线形状。
+//   SINGLE_FF ：复用旧单发标定宏；单发 1000 ms/齿，推进段固定前馈 1.2 N*m，
+//               退弹和连发前馈保持；标定单发曲线。
+//   BURST     ：连发 50 ms/齿（20 Hz）；FF=0、退弹关闭；采集连发曲线和相位（连发侧）。
+// SLOW/BURST 标定期间不要注释已打开的开关；否则退弹会重新启用，打到弹链末端时反转 18° 打断采集。
+// #define SHOOT_LOADER_CALIB_SLOW
 // #define SHOOT_LOADER_CALIB_SINGLE_FF
+// #define SHOOT_LOADER_CALIB_BURST
+
+#if (defined(SHOOT_LOADER_CALIB_SLOW) + defined(SHOOT_LOADER_CALIB_SINGLE_FF) + defined(SHOOT_LOADER_CALIB_BURST)) > 1
+#error "SHOOT_LOADER_CALIB_SLOW / SINGLE_FF / BURST 只能定义一个"
+#endif
+
+// SLOW/BURST：编译期关闭退弹；SLOW 用固定前馈越过落座区，BURST 前馈为 0。
+#if defined(SHOOT_LOADER_CALIB_SLOW) || defined(SHOOT_LOADER_CALIB_BURST)
+#define SHOOT_LOADER_CALIB_JAM_OFF
+#endif
+
+// 标定注入量：每个标定宏只保留自己那一项，避免三份常量同时可见。
+// SLOW 的分段前馈直接写在 LoaderFeedforward 里，不再单列常量。
+// 注意：I_PRELOAD 是积分预置，不是前馈。
+
+#ifdef SHOOT_LOADER_CALIB_SINGLE_FF
+// SINGLE_FF：单发推进段固定前馈。固定值接近实测低载段力矩：
+// 既能越过低力矩蠕动区，又低于 1.5 N*m 退弹阈值，避免前馈本身触发退弹。
+// 总力矩直接读 measure.torque；final_output 已含此值，分析时不要重复叠加。
 #define SHOOT_LOADER_CALIB_SINGLE_FF_NM 1.2f
+#endif
+
+#ifdef SHOOT_LOADER_CALIB_BURST
+// BURST 标定期间预置连发积分，缩短建立时间；只影响均值收敛，不影响纹波形状。
+#define SHOOT_LOADER_CALIB_I_PRELOAD 2.9f
+#endif
 
 typedef enum
 {
