@@ -318,7 +318,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 },
         },
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
-    .burst_config = {.big_pitch_nm = 0.15f, .small_pitch_nm = 0.03f},
+    .burst_config = {.big_pitch_nm = 0.15f, .small_pitch_nm = 0.025f},
     .big_yaw_virtual_imu = {
         .enable = 1,
         // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；
