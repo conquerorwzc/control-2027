@@ -79,8 +79,11 @@ typedef enum {
 static FoldState_e fold_state = FOLD_IDLE;
 static Gimbal_Big_Pitch_Pose_e fold_pose = GIMBAL_BIG_PITCH_VERTICAL;  // 当前稳定姿态
 static float fold_stage_start_ms;
+// 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
+// 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
+static uint8_t aim_small_settled;
 
-static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
+static const float kFoldLiftDeg = 20.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
 static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
 static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
 static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
@@ -137,6 +140,7 @@ static void ResetFoldWhenDisabled(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 {
     fold_state = FOLD_IDLE;
     gimbal_cmd->pitch_hold_active = 0;
+    aim_small_settled = 0;  // 失能后重新使能，自瞄要重新等小 Pitch 到位
     SyncFoldPoseFromMeasurement();
 }
 
@@ -328,9 +332,23 @@ static void RemoteControlSet(void)
         // 平放档（右上）与折叠过程中都不跟踪：平放时 HoldPitchTargetLevel() 会把 pitch 钉 0，
         // 折叠期间 pitch 由状态机接管。
         const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+
+        // ---- 自瞄放行：大 Pitch 实测竖直 + 小 Pitch 回平视到位 ----
+        // 大 Pitch 到位用实测（BigPitchNear，±kFoldBigTolRad）而不是只看 fold_pose：
+        //   - 折上超时后 fold_state 也会回 IDLE，只有实测竖直才说明真的到位；
+        //   - 上电时 fold_pose 初值是 VERTICAL，实测可避免大 Pitch 还在水平就放行。
+        // 小 Pitch 到位只在“进入自瞄前”要求（用锁存）：跟踪开始后它会被视觉目标带着走，
+        // 不能每周期都要求它在 0°；折叠/水平档/失能时 fold_ready 为假，锁存清零重新等。
+        const uint8_t big_pitch_vertical = fold_ready && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL);
+        if (!fold_ready)
+            aim_small_settled = 0;
+        else if (SmallPitchNearDeg(0.0f))
+            aim_small_settled = 1;
+        const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
+
         // 双 PID：只有"折叠完成且大 Pitch 在竖直位"才用正常 PID，其余（折臂/让位过程）用软 PID。
         gimbal_cmd->pitch_soft_pid = fold_ready ? 0 : 1;
-        if (has_target && fold_ready)
+        if (has_target && aim_ready)
         {
             // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
             // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360

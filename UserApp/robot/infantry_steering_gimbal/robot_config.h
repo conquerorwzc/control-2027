@@ -184,8 +184,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 3.2f,              // N*m/rad，速度误差积分增益
+                            .Kp = 1.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 15.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
@@ -196,10 +196,10 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
+                            .Ki = 0.0f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
                             .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
-                            .MaxOut = 25.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
+                            .MaxOut = 15.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
                             .IntegralLimit = 5.0f,  // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
                         },
@@ -223,12 +223,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 3.5f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 1.0f,   // N*m，积分输出限幅；新前馈残差 <0.12，留一点余量
+                            .IntegralLimit = 3.0f,   // N*m，积分输出限幅；新前馈残差 <0.12，留一点余量
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
@@ -338,7 +338,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .pitch_soft_speed_PID =
         {
             .Kp = 0.3f,              // N*m/(rad/s)
-            .Ki = 1.8f,              // N*m/rad
+            .Ki = 2.0f,              // N*m/rad
             .Kd = 0.0f,
             .DeadBand = 0.0f,
             .MaxOut = 7.0f,
@@ -348,7 +348,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .pitch_soft_angle_PID =
         {
-            .Kp = 0.4f,        // (rad/s)/deg
+            .Kp = 0.25f,        // (rad/s)/deg
             .Ki = 0.0f,
             .Kd = 0.007f,
             .DeadBand = 0.01f,  // deg
