@@ -18,52 +18,6 @@
 #define VISION_ACC_FF_YAW   0.0f
 #define VISION_ACC_FF_PITCH 0.0f
 
-// ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
-//   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-//   2026-12-11 重新实测 total_angle = -0.1520176 rad，换算 -8.7100°。
-#define ALIGN_DEG (-8.7100f)
-#define BIG_YAW_VIRTUAL_IMU_ENABLE 1
-#define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
-
-/* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，N*m，速度 PID 之后叠加）：
- * 仅用于旧控制路径，虚拟 IMU 模式不叠加这项前馈。
- * 不再用 tanh(v) / tanh(ref) 连续补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
- * 实测会把噪声放大成低速抖动；固定方向、固定大小没有这个问题。
- * 日志粗估低速摩擦 0.45~0.68 N*m，速度环自身已提供一部分，先从 0.15 起。
- * 所有运行参数在 GimbalInstance 里是 volatile，Ozone 可在线改写做 A/B。 */
-#define BIG_YAW_FRICTION_FF_ENABLE 0
-#define BIG_YAW_FRICTION_NM 0.25f
-#define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
-
-/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 [MIN, MAX]。
- * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
- *   软限位 —— 目标夹到 [MIN, MAX]；越界时目标按 2 rad/s 从实测位置移回窗口内，
- *             电机保持使能，自动回位（不再越界即停机）。
- *   堵转   —— 越界后 800 ms 仍没有向窗口内靠近才停机；停机 1.5 s 后自动重试，
- *             失能/重新使能也会清掉锁存重新尝试。
- * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
- * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
- *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。 */
-#define SMALL_PITCH_IMU_LIMIT_ENABLE 1
-#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-10.0f)
-#define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
-#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f  // 保留配置项，当前堵转判据不再使用
-
-// 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
-// 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
-// （0x12 是大 Pitch 的 Master 反馈 ID，原来的角度高速报文正好撞上它）。
-#define BOARD_TX_ID 0x210
-#define BOARD_RX_ID 0x211
-// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
-#define BOARD_COMM_PERIOD_MS 10.0f
-
-/* 角度高速报文（独立 ID，走同一条 CAN1）：只带大 Yaw 关节角 + 小 Yaw 偏角，
- * 500 Hz（2 ms）单独发送，用来压低底盘算 offset_angle 的延时。
- * 4B 净荷 + 4B 帧头尾 = 8B，一帧 CAN 发完；主报文保持 100 Hz 不变。 */
-#define BOARD_ANGLE_TX_ID 0x212
-#define BOARD_ANGLE_RX_ID 0x213
-#define BOARD_ANGLE_PERIOD_MS 2.0f
-
 // DJI 驱动把反馈 rpm 转为 °/s，速度目标也必须乘以 6。
 #define FRICTION_SPEED_MIN_RPM 0.0f
 #define FRICTION_SPEED_MAX_RPM 16000.0f
@@ -104,13 +58,13 @@
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
 #define FRICTION_SPEED_MID_APS 55000.0f         //55000
-#define FRICTION_SPEED_UP_APS 500.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #ifdef SHOOT_LOADER_CALIB_SLOW
 #define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；只决定连发速度，模式由左拨杆短按/长按决定
 #else
 #define LOADER_STEP_PERIOD_UP_MS 67U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
 #endif
+
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
 #define REMOTE_PITCH_DIRECTION (+1.0f)
@@ -303,7 +257,6 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .tx_period_ms = 2,  // 大 Yaw 500 Hz（原为给 CAN1 让带宽降到 200 Hz，见 2f0009b）
             .controller_param_init_config =
                 {
-//TODO：大YAW参数目前无法确认这是12/11极限版本
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
@@ -367,22 +320,17 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
     .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.05f},
     .big_yaw_virtual_imu = {
-        .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
-        .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
-        .motor_yaw_direction = BIG_YAW_MOTOR_YAW_DIRECTION,
+        .enable = 1,
+        // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；
+        // 2026-12-11 实测 total_angle = -0.1520176 rad（-8.7100°）。唯一来源，勿在别处重复定义。
+        .small_yaw_center_rad = (-0.1520176f),
+        .motor_yaw_direction = (-1.0f),
     },
-    .big_yaw_friction_config =
-        {
-            .enable = BIG_YAW_FRICTION_FF_ENABLE,
-            .magnitude_nm = BIG_YAW_FRICTION_NM,
-            .slew_nm_s = BIG_YAW_FRICTION_SLEW_NM_S,
-        },
     .small_pitch_imu_limit =
         {
-            .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
-            .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
-            .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
-            .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
+            .enable = 1,
+            .min_deg = -10.0f,
+            .max_deg = 40.0f,
         },
     // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时自动换上。
     // 正常 PID 见上面 small_pitch_motor_config / big_pitch_motor_config。
@@ -450,30 +398,25 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
         },
-    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用。
-    .big_yaw_lock_angle_PID =
-        {
-            .Kp = 20.0f,                    // 1/s，角度误差(rad)到目标速度(rad/s)
-            .Ki = 0.0f,
-            .Kd = 0.0f,
-            .DeadBand = 0.0f,
-            .MaxOut = 25.0f,
-            .IntegralLimit = 0.15f,
-            .Improve = PID_Integral_Limit,
-        },
-    .big_yaw_lock_speed_PID =
-        {
-            .Kp = 0.6f,
-            .Ki = 10.0f,
-            .Kd = 0.0f,
-            .DeadBand = 0.0f,
-            .MaxOut = 7.0f,
-            .IntegralLimit = 0.1f,
-            .Output_LPF_RC = 0.002f,
-            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
-        },
 };
 #endif
+
+
+// 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
+// 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
+// （0x12 是大 Pitch 的 Master 反馈 ID，原来的角度高速报文正好撞上它）。
+#define BOARD_TX_ID 0x210
+#define BOARD_RX_ID 0x211
+// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
+#define BOARD_COMM_PERIOD_MS 10.0f
+
+/* 角度高速报文（独立 ID，走同一条 CAN1）：只带大 Yaw 关节角 + 小 Yaw 偏角，
+ * 500 Hz（2 ms）单独发送，用来压低底盘算 offset_angle 的延时。
+ * 4B 净荷 + 4B 帧头尾 = 8B，一帧 CAN 发完；主报文保持 100 Hz 不变。 */
+#define BOARD_ANGLE_TX_ID 0x212
+#define BOARD_ANGLE_RX_ID 0x213
+#define BOARD_ANGLE_PERIOD_MS 2.0f
+
 
 // 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
 static CANComm_Init_Config_s comm_config = {

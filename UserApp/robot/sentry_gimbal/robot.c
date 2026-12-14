@@ -524,7 +524,8 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
 
-    board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE && !robot->gimbal->big_yaw_virtual_imu.config.enable;
+    // [16] 原锁大 Yaw 标志，现为保留字节，固定填 0。
+    board_can_comm_data.tx_buff[16] = 0;
 
     memcpy(&send_data.remote, board_can_comm_data.tx_buff, sizeof(send_data.remote));
     send_data.switch_left = rc->rc.switch_left;

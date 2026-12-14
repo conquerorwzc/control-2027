@@ -3,9 +3,6 @@
 #include "dmmotor.h"
 #include "ins_task.h"
 
-// 哨兵编码器控制路径：1 = 锁定大 Yaw，0 = 正常联动。
-#define BIG_YAW_LOCK_ENABLE 0
-
 // 大 Pitch 电机反馈坐标中的标定目标，单位 rad；须确认安装零位、方向和传动比。
 #ifndef PI
 #define PI 3.14159265358979f
@@ -91,9 +88,6 @@ typedef struct {
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
     Gimbal_Mode_e gimbal_mode;
     uint8_t burst_feedforward_enabled;  // 连发指令有效期间置1，不代表已实际出弹
-    // 固定幅值摩擦前馈方向：-1/0/+1，由机器人层按跟随目标的运动方向每个周期给出。
-    // 0 表示目标静止，不补偿。
-    int8_t big_yaw_friction_dir;
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
     // 1 = 大小 Pitch 都换用"软" PID（大 Pitch 不在竖直位：水平档或折叠过程中），
@@ -144,23 +138,9 @@ typedef struct {
     float small_total_nm;  // 小 Pitch 重力 + 连发，供驱动读取
 } PitchFeedforwardInstance;
 
-/* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，单位 N*m，在速度 PID 之后叠加）。
- * 固定幅值，方向由 gimbal_ctrl_cmd->big_yaw_friction_dir 给出，再做斜率限制。
- * 不做连续的 tanh(v)/tanh(ref) 补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
- * 把噪声放大成低速抖动。参数由机器人层配置；未填时 enable=0，保持原行为。 */
 typedef struct {
-    uint8_t enable;      // 1 = 开启
-    float magnitude_nm;  // 固定补偿力矩幅值，N*m
-    float slew_nm_s;     // 力矩变化率限制，N*m/s，避免换向/使能瞬间的阶跃
-} BigYawFrictionFeedforward_Init_Config_s;
-
-typedef struct {
-    float speed_rad_s;                     // 速度 PID 目标前馈
-    float friction_torque_nm;              // 速度 PID 后叠加的摩擦力矩
-    float total_torque_nm;                 // 摩擦 + 视觉加速度前馈；驱动的 current_feedforward 读它
-    volatile uint8_t friction_enabled;     // Ozone 在线调参
-    volatile float friction_magnitude_nm;
-    volatile float friction_slew_nm_s;
+    float speed_rad_s;      // 速度 PID 目标前馈
+    float total_torque_nm;  // 视觉加速度前馈；驱动的 current_feedforward 读它
 } BigYawFeedforwardInstance;
 
 typedef struct {
@@ -179,10 +159,9 @@ typedef struct {
  *     会清掉锁存并重新尝试。
  * enable = 0 或 max_deg <= min_deg 时整段跳过，保持原行为。参数由机器人层配置。 */
 typedef struct {
-    uint8_t enable;    // 1 = 开启
-    float min_deg;     // 软限位下限，单位 deg（通常为负）
-    float max_deg;     // 软限位上限，单位 deg
-    float margin_deg;  // 保留字段；当前堵转判据不再使用
+    uint8_t enable;  // 1 = 开启
+    float min_deg;   // 软限位下限，单位 deg（通常为负）
+    float max_deg;   // 软限位上限，单位 deg
 } ImuPitchLimit_Init_Config_s;
 
 typedef struct {
@@ -205,13 +184,10 @@ typedef struct {
     Motor_Init_Config_s small_yaw_motor_config;    // DM-J4310
     Motor_Init_Config_s big_pitch_motor_config;    // DM-J4310
     Motor_Init_Config_s small_pitch_motor_config;  // DM-J4310
-    PID_Init_Config_s big_yaw_lock_angle_PID;      // 锁大 Yaw 专用位置环：rad -> rad/s
-    PID_Init_Config_s big_yaw_lock_speed_PID;      // 锁大 Yaw 专用速度环：rad/s -> N*m
     IMU_Init_Config_s imu_init_config;  // IMU 安装在枪口/小 Pitch 上，用于绝对姿态反馈
     BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
-    BigYawFrictionFeedforward_Init_Config_s big_yaw_friction_config;  // 大 Yaw 摩擦/突破前馈
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
     // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时换上，
     // 让让位、折臂这类动作柔和一些。enable = 0 时始终用上面 motor_config 里的 PID。
@@ -242,7 +218,6 @@ typedef struct {
     volatile uint8_t small_pitch_imu_limit_enable;
     volatile float small_pitch_imu_limit_min_deg;
     volatile float small_pitch_imu_limit_max_deg;
-    volatile float small_pitch_imu_limit_margin_deg;
     AxisLimit_State_e small_yaw_hard_fault;
     // 小 Pitch 的编码器窗口与枪口 IMU 窗口各自锁存，机器层只看聚合后的 small_pitch_hard_fault。
     // 分开是为了避免“界内的窗口把另一个窗口的锁存清掉、下一周期又被重新锁存”的死循环。

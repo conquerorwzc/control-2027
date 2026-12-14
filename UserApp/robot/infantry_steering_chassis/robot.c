@@ -58,12 +58,9 @@ static void CalcOffsetAngle() {
     //没有双板就不设置
   if (!CANCommIsOnline(can_comm_instance)) {
     chassis_ctrl_cmd->offset_angle = 0.0f;
-    chassis_ctrl_cmd->big_yaw_lock_enable = 0U;
     return;
   }
-  chassis_ctrl_cmd->big_yaw_lock_enable = rx->big_yaw_lock_enable;
   // 两种模式均以小 Yaw 当前枪口朝向为正向：大 Yaw 关节角 + 小 Yaw 相对中位偏角。
-  // 锁大 Yaw 仅固定大 Yaw 电机，不把底盘的平移/跟随方向固定在小 Yaw 中位。
   // 优先用 500 Hz 的角度高速报文（0.1° 量化，延时 2 ms）；该链路掉线时退回主报文。
   if (angle_comm_instance != NULL && CANCommIsOnline(angle_comm_instance)) {
     CANCommGet(angle_comm_instance);

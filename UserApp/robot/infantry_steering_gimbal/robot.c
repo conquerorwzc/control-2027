@@ -54,8 +54,9 @@ static void ResetLoaderTrigger(float now_ms)
 // DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
 static float Delta_Yaw(const GimbalInstance *gimbal_ins)
 {
-    const float small_yaw_deg = gimbal_ins->small_yaw_motor->measure.total_angle / DEGREE_2_RAD;
-    return small_yaw_deg - ALIGN_DEG;
+    const float small_yaw_rad = gimbal_ins->small_yaw_motor->measure.total_angle;
+    const float center_rad = gimbal_ins->big_yaw_virtual_imu.config.small_yaw_center_rad;
+    return (small_yaw_rad - center_rad) * RAD_2_DEGREE;
 }
 
 /* ---- 大 Pitch 折叠流程 ----
@@ -433,7 +434,8 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
 
-    board_can_comm_data.tx_buff[16] = BIG_YAW_LOCK_ENABLE && !robot->gimbal->big_yaw_virtual_imu.config.enable;
+    // [16] 原锁大 Yaw 标志，现为保留字节，固定填 0。
+    board_can_comm_data.tx_buff[16] = 0;
 
     CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }

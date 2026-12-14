@@ -56,16 +56,6 @@
 #define BIG_YAW_VIRTUAL_IMU_ENABLE 1
 #define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
 
-/* 大 Yaw 摩擦前馈（CURRENT_FEEDFORWARD，N*m，速度 PID 之后叠加）：
- * 仅用于旧控制路径，虚拟 IMU 模式不叠加这项前馈。
- * 不再用 tanh(v) / tanh(ref) 连续补偿：零速附近 Tc/eps 的斜率会给速度环叠加额外增益，
- * 实测会把噪声放大成低速抖动；固定方向、固定大小没有这个问题。
- * 日志粗估低速摩擦 0.45~0.68 N*m，速度环自身已提供一部分，先从 0.15 起。
- * 所有运行参数在 GimbalInstance 里是 volatile，Ozone 可在线改写做 A/B。 */
-#define BIG_YAW_FRICTION_FF_ENABLE 0
-#define BIG_YAW_FRICTION_NM 0.25f
-#define BIG_YAW_FRICTION_SLEW_NM_S 2.0f
-
 /* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 [MIN, MAX]。
  * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
  *   软限位 —— 目标夹到 [MIN, MAX]；越界时目标按 2 rad/s 从实测位置移回窗口内，
@@ -78,7 +68,6 @@
 #define SMALL_PITCH_IMU_LIMIT_ENABLE 1
 #define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-10.0f)
 #define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
-#define SMALL_PITCH_IMU_LIMIT_MARGIN_DEG 5.0f  // 保留配置项，当前堵转判据不再使用
 
 // 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
 // 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
@@ -402,18 +391,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
         .motor_yaw_direction = BIG_YAW_MOTOR_YAW_DIRECTION,
     },
-    .big_yaw_friction_config =
-        {
-            .enable = BIG_YAW_FRICTION_FF_ENABLE,
-            .magnitude_nm = BIG_YAW_FRICTION_NM,
-            .slew_nm_s = BIG_YAW_FRICTION_SLEW_NM_S,
-        },
     .small_pitch_imu_limit =
         {
             .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
             .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
             .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
-            .margin_deg = SMALL_PITCH_IMU_LIMIT_MARGIN_DEG,
         },
     // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时自动换上。
     // 正常 PID 见上面 small_pitch_motor_config / big_pitch_motor_config。
@@ -480,28 +462,6 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Pitch = 180.0f,
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
-        },
-    // 锁大 Yaw 专用 PID；仅 BIG_YAW_LOCK_ENABLE = 1 时使用。
-    .big_yaw_lock_angle_PID =
-        {
-            .Kp = 20.0f,                    // 1/s，角度误差(rad)到目标速度(rad/s)
-            .Ki = 0.0f,
-            .Kd = 0.0f,
-            .DeadBand = 0.0f,
-            .MaxOut = 25.0f,
-            .IntegralLimit = 0.15f,
-            .Improve = PID_Integral_Limit,
-        },
-    .big_yaw_lock_speed_PID =
-        {
-            .Kp = 0.6f,
-            .Ki = 10.0f,
-            .Kd = 0.0f,
-            .DeadBand = 0.0f,
-            .MaxOut = 7.0f,
-            .IntegralLimit = 0.1f,
-            .Output_LPF_RC = 0.002f,
-            .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
         },
 };
 #endif
