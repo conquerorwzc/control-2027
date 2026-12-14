@@ -14,7 +14,7 @@
 
 /* ===================== 遥控器右侧拨杆对应的目标角速度(单位 rad/s) ===================== */
 #define TARGET_SPEED_MID_RAD_S 3.0f   //
-#define TARGET_SPEED_HIGH_RAD_S 6.5f  //
+#define TARGET_SPEED_HIGH_RAD_S 10.0f  //
 
 /**
  * @brief 6020 电机初始化配置: 只使用速度环
