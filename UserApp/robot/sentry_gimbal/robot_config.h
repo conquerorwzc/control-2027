@@ -445,6 +445,19 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .gravity_config =
         {
+            // sin/cos 模型（GRAVITY_FF_MODEL=1）：2026-12-14 由下面旧参数等价换算，
+            // 行为与旧模型逐点一致。扫频标定后直接替换这 8 个系数。
+            // 末端角 pe = big_pitch_direction*big_enc + small_pitch_direction*small_enc。
+            .big_const_nm = 0.0f,
+            .big_cos_big_nm = -0.144599913f,
+            .big_sin_big_nm = -1.452821691f,
+            .big_cos_end_nm = 0.051537798f,
+            .big_sin_end_nm = 0.396665924f,
+            .small_const_nm = 0.0f,
+            .small_cos_end_nm = -0.051537798f,
+            .small_sin_end_nm = -0.396665924f,
+
+            // 旧模型（GRAVITY_FF_MODEL=0）参数，保留用于 A/B 回归。
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
             .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
             .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角

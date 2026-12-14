@@ -3,6 +3,35 @@
 #include "dmmotor.h"
 #include "ins_task.h"
 
+/* ---- 重力补偿模型选择 ----
+ * 0 = 旧 scale/zero/direction 模型；1 = sin/cos 线性系数模型。
+ * 新旧模型在等价系数下输出完全相同，可先用 0 做回归，再用扫频数据把标定结果写进 1 的系数。
+ * 也可以在 CMake 中加 -DGRAVITY_FF_MODEL=0 切回旧模型，不需要改源码。 */
+#ifndef GRAVITY_FF_MODEL
+#define GRAVITY_FF_MODEL 1
+#endif
+
+/* ---- 重力扫频标定 ----
+ * 0 = 不编译标定代码（比赛固件默认）；1 = 编译，并由
+ * Gimbal_Ctrl_Cmd_s::gravity_calib_enable 触发。
+ * 标定只负责按预设点位慢速移动双 Pitch；拟合仍在 MATLAB/Python 里离线完成，
+ * 结果写回各机器人 robot_config.h 的 gravity_config。
+ *采集以下波形
+* gimbal->big_pitch_motor->measure.total_angle            // 大轴编码器角，rad
+gimbal->small_pitch_motor->measure.total_angle          // 小轴编码器角，rad，用于算 pe
+gimbal->big_pitch_motor->motor_controller.final_output  // 大轴保持力矩，N*m
+gimbal->small_pitch_motor->motor_controller.final_output// 小轴保持力矩，N*m
+gimbal->gravity_calib.state                             // 0 IDLE / 1 MOVING / 2 SETTLING / 3 DONE
+gimbal->gravity_calib.pose_index                        // 当前点位序号，用于分段
+gimbal->gravity_calib.big_target_rad                    // 大轴目标，rad
+gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU deg）
+
+ */
+#ifndef GRAVITY_CALIB_ENABLE
+// 2026-12-14 首轮扫频完成，系数已写入 robot_config.h，先关掉标定代码做实车验证。
+#define GRAVITY_CALIB_ENABLE 0
+#endif
+
 // 大 Pitch 电机反馈坐标中的标定目标，单位 rad；须确认安装零位、方向和传动比。
 #ifndef PI
 #define PI 3.14159265358979f
@@ -99,6 +128,9 @@ typedef struct {
     float pitch_vel_ff;  // 小 Pitch 速度环前馈，rad/s
     float yaw_acc_ff;    // 大 Yaw 力矩前馈，N*m
     float pitch_acc_ff;  // 小 Pitch 力矩前馈，N*m
+    // 1 = 进入重力扫频标定模式（仅 GRAVITY_CALIB_ENABLE=1 时生效）。
+    // 标定期间所有 Pitch 前馈清零、Yaw 失能，只按 gravity_calib_config 的点位慢速移动。
+    uint8_t gravity_calib_enable;
 } Gimbal_Ctrl_Cmd_s;
 /* 重力补偿极性定义
  *      o--------o---------Δ
@@ -106,6 +138,30 @@ typedef struct {
  *     逆时针旋转 angle增加极性为正
  */
 typedef struct {
+    /* ---- sin/cos 模型（GRAVITY_FF_MODEL=1）----
+     * 末端角 pe = big_pitch_direction * big_enc + small_pitch_direction * small_enc。
+     * 重力矩形式：
+     *   big   = C_b + A_b*cos(big_enc) + B_b*sin(big_enc)
+     *              + A_e*cos(pe)      + B_e*sin(pe)
+     *   small = C_s + A_s*cos(pe)      + B_s*sin(pe) + K_s*small_enc
+     * 小轴的 K_s*small_enc 是相对关节角一次项，用来吸收线束/走线力矩随大小轴
+     * 夹角的变化（同一 pe 下大轴角不同，保持力矩最多差约 0.3N*m，纯 pe 的
+     * sin/cos 拟合不出来）；只用编码器，不依赖 IMU。不需要时置 0 即可。
+     * 系数按「电机编码器方向」的物理力矩定义，UpdateGimbalGravity() 末尾再按
+     * motor_reverse_flag 转到 PID 输出坐标；离线拟合时也要先把 final_output
+     * 换到同一坐标，否则小 Pitch 会整体反号。
+     * 若这些系数全为 0 而旧 scale 非 0，说明还没做等价换算或标定，重力补偿会失效。 */
+    float big_const_nm;
+    float big_cos_big_nm;
+    float big_sin_big_nm;
+    float big_cos_end_nm;
+    float big_sin_end_nm;
+    float small_const_nm;
+    float small_cos_end_nm;
+    float small_sin_end_nm;
+    float small_rel_nm_per_rad;  // 小轴相对关节角一次项，单位 N*m/rad；0 = 不启用
+
+    /* ---- 旧 scale/zero 模型（GRAVITY_FF_MODEL=0），同时可用于换算新系数 ---- */
     float big_pitch_scale_nm;    // 大轴近端重力矩系数，单位 N*m；不含小轴末端偏心项
     float small_pitch_scale_nm;  // 小轴末端重力矩系数，单位 N*m；同时作用于大轴
 
@@ -113,6 +169,7 @@ typedef struct {
     float small_pitch_zero_rad;  // 大轴处于上述零位时，末端重心方向水平的小轴反馈角
 
     // 关节角到电机控制坐标的方向映射：正向直连为 1，反向直连为 -1。
+    // 新模型的末端角合成和小 Pitch 编码器反馈都依赖这两个量，不能置 0。
     float big_pitch_direction;
     float small_pitch_direction;
 } GravityFeedforward_Init_Config_s;
@@ -123,6 +180,42 @@ typedef struct {
     float big_pitch_feedforward;    // 最终大轴补偿力矩，单位 N*m，在速度 PID 后独立叠加
     float small_pitch_feedforward;  // 最终小轴补偿力矩，单位 N*m
 } GravityFeedforwardInstance;
+
+#if GRAVITY_CALIB_ENABLE
+#define GRAVITY_CALIB_MAX_POSE 24
+
+/* 一个标定姿态。
+ * big_rad：大 Pitch 编码器累计角目标，rad，与 UpdateBigPitch() 的电机坐标一致。
+ * small_deg：小 Pitch 指令目标，deg，语义同遥控 pitch（IMU 累计 Pitch），
+ *            因此受 small_pitch_imu_limit 和机械窗口共同约束。 */
+typedef struct {
+    float big_rad;
+    float small_deg;
+} GravityCalibPose_s;
+
+typedef struct {
+    float rate_deg_s;  // 两轴目标移动速度，deg/s；建议 1~2，保证准静态
+    float settle_ms;   // 到位后停留时间，给积分稳定和 VOFA 采样留窗口
+    uint8_t pose_count;
+    GravityCalibPose_s poses[GRAVITY_CALIB_MAX_POSE];
+} GravityCalib_Init_Config_s;
+
+typedef enum {
+    GRAVITY_CALIB_IDLE = 0,
+    GRAVITY_CALIB_MOVING,
+    GRAVITY_CALIB_SETTLING,
+    GRAVITY_CALIB_DONE,
+} GravityCalibState_e;
+
+typedef struct {
+    GravityCalibState_e state;
+    uint8_t active;
+    uint8_t pose_index;
+    uint32_t settle_since_ms;
+    float big_target_rad;
+    float small_target_deg;
+} GravityCalibInstance;
+#endif
 
 typedef struct {
     // 正值沿各关节物理抬升方向；经gravity_config方向映射及电机反向转换到PID坐标。
@@ -196,6 +289,9 @@ typedef struct {
     PID_Init_Config_s big_pitch_soft_speed_PID;    // 大 Pitch 软速度环：rad/s -> N*m
     PID_Init_Config_s big_pitch_soft_angle_PID;    // 大 Pitch 软位置环：rad -> rad/s
     uint8_t pitch_soft_pid_enable;
+#if GRAVITY_CALIB_ENABLE
+    GravityCalib_Init_Config_s gravity_calib_config;  // 扫频点位；pose_count=0 时不动作
+#endif
 } Gimbal_Init_Config_s;
 
 typedef struct {
@@ -236,6 +332,10 @@ typedef struct {
     PID_Init_Config_s big_pitch_soft_angle_PID;
     uint8_t pitch_soft_pid_enable;
     uint8_t pitch_soft_pid_active;
+#if GRAVITY_CALIB_ENABLE
+    GravityCalib_Init_Config_s gravity_calib_config;  // 从初始化配置拷入，Ozone 可在线改
+    GravityCalibInstance gravity_calib;
+#endif
 } GimbalInstance;
 /**
  * @brief 初始化云台,会被RobotInit()调用

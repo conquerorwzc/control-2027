@@ -228,7 +228,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 0.65f,  // N*m，积分输出限幅
+                            .IntegralLimit = 1.0f,   // N*m，积分输出限幅；新前馈残差 <0.12，留一点余量
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
@@ -342,7 +342,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Kd = 0.0f,
             .DeadBand = 0.0f,
             .MaxOut = 7.0f,
-            .IntegralLimit = 0.65f,
+            .IntegralLimit = 1.0f,   // N*m，同正常小 Pitch 速度环，给新前馈留余量
             .Output_LPF_RC = 0.002f,
             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
         },
@@ -380,6 +380,23 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .gravity_config =
         {
+            // sin/cos 模型（GRAVITY_FF_MODEL=1）：2026-12-14 用 .myref/调参csv/2026-12-14/重力补偿3.csv 拟合。
+            // 每个点位到达目标后整段取均值（覆盖粘滑循环），物理力矩 tauB=+final_output、
+            // tauS=-final_output（大轴 NORMAL / 小轴 REVERSE），pe = big_enc - small_enc。
+            // 拟合残差：大轴 RMS 0.047 / max 0.091 N*m；小轴 RMS 0.062 / max 0.120 N*m。
+            // 模型只用编码器，不依赖 IMU。小轴的 small_rel 项吸收线束随大小轴夹角的力矩：
+            // 同一 pe 下大轴角不同，保持力矩最多差约 0.3N*m，纯 pe 的 sin/cos 拟合不出来。
+            .big_const_nm = 1.249570854f,
+            .big_cos_big_nm = -1.281835653f,
+            .big_sin_big_nm = -2.069818430f,
+            .big_cos_end_nm = -0.177172372f,
+            .big_sin_end_nm = -0.372359464f,
+            .small_const_nm = -0.030581437f,
+            .small_cos_end_nm = -0.452183592f,
+            .small_sin_end_nm = 0.943004301f,
+            .small_rel_nm_per_rad = 0.161086616f,
+
+            // 旧模型（GRAVITY_FF_MODEL=0）参数，保留用于 A/B 回归。
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
             .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
             .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角
@@ -398,6 +415,32 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
         },
+#if GRAVITY_CALIB_ENABLE
+    // 重力扫频点位示例（确认台架行程后再取消注释）。
+    // big_rad 用大 Pitch 编码器坐标，须落在 [UP_ANGLE-0.70, DOWN_ANGLE+0.2] 内；
+    // small_deg 是枪口 IMU 累计 Pitch 目标，受 SMALL_PITCH_IMU_LIMIT 和机械窗口共同约束。
+    // 每个点停留 settle_ms，VOFA 记录 5/6/9/12/13/14/18 通道后离线拟合。
+    // 小轴有静摩擦粘滑/积分慢摆（约 4~5s 一个循环），停留时间必须覆盖多个循环，
+    // 拟合时对本点整段取均值，不能用最后 0.3s 的单点。
+    .gravity_calib_config =
+        {
+            .rate_deg_s = 2.0f,
+            .settle_ms = 20000.0f,
+            .pose_count = 9,
+            .poses =
+                {
+                    {.big_rad = UP_ANGLE,      .small_deg = 0.0f},
+                    {.big_rad = UP_ANGLE,      .small_deg = 15.0f},
+                    {.big_rad = UP_ANGLE,      .small_deg = 30.0f},
+                    {.big_rad = 0.60f,         .small_deg = 0.0f},
+                    {.big_rad = 0.60f,         .small_deg = 15.0f},
+                    {.big_rad = 0.60f,         .small_deg = 30.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 0.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 15.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 30.0f},
+                },
+        },
+#endif
 };
 #endif
 

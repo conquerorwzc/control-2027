@@ -71,7 +71,70 @@ static void ClearPitchFeedforward(void)
     gimbal->pitch_feedforward.small_total_nm = 0.0f;
 }
 
+#if GRAVITY_FF_MODEL
+/*
+ * sin/cos 线性模型：
+ *   big   = C_b + A_b*cos(pe_b) + B_b*sin(pe_b) + A_e*cos(pe_e) + B_e*sin(pe_e)
+ *   small = C_s + A_s*cos(pe_e) + B_s*sin(pe_e) + K_s*small_enc
+ * 零位和方向已经吸收到系数里，pe_e 只用方向合成两轴编码器角。
+ * K_s*small_enc 是相对关节角一次项，吸收线束力矩随大小轴夹角的变化。
+ * 与旧模型在等价系数下输出逐点相同，便于先用编译开关做回归。
+ */
 static int UpdateGimbalGravity(void)
+{
+    DMMotorInstance *big_motor = gimbal->big_pitch_motor;
+    DMMotorInstance *small_motor = gimbal->small_pitch_motor;
+    GravityFeedforwardInstance *instance = &gimbal->gravity_feedforward;
+    const GravityFeedforward_Init_Config_s *config = &instance->config;
+
+    const float big_enc = big_motor->measure.total_angle;
+    const float small_enc = small_motor->measure.total_angle;
+    // 末端绝对角 = 大轴关节角 + 小轴相对角；方向只决定合成符号，零位由系数吸收。
+    const float end_enc = config->big_pitch_direction * big_enc +
+                          config->small_pitch_direction * small_enc;
+
+    const float cos_big = cosf(big_enc);
+    const float sin_big = sinf(big_enc);
+    const float cos_end = cosf(end_enc);
+    const float sin_end = sinf(end_enc);
+
+    const float big_feedforward =
+        config->big_const_nm +
+        config->big_cos_big_nm * cos_big + config->big_sin_big_nm * sin_big +
+        config->big_cos_end_nm * cos_end + config->big_sin_end_nm * sin_end;
+    const float small_feedforward =
+        config->small_const_nm +
+        config->small_cos_end_nm * cos_end + config->small_sin_end_nm * sin_end +
+        config->small_rel_nm_per_rad * small_enc;
+
+    // 上述力矩按电机编码器方向计算，先转换到 PID 输出坐标。
+    // DMMotorTask 发帧前会按 motor_reverse_flag 再次反向。
+    float big_pid = big_feedforward;
+    float small_pid = small_feedforward;
+    if (big_motor->motor_settings.motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
+        big_pid = -big_pid;
+    if (small_motor->motor_settings.motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
+        small_pid = -small_pid;
+
+    // 统一安全检查，失败时清零两轴补偿。
+    if (!DaemonIsOnline(big_motor->daemon) ||
+        !DaemonIsOnline(small_motor->daemon) ||
+        !(big_motor->dt > 0.0f) ||
+        !(small_motor->dt > 0.0f) ||
+        !isfinite(big_pid) ||
+        !isfinite(small_pid)) {
+        instance->big_pitch_feedforward = 0.0f;
+        instance->small_pitch_feedforward = 0.0f;
+        return 0;
+    }
+
+    instance->big_pitch_feedforward = big_pid;
+    instance->small_pitch_feedforward = small_pid;
+    return 1;
+}
+#else
+/* 旧 scale/zero/direction 模型，保留用于 A/B 回归；GRAVITY_FF_MODEL=0 时启用。 */
+static int UpdateGimbalGravityLegacy(void)
 {
     DMMotorInstance *big_motor = gimbal->big_pitch_motor;
     DMMotorInstance *small_motor = gimbal->small_pitch_motor;
@@ -117,6 +180,209 @@ static int UpdateGimbalGravity(void)
     instance->small_pitch_feedforward = small_feedforward;
     return 1;
 }
+#define UpdateGimbalGravity UpdateGimbalGravityLegacy
+#endif
+
+
+#if GRAVITY_CALIB_ENABLE
+/* 前向声明：标定状态机在本文件前部，反馈函数在文件后部实现。 */
+static void UpdateSmallPitchFeedbackSource(uint8_t burst_mode);
+static void UpdateSmallPitchFeedback(void);
+
+static const float kGravityCalibPosTolRad = 0.01f;     // 大轴到位容差，约 0.57°
+static const float kGravityCalibSmallTolDeg = 0.55f;   // 小轴到位容差，deg
+static const float kGravityCalibVelTolRadS = 0.05f;    // 两轴静止判据，rad/s
+
+/*
+ * 标定期间两轴重力前馈被清零，保持力矩全部由 PID 承担。
+ * 正常小 Pitch 速度环 IntegralLimit 只有 1.0N*m，扫频时前馈清零，余量不够，积分饱和后
+ * 只能靠角度 P 留下 0.5~1° 的稳态误差，扫频会卡在到位判据上。
+ * 标定期间临时放开积分限幅，让积分把重力矩顶住；退出时恢复限幅并清 PID 状态，
+ * 避免恢复前馈后出现“前馈 + 标定积分”双倍力矩。
+ */
+static const float kGravityCalibBigSpeedIntegralLimitNm = 3.0f;
+static const float kGravityCalibSmallSpeedIntegralLimitNm = 3.0f;
+static float calib_saved_big_speed_integral_limit;
+static float calib_saved_small_speed_integral_limit;
+static uint8_t calib_speed_integral_limit_overridden;
+
+static void GravityCalibSetPidAuthority(uint8_t enable)
+{
+    Motor_Controller_s *big = &gimbal->big_pitch_motor->motor_controller;
+    Motor_Controller_s *small = &gimbal->small_pitch_motor->motor_controller;
+    if (enable) {
+        if (calib_speed_integral_limit_overridden)
+            return;
+        calib_saved_big_speed_integral_limit = big->speed_PID.IntegralLimit;
+        calib_saved_small_speed_integral_limit = small->speed_PID.IntegralLimit;
+        big->speed_PID.IntegralLimit = kGravityCalibBigSpeedIntegralLimitNm;
+        small->speed_PID.IntegralLimit = kGravityCalibSmallSpeedIntegralLimitNm;
+        calib_speed_integral_limit_overridden = 1U;
+        return;
+    }
+    if (!calib_speed_integral_limit_overridden)
+        return;
+    big->speed_PID.IntegralLimit = calib_saved_big_speed_integral_limit;
+    small->speed_PID.IntegralLimit = calib_saved_small_speed_integral_limit;
+    // 恢复前馈后再保留标定期间的积分会出现前馈 + 积分双倍力矩，必须清状态。
+    PIDClear(&big->angle_PID);
+    PIDClear(&big->speed_PID);
+    PIDClear(&small->angle_PID);
+    PIDClear(&small->speed_PID);
+    calib_speed_integral_limit_overridden = 0U;
+}
+
+static float MoveToward(float current, float target, float max_step)
+{
+    const float diff = target - current;
+    if (diff > max_step)
+        return current + max_step;
+    if (diff < -max_step)
+        return current - max_step;
+    return target;
+}
+
+static void GravityCalibStop(void)
+{
+    GravityCalibInstance *calib = &gimbal->gravity_calib;
+    GravityCalibSetPidAuthority(0);
+    calib->active = 0;
+    calib->state = GRAVITY_CALIB_IDLE;
+    calib->pose_index = 0;
+    calib->settle_since_ms = 0;
+    // 退出标定后让 UpdateBigPitch() 从实测位置重新跟随档位，避免沿用标定前的旧轨迹。
+    big_pitch_transition.state = BIG_PITCH_IDLE;
+    big_pitch_track_on_enable = 1U;
+}
+
+/* 标定期间仍按编码器窗口做最后一道保护：任一轴超出软限位 + margin 就停机。 */
+static int GravityCalibAxesOk(void)
+{
+    DMMotorInstance *big = gimbal->big_pitch_motor;
+    DMMotorInstance *small = gimbal->small_pitch_motor;
+    if (!DaemonIsOnline(big->daemon) || !DaemonIsOnline(small->daemon))
+        return 0;
+    if (!(big->dt > 0.0f) || !(small->dt > 0.0f))
+        return 0;
+
+    const float big_rad = big->measure.total_angle;
+    const float small_rad = small->measure.total_angle;
+    if (big_rad < gimbal->big_pitch_limit.min_rad - gimbal->big_pitch_limit.margin_rad ||
+        big_rad > gimbal->big_pitch_limit.max_rad + gimbal->big_pitch_limit.margin_rad ||
+        small_rad < gimbal->small_pitch_limit.min_rad - gimbal->small_pitch_limit.margin_rad ||
+        small_rad > gimbal->small_pitch_limit.max_rad + gimbal->small_pitch_limit.margin_rad)
+        return 0;
+    return 1;
+}
+
+/*
+ * 重力扫频标定状态机：MOVING -> SETTLING -> 下一点 -> DONE。
+ * 只负责按 gravity_calib_config 慢速走点；采样由现有 VOFA 通道完成
+ * （大/小 Pitch 目标、编码器角、IMU Pitch、final_output 都有），
+ * 拟合在离线脚本里做，结果写回 gravity_config 的 sin/cos 系数。
+ * 进入标定前必须确认：车在台架上、发射机构已断电、两个 Pitch 轴行程内无障碍。
+ */
+static void GravityCalibTask(void)
+{
+    GravityCalibInstance *calib = &gimbal->gravity_calib;
+    const GravityCalib_Init_Config_s *config = &gimbal->gravity_calib_config;
+
+    // 标定期间禁止任何前馈，记录到的 final_output 才是纯 PID 保持力矩。
+    ClearPitchFeedforward();
+    gimbal_ctrl_cmd->pitch_vel_ff = 0.0f;  // 小 Pitch 速度环前馈指针直接指向它
+    gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
+    gimbal->big_yaw_feedforward.total_torque_nm = 0.0f;
+    DMMotorStop(gimbal->big_yaw_motor);
+    DMMotorStop(gimbal->small_yaw_motor);
+
+    if (!gimbal_ctrl_cmd->gravity_calib_enable) {
+        GravityCalibStop();
+        return;
+    }
+    if (config->pose_count == 0U || config->pose_count > GRAVITY_CALIB_MAX_POSE) {
+        GravityCalibStop();
+        return;
+    }
+    if (!GravityCalibAxesOk()) {
+        GravityCalibStop();
+        DMMotorStop(gimbal->big_pitch_motor);
+        DMMotorStop(gimbal->small_pitch_motor);
+        return;
+    }
+
+    // 小 Pitch 统一回 IMU 语义反馈，避免连发编码器映射残留。
+    UpdateSmallPitchFeedbackSource(0);
+    UpdateSmallPitchFeedback();
+
+    if (!calib->active) {
+        GravityCalibSetPidAuthority(1);
+        calib->active = 1;
+        calib->pose_index = 0;
+        calib->state = GRAVITY_CALIB_MOVING;
+        calib->settle_since_ms = 0;
+        // 从实测位置起步，第一拍不跳变。
+        calib->big_target_rad = gimbal->big_pitch_motor->measure.total_angle;
+        calib->small_target_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    }
+
+    static uint32_t last_cnt;
+    float dt_s = DWT_GetDeltaT(&last_cnt);
+    if (!(dt_s > 0.0f && dt_s < 0.05f))
+        dt_s = 0.001f;
+    // rate_deg_s 配错时保持原位，便于从 VOFA 看不出运动时排查配置。
+    const float step_deg = config->rate_deg_s > 0.0f ? config->rate_deg_s * dt_s : 0.0f;
+
+    const GravityCalibPose_s *pose = &config->poses[calib->pose_index];
+    calib->big_target_rad =
+        MoveToward(calib->big_target_rad, pose->big_rad, step_deg * DEGREE_2_RAD);
+    calib->small_target_deg =
+        MoveToward(calib->small_target_deg, pose->small_deg, step_deg);
+
+    DMMotorSetPIDRef(gimbal->big_pitch_motor, calib->big_target_rad);
+    DMMotorSetPIDRef(gimbal->small_pitch_motor, calib->small_target_deg);
+    DMMotorEnable(gimbal->big_pitch_motor);
+    DMMotorEnable(gimbal->small_pitch_motor);
+
+    // 到位误差必须相对最终点位算，不能相对仍在斜坡前进的目标算。
+    // 否则目标以 2 deg/s 移动时跟踪误差很小，会被误判“已到位”，
+    // settle_ms 采到的其实是运动中的样本。
+    const float big_err = fabsf(gimbal->big_pitch_motor->measure.total_angle - pose->big_rad);
+    const float small_err = fabsf(gimbal->gimbal_IMU_data->PitchTotalAngle - pose->small_deg);
+    const float big_vel = fabsf(gimbal->big_pitch_motor->measure.velocity);
+    const float small_vel = fabsf(gimbal->small_pitch_motor->measure.velocity);
+    const uint8_t reached = (big_err < kGravityCalibPosTolRad) &&
+                            (small_err < kGravityCalibSmallTolDeg) &&
+                            (big_vel < kGravityCalibVelTolRadS) &&
+                            (small_vel < kGravityCalibVelTolRadS);
+    const uint32_t now_ms = HAL_GetTick();
+
+    switch (calib->state) {
+        case GRAVITY_CALIB_MOVING:
+            if (reached) {
+                calib->state = GRAVITY_CALIB_SETTLING;
+                calib->settle_since_ms = now_ms;
+            }
+            break;
+        case GRAVITY_CALIB_SETTLING:
+            if (!reached) {
+                calib->state = GRAVITY_CALIB_MOVING;
+                calib->settle_since_ms = 0;
+            } else if ((uint32_t)(now_ms - calib->settle_since_ms) >= (uint32_t)config->settle_ms) {
+                if ((uint32_t)calib->pose_index + 1U < (uint32_t)config->pose_count) {
+                    calib->pose_index++;
+                    calib->state = GRAVITY_CALIB_MOVING;
+                    calib->settle_since_ms = 0;
+                } else {
+                    calib->state = GRAVITY_CALIB_DONE;
+                }
+            }
+            break;
+        case GRAVITY_CALIB_DONE:
+        default:
+            break;
+    }
+}
+#endif
 
 static void UpdatePitchFeedforward(void)
 {
@@ -722,6 +988,15 @@ static void StopGimbal(void)
     // 各轴限位锁存/计时一并清掉：重新使能时要重新尝试越界回位，
     // 不能因为上一次堵转锁存就一直零力矩，只能手动掰回窗口。
     ResetAxisLimitLatch();
+#if GRAVITY_CALIB_ENABLE
+    // 标定中途断电/掉使能时恢复积分限幅并清标定状态，避免再次使能后带着
+    // 放开后的积分限幅从旧点位继续。
+    GravityCalibSetPidAuthority(0);
+    gimbal->gravity_calib.active = 0;
+    gimbal->gravity_calib.state = GRAVITY_CALIB_IDLE;
+    gimbal->gravity_calib.pose_index = 0;
+    gimbal->gravity_calib.settle_since_ms = 0;
+#endif
 }
 
 //TODO：精简以下函数功能表达
@@ -867,6 +1142,9 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     gimbal->gravity_feedforward.config = gimbal_init_config->gravity_config;
     gimbal->pitch_feedforward.burst_config = gimbal_init_config->burst_config;
+#if GRAVITY_CALIB_ENABLE
+    gimbal->gravity_calib_config = gimbal_init_config->gravity_calib_config;
+#endif
 
     // 小 Pitch 的 IMU 反馈限位：参数从机器人层拷到 instance，Ozone 之后可直接改写。
     gimbal->small_pitch_imu_limit_enable = gimbal_init_config->small_pitch_imu_limit.enable;
@@ -1022,6 +1300,7 @@ static void UpdatePitchPidMode(void)
     gimbal->pitch_soft_pid_active = want_soft;
 }
 
+
 void GimbalTask(void)
 {
     const uint8_t use_virtual_yaw = gimbal->big_yaw_virtual_imu.config.enable;
@@ -1054,6 +1333,15 @@ void GimbalTask(void)
         gimbal_enabled = 1;
         return;
     }
+
+#if GRAVITY_CALIB_ENABLE
+    // 标定分支完全接管双 Pitch：不跑模式切换、限位回位和大 Yaw 跟随。
+    // 上升沿/下降沿都由 GravityCalibTask() 内部处理，退出后下一拍恢复正常控制。
+    if (gimbal_ctrl_cmd->gravity_calib_enable || gimbal->gravity_calib.active) {
+        GravityCalibTask();
+        return;
+    }
+#endif
 
     // 连发档的上升沿锁存 IMU→编码器映射，下降沿恢复 IMU 反馈
     UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
