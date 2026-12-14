@@ -4,11 +4,12 @@
 #include "ins_task.h"
 
 /* ---- 重力补偿模型选择 ----
- * 0 = 旧 scale/zero/direction 模型；1 = sin/cos 线性系数模型。
- * 新旧模型在等价系数下输出完全相同，可先用 0 做回归，再用扫频数据把标定结果写进 1 的系数。
+ * 0 = 旧 scale/zero/direction 模型（ea000ef 那版逻辑）；1 = sin/cos 线性系数模型。
+ * 2026-12-14：启用 sin/cos 模型后小 Pitch 开始抖，临时切回 0（旧模型）。
+ * 新模型代码与系数都保留，排查/重新标定后把这里改回 1 即可 A/B，不用还原源码。
  * 也可以在 CMake 中加 -DGRAVITY_FF_MODEL=0 切回旧模型，不需要改源码。 */
 #ifndef GRAVITY_FF_MODEL
-#define GRAVITY_FF_MODEL 1
+#define GRAVITY_FF_MODEL 0
 #endif
 
 /* ---- 重力扫频标定 ----
@@ -72,7 +73,10 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
  *     命令、限位、VOFA、增益全部保持原样。用于隔离 IMU 漂移对机构的影响。
  * 极性不写死：小轴取 small_pitch_limit.direction，大轴由其与 gravity_config 共同决定。
  */
-#define SMALL_PITCH_FEEDBACK_ENCODER 1
+// 2026-12-14：尝试连发时直接用 IMU 反馈（关掉连发档切编码器）。
+// 改回 1 即恢复连发档切编码器反馈；gimbal.c 里未用的编码器映射函数目前没有告警（实测构建通过）。
+/* #define SMALL_PITCH_FEEDBACK_ENCODER 1 */
+#define SMALL_PITCH_FEEDBACK_ENCODER 0
 // 编码器角 → 关节角 的比例。DM-J4310 回传的就是输出侧角度，直连取 1.0；
 // 若实测比例不是 1，用日志回归（tuning/analyze_burst_pitch.py 的 k）替换。
 #define SMALL_PITCH_ENCODER_RATIO 1.0f

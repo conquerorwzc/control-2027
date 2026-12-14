@@ -83,7 +83,7 @@ static float fold_stage_start_ms;
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
 
-static const float kFoldLiftDeg = 20.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
+static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
 static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
 static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
 static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
