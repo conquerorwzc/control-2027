@@ -18,111 +18,6 @@
     "check the parameters in bench robot_config.h, otherwise the bench may not behave as expected!"
 #endif
 
-// 云台 pitch 软限位，单位: 度（IMU 反馈值），按台架实际机械结构改
-#define PITCH_MAX_ANGLE 0.0f  /* 新装法: */
-#define PITCH_MIN_ANGLE -31.0f  /* 最下 = -31(与 gimbal.c 的 BENCH_PITCH_LIMIT_MIN 保持一致) */
-/* yaw 软限位, 按台架实际走线/机械范围调整 */
-#define YAW_SOFT_LIMIT 60.0f
-
-/* ==================== 云台: IMU 反馈 ====================
- * 反馈源改回 C 板 IMU: 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
- * 角速度用陀螺 Gyro[0]/Gyro[2](rad/s), 见 gimbal.c 的 OTHER_FEED 分支.
- * 上电后的目标角由 robot.c 用当前 IMU 角初始化一次, 不会朝 0 冲.
- * 行程用下面的 PITCH_MAX/MIN_ANGLE 和 YAW_SOFT_LIMIT 限. */
-
-/* ==================== 裁判系统 ====================
- * 只用来读 0x0207 弹速。C 板一般是 USART6(115200 8N1, 见 Hardware/stm32-f4/Src/usart.c),
- * 换线或换板子改这里 */
-#define BENCH_REFEREE_UART (&huart6)
-
-/* 摩擦轮半径(米)与传动比, 只为把 speed_aps 换算成轮面线速度 v = ω * R / i.
- * 直连转子时 i = 1; 若摩擦轮装在 19:1 齿箱输出上, i 改成 19 */
-#define FRICTION_WHEEL_RADIUS_M 0.030f
-#define FRICTION_GEAR_RATIO     1.0f
-#define BENCH_DEG2RAD           0.0174533f
-
-/* ==================== 拨盘: 达妙 DM-J4310 ====================
- * 拨盘电机已从 M3508 + C620 换成达妙 DM-J4310(2EC), MIT 力矩模式, 接 CAN1.
- * 驱动层直接给力矩(N·m), 角度/转速/力矩全部用达妙自己的量纲:
- *   measure.total_angle: rad(多圈累计)   measure.velocity: rad/s   measure.torque: N·m
- * 所以原来那套"电流原始值 -> 安培 -> 3508 输出轴力矩 -> 再乘外级减速比"的换算整段作废.
- *
- * ID 与 sentry_gimbal 的 J4310 保持一致: master 0x00(反馈帧), slave 0x01(控制帧).
- * 总线上如果再挂第二台 4310, 需要改成 0x01/0x02 这类组合, 并同步下面两个宏 */
-#define DM_LOADER_CAN          (&hcan1)
-#define DM_LOADER_MASTER_ID    0x04u
-#define DM_LOADER_SLAVE_ID     0x03u
-
-/* 电机角 / 拨盘角 传动比: 4310 输出轴与拨盘 1:1 直连 -> 1.0f
- * 一发拨盘转 360/6 = 60°(六齿盘), 电机角 = 60° × 本比值.
- * 以后如果 4310 装到原减速箱输入端, 或者拨盘齿数变了, 只改这一个比值即可,
- * 下面 STEP/TRIM 的角度都跟着变. 实机标定方法: 手转拨盘一整圈, 看
- * bench_dbg.loader_angle 变了多少 rad, 比值 = 2π / 该角度 */
-#define DM_LOADER_REDUCTION    1.0f
-#define DM_LOADER_STEP_DEG     (60.0f * DM_LOADER_REDUCTION)  // 一发对应的电机角(度)
-#define DM_LOADER_STEP_RAD     (DM_LOADER_STEP_DEG * BENCH_DEG2RAD)  // 同上, rad(驱动层量纲)
-#define DM_LOADER_ARRIVE_RAD   0.04f  // 到位判定(rad, 约 2.3°): 上一发走到这个误差内才放行下一发
-
-/* 拨盘串级环: 位置环输出 rad/s, 速度环输出 N·m.
- * 4310 额定 3 N·m / 峰值 7 N·m, 拨盘先限 4 N·m, 卡弹时不至于把弹丸直接压碎;
- * 6 rad/s 对应拨盘 344°/s, 一发 60° 约 0.17s 走完, 比原来 3508 的 6000° 走 500ms 快不少.
- * 调到"走一发不冲、松手不抖"就先动这两个限幅, 再动 PID. */
-#define DM_LOADER_MAX_SPEED_RPS  6.0f
-#define DM_LOADER_MAX_TORQUE_NM  4.0f
-
-/* 连发节拍(ms): 每 DM_LOADER_BURST_MS 走一发, 还要等上一发真正到位.
- * 单发和退一发靠左摇杆回中锁, 不吃这个节拍 */
-#define DM_LOADER_BURST_MS       500u
-
-/* ==================== 云台 pitch: 达妙 DM-J4310 ====================
- * 和拨盘那台是总线上的两台电机, ID 必须错开:
- *   拨盘: slave 0x01 / master 0x03
- *   pitch: slave 0x02 / master 0x04   ← 上位机里也要这么配
- * 反馈仍然走 IMU(gimbal.c 里统一改成 OTHER_FEED), 达妙内部零点不影响控制.
- * 输出是力矩(N·m): 额定 3 / 峰值 7, 先限 5. */
-#define DM_PITCH_CAN              (&hcan1)
-#define DM_PITCH_MASTER_ID        0x02
-#define DM_PITCH_SLAVE_ID         0x01u
-#define DM_PITCH_MAX_TORQUE_NM    10.0f
-
-
-/* 云台力矩换算(GM6020 反馈的 real_current 是原始值: ±16384 对应 ±3A).
- * 官方转矩常数 741 mN·m/A = 0.741 N·m/A, GM6020 无减速箱, 直驱输出轴, 不用再乘比值.
- * 满量程(3A) = 2.22 N·m; 额定 1.2 N·m 对应 1.62A */
-#define GM6020_CURRENT_2_AMP    (3.0f / 16384.0f)
-#define GM6020_TORQUE_CONST     0.741f
-
-/* 左摇杆(y 通道, rocker_l1)发弹判定: 低于 DOWN 算"拨下", 回到 RELEASE 以上才允许下一次触发 */
-#define STICK_DOWN_THRESHOLD    (-300)
-#define STICK_RELEASE_THRESHOLD (-150)
-
-/*================右摇杆( yaw轴 + pitch轴 ): 每个杆量单位累加的角度 =============*/
-#define YAW_STICK_STEP_DEG 0.0004f    // 横轴: 每 1 个摇杆单位累加 0.003°(满杆 660 → 每帧 1.98°)
-#define PITCH_STICK_STEP_DEG (-0.00008f)  // 纵轴: 满杆 660 → 每帧 -0.396°(C板换向后取负)
-
-/*==================== 摇杆归一化 ====================
- * DBUS 摇杆原始量程 ±660, 上面几个死区宏也是原始量纲。
- * BenchStickNorm() 归一化后输出 -1~1: 死区内为 0, 死区外把
- * [deadband, 660] 重新线性映射到 (0, 1], 保证推到底正好 ±1 */
-#define BENCH_STICK_FULL_SCALE 660.0f
-
-/*==================== 左摇杆向上: 退一发 ====================
- * 与发弹阈值对称: 上推 +300 触发, 回落 |x| < 150 才允许下一次 */
-#define STICK_UP_THRESHOLD 300
-#define STICK_UP_RELEASE_THRESHOLD 150
-
-/*==================== 左摇杆左右: 拨盘角度微调 ====================
- * 位置式: 摇杆偏转量映射成角度偏移, 按住时拨盘按比例挪, 松手停在当前偏移。
- * 每推一次都以当前实际角重新取起点, 所以反复推不会越积越远。
- * 单位统一用"拨盘输出轴角度", robot.c 里再乘 DM_LOADER_REDUCTION 和 DEGREE_2_RAD 换成电机角。
- * 行程与发弹的 60° 无关, 只是微调这一轴自己的行程上限。 */
-#define LOADER_TRIM_DEADBAND       60.0f   // 左摇杆水平原始死区(±660 量纲)
-#define LOADER_TRIM_MAX_OFFSET_DEG 60.0f   // 满杆行程(拨盘 度), 嫌范围大就调小, 如 12° = 1/5 发
-#define LOADER_TRIM_SLEW_DPS       60.0f   // 目标角爬升率(拨盘 度/秒), 越小越慢越柔
-
-/*==================== 右拨杆 ====================
- * 现在云台是 IMU 反馈 + 摇杆直接累加目标角(原来台架的写法), 右拨杆不参与云台控制;
- * 目标角由上电时的 IMU 角初始化, 再被 PITCH_MAX/MIN_ANGLE、YAW_SOFT_LIMIT 夹住. */
 
 // ============================ 云台（ pitch轴+yaw轴 ） ============================
 static Gimbal_Init_Config_s gimbal_init_config = {
@@ -132,24 +27,24 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp=  3.0f,
-                            .Ki = 0.0f,
-                            .Kd=0.0f,//.Kd = 0.055f,
+                            .Kp=  13.0f,
+                            .Ki = 4.0f,
+                            .Kd= 0.0f,//.Kd = 0.055f,
                             // dev 的 PID_Init_Config_s 已经没有 Kf 字段(前馈改由电机设置层处理),
                             // 旧分支这里填的 Kf = 2000 只能删掉
-                            .DeadBand = 0.25f,
+                            .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 5.0f,
-                            .MaxOut = 6.0f,
+                            .IntegralLimit = 7.0f,
+                            .MaxOut = 8.0f,
                         },
                     .speed_PID =
                         {
-                            .Kp = -5000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
+                            .Kp = -1000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
                             .Ki = -20.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.02f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 12000.0f,
+                            .IntegralLimit = 2000.0f,
                             .MaxOut = 25000.0f,
                         },
                 },
@@ -167,42 +62,40 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .pitch_motor_config =
         {
-            /* pitch 电机: 达妙 DM-J4310, 输出是力矩(N·m), 不是电流原始值.
-             * 所以下面两套 PID 的单位是: 角度环 输入度 -> 输出 rad/s;
-             *                           速度环 输入 rad/s -> 输出 N·m.
-             * 4310 额定 3 N·m / 峰值 7 N·m, 先把速度环限在 5 N·m. */
+            /* pitch: 达妙 DM 力矩电机(输出 N·m), 由本目录的 pitch.c 直接驱动.
+             * gimbal_standard 只在 motor_type 是 DJI 电机时才初始化 pitch, 所以这里
+             * 填达妙类型, 云台层会自动跳过, 不会产生占位电机. */
             .controller_param_init_config =
                 {
                     .angle_PID =
                         {
-                            .Kp = 6.0f,      // 角度环保持正(误差与速度目标同时反号, 抵消)
-                            .Ki = 3.0f,
+                            .Kp = 7.0f,
+                            .Ki = 1.5f,
                             .Kd = 0.01f,
-                            .DeadBand = 0.2f,
+                            .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 10.0f,
-                            .MaxOut = 12.0f,  // rad/s, 约 57°/s
+                            .IntegralLimit = 3.0f,
+                            .MaxOut = 10.0f,  // rad/s
                         },
                     .speed_PID =
                         {
-                            .Kp = 0.2f,
-                            .Ki = 0.01f,  // N·m per (rad/s)/s
+                            .Kp = 0.15f,
+                            .Ki = 0.01f,
                             .Kd = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                            .IntegralLimit = 0.5f,  // N·m
-                            .MaxOut = 5.0f,
+                            .IntegralLimit = 1.0f,  // N·m
+                            .MaxOut = 3.0f,
                         },
                 },
             .motor_type = J4310,
             .can_init_config =
                 {
-                    .can_handle = DM_PITCH_CAN,
+                    .can_handle = &hcan1,   /* pitch 达妙挂 CAN1 */
                     .tx_id = 0x1,
                     .rx_id = 0x2,
                 },
             .controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .controller_setting_init_config.feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
-            // 云台的反馈在 gimbal.c 里统一改成 OTHER_FEED(IMU 角度 + 陀螺), 这里不用再写
         },
     // 注意: GyroOffset 是英雄原车的陀螺零偏标定值, 换板子或换 IMU 必须重标
     .imu_init_config = {
@@ -300,7 +193,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 
 // ===============拨盘: 达妙 DM-J4310 ===============
 // 由 robot.c 的 BenchLoaderTask() 直接驱动(角度环 + 速度环 -> 力矩), 不再经过 shoot 组件.
-// 单位: 角度 rad, 转速 rad/s, 力矩 N·m.
+// 单位: 角度 rad, 转速 rad/s, 力矩 N·m; 与 sentry_gimbal 一致: master 0x04(反馈) / slave 0x03(控制).
 static Motor_Init_Config_s dm_loader_motor_config = {
     .controller_param_init_config =
         {
@@ -310,7 +203,7 @@ static Motor_Init_Config_s dm_loader_motor_config = {
                     .Ki = 0.0f,
                     .Kd = 0.0f,
                     .DeadBand = 0.0f,
-                    .MaxOut = DM_LOADER_MAX_SPEED_RPS,
+                    .MaxOut = 6.0f,    /* 速度环限幅 rad/s, 约 344°/s */
                 },
             .speed_PID =
                 {
@@ -320,7 +213,7 @@ static Motor_Init_Config_s dm_loader_motor_config = {
                     .DeadBand = 0.0f,
                     .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                     .IntegralLimit = 1.5f,  // N·m
-                    .MaxOut = DM_LOADER_MAX_TORQUE_NM,
+                    .MaxOut = 4.0f,    /* 力矩限幅 N·m, 卡弹时不至于压碎弹丸 */
                 },
         },
     .controller_setting_init_config =
@@ -336,9 +229,9 @@ static Motor_Init_Config_s dm_loader_motor_config = {
     .motor_type = J4310,
     .can_init_config =
         {
-            .can_handle = DM_LOADER_CAN,
-            .tx_id = DM_LOADER_SLAVE_ID,
-            .rx_id = DM_LOADER_MASTER_ID,
+            .can_handle = &hcan1,     /* 拨盘挂 CAN1 */
+            .tx_id = 0x03u,           /* 控制帧 ID */
+            .rx_id = 0x04u,           /* 反馈帧 ID */
         },
 };
 

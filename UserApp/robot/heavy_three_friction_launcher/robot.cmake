@@ -17,6 +17,8 @@ add_compile_definitions(USE_DUAL_RC)
 add_compile_definitions(BENCH_PITCH_FF=1)
 # pitch 硬限位(-15~0°): 目标夹紧 + 越界强制回拉
 add_compile_definitions(BENCH_PITCH_LIMIT=1)
+# pitch 用达妙 DM 电机(由 gimbal_standard 直接初始化与驱动)
+add_compile_definitions(GIMBAL_PITCH_DM=1)
 
 # 头文件搜索路径
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})

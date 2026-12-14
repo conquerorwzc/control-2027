@@ -27,18 +27,26 @@ typedef struct {
 typedef struct {
   Gimbal_Ctrl_Cmd_s gimbal_ctrl_cmd;
   DJIMotorInstance *yaw_motor;
-  DMMotorInstance *pitch_motor;       // pitch 轴固定用达妙电机(DM-J4340, 力矩 N·m)
+  DJIMotorInstance *pitch_motor;      // DJI pitch(GM6020/3508/2006); 用达妙时为 NULL
+  DMMotorInstance *pitch_dm_motor;    // 达妙 pitch; GIMBAL_PITCH_DM=0 时为 NULL
   INS_t* gimbal_IMU_data;  // 云台IMU数据
 } GimbalInstance;
+
 /**
  * @brief 初始化云台,会被RobotInit()调用
- *
  */
-
 GimbalInstance* GimbalInit(Gimbal_Init_Config_s* gimbal_init_config);
 
 /**
  * @brief 云台任务
- *
  */
 void GimbalTask();
+
+/* ---------------------------------------------------------------------------
+ * 达妙 pitch 的前馈(弱符号, 由具体机器人实现)
+ *   pitch_deg: 当前 pitch 角度(度)
+ *   wref     : 速度环指令(rad/s), 用来判断运动方向
+ *   返回     : 力矩前馈(N·m)
+ * 默认实现返回 0, 即不加前馈.
+ * ------------------------------------------------------------------------- */
+float GimbalPitchFeedforward(float pitch_deg, float wref);

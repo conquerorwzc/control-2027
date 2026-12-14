@@ -25,7 +25,7 @@
 *            2) 拨盘"到位门限": 上一发没走完不放行下一发, 卡弹时目标不再叠加
 *            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
-*            5) 云台目标角: pitch 夹在 PITCH_MIN/MAX_ANGLE, yaw 夹在 ±YAW_SOFT_LIMIT
+*            5) 云台目标角: pitch 夹在 -31~0°, yaw 夹在 ±60°
 *            ******************************************************************************
 */
 
@@ -109,8 +109,8 @@ static uint8_t BenchVisionTargetUsable(void) {
     return 0;
   }
 
-  return yaw >= -YAW_SOFT_LIMIT && yaw <= YAW_SOFT_LIMIT &&
-         pitch >= PITCH_MIN_ANGLE && pitch <= PITCH_MAX_ANGLE;
+  return yaw >= -60.0f && yaw <= 60.0f &&          /* yaw 软限位 ±60°(只在这里夹, 下发前不再重复) */
+         pitch >= -31.0f && pitch <= 0.0f;        /* pitch 行程 -31° ~ 0° */
 }
 
 /**
@@ -128,12 +128,13 @@ static void RemoteControlSet(void) {
   if (!bench_rc_ready) return;
 
   /* ---------------- 云台 ----------------
-   * 反馈源: C 板 IMU(绝对角 + 陀螺).
-   * 摇杆直接累加到目标角上(原来台架的写法):
+   * 反馈源: C 板 IMU —— 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
+   *         角速度用陀螺 Gyro[0]/Gyro[2](rad/s), 见 gimbal.c 的 OTHER_FEED 分支.
+   * 控制: 摇杆直接累加到目标角上(原来台架的写法), 右拨杆不参与云台控制;
    *   横轴 rocker_r_  -> yaw,  纵轴 rocker_r1 -> pitch;
-   *   每单位杆量对应的角度在 robot_config.h 的 YAW/PITCH_STICK_STEP_DEG.
+   *   每单位杆量对应的角度直接写在下面对目标角的累加式里.
    * 第一次拿到在线遥控时用当前 IMU 角初始化目标, 否则上电会朝 0° 冲.
-   * 目标夹在 PITCH_MIN/MAX_ANGLE 和 ±YAW_SOFT_LIMIT 里, 防止撞机械限位. */
+   * 目标夹在 pitch -31~0° 和 yaw ±60° 里, 防止撞机械限位. */
   if (!gimbal_target_init) {
     gimbal_ctrl_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
     gimbal_ctrl_cmd->pitch = robot->gimbal->gimbal_IMU_data->Pitch;
@@ -172,30 +173,36 @@ static void RemoteControlSet(void) {
       gimbal_ctrl_cmd->pitch +=
           (0.00009f) * (float)rc_data[TEMP].rc.rocker_r1;
 
-      if (gimbal_ctrl_cmd->yaw > YAW_SOFT_LIMIT) {
-        gimbal_ctrl_cmd->yaw = YAW_SOFT_LIMIT;
-      } else if (gimbal_ctrl_cmd->yaw < -YAW_SOFT_LIMIT) {
-        gimbal_ctrl_cmd->yaw = -YAW_SOFT_LIMIT;
+      /* yaw 软限位 ±60° */
+      if (gimbal_ctrl_cmd->yaw > 60.0f) {
+        gimbal_ctrl_cmd->yaw = 60.0f;
+      } else if (gimbal_ctrl_cmd->yaw < -60.0f) {
+        gimbal_ctrl_cmd->yaw = -60.0f;
       }
 
-      if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
-        gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
-      } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
-        gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
+      /* pitch 行程: 水平 0°, 最下 -31°.
+       * 这里夹的是"摇杆累加出来的目标角"; 下发前在 pitch.c 里还会再夹一次,
+       * 两处数值必须一致(改这里记得同步 pitch.c). */
+      if (gimbal_ctrl_cmd->pitch > 0.0f) {
+        gimbal_ctrl_cmd->pitch = 0.0f;
+      } else if (gimbal_ctrl_cmd->pitch < -31.0f) {
+        gimbal_ctrl_cmd->pitch = -31.0f;
       }
     }
   }
 
+  /* 左拨杆档位:
+   *   上  = 全部失能(云台 POWER_OFF, 摩擦轮停, 拨盘停)
+   *   中  = 只使能云台 + 拨盘左右微调
+   *   下  = 发弹(摩擦轮转, 左摇杆下拨走一发) */
   if (switch_is_down(sw_left)) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
     shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-  }
-    else if (switch_is_mid(sw_left) )
-  {
-        shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
-        shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-  }
-    else {
+  } else if (switch_is_mid(sw_left)) {
+    shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;     /* 只使能云台: 摩擦轮/拨盘都不驱动 */
+    shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
+  } else {
+    /* 上档 / 无效值(断联是全 0): 全部失能 */
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
@@ -206,8 +213,8 @@ static void RemoteControlSet(void) {
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
 
   int16_t stick = rc_data[TEMP].rc.rocker_l1;
-  uint8_t stick_down = (stick <= STICK_DOWN_THRESHOLD);   /* 下拨: 触发发弹 */
-  uint8_t stick_up   = (stick >= STICK_UP_THRESHOLD);      /* 上推退弹; 原来误用 -150, 中位也会触发 */
+  uint8_t stick_down = (stick <= -300);   /* 下拨: 原始值 <= -300 触发发弹 */
+  uint8_t stick_up   = (stick >= 300);    /* 上推: 原始值 >= +300 退一发 */
 
   /* 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成, 没走完不放行新触发 */
   if (loader_busy) {
@@ -215,33 +222,27 @@ static void RemoteControlSet(void) {
     if (delta >= LOADER_STEP_DONE_DEG) loader_busy = 0;
   }
 
-  if (switch_is_mid(sw_left)) {
-    /* 中档 = 单发: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
-    if (stick_down && stick_armed && !loader_busy) {
-      shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
-      BenchMarkShot();
-      stick_armed = 0;
-    }
-  } else if (switch_is_down(sw_left)) {
-    /* 下档 = 连发: 按住向下持续给连发, 节拍由 shoot.c 的 dead_time 控制 */
+  if (switch_is_down(sw_left)) {
+    /* 下档 = 发弹: 左摇杆下拨就走一发, 不区分单发/连发.
+     * 点一下 = 一发; 按住 = 按 shoot.c 的 dead_time 节拍连续发. */
     if (stick_down && !loader_busy) {
       shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
       BenchMarkShot();
     }
   } else {
-    /* 上档 / 无效值(断联是全 0): 停火, 并清掉到位阻塞(卡弹人工复位) */
+    /* 中档(微调) / 上档 / 无效值: 不驱动拨盘, 并清掉到位阻塞作为人工复位 */
     loader_busy = 0;
   }
 
   /* 左摇杆上推 = 退一发(非停火档), 和单发共用回中锁 */
-  if (!switch_is_up(rc_data[TEMP].rc.switch_left) && stick_up && stick_armed && !loader_busy) {
+  if (switch_is_down(sw_left) && stick_up && stick_armed && !loader_busy) {   /* 下档时上推 = 退一发 */
     shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
     BenchMarkShot();
     stick_armed = 0;
   }
 
   /* 摇杆回中 -> 解锁下一次触发 */
-  if (stick > STICK_RELEASE_THRESHOLD && stick < STICK_UP_RELEASE_THRESHOLD) {
+  if (stick > -150 && stick < 150) {   /* 回中(±150)才解锁下一次触发 */
     stick_armed = 1;
   }
 
@@ -256,10 +257,10 @@ static void RemoteControlSet(void) {
  *
  *        左拨杆 上=停火: 拨盘停在原地, 左摇杆左右微调
  *                中=单发: 左摇杆下拨一次走一发(60°), 回中前不重复
- *                下=连发: 按住左摇杆向下, 每 DM_LOADER_BURST_MS 走一发
+ *                下=连发: 按住左摇杆向下, 每 500ms 走一发
  *        左摇杆上推 = 退一发(走回一发), 卡弹时的人工脱困入口
  *
- *        到位门限: 上一发没走到 DM_LOADER_ARRIVE_RAD 以内, 单发/连发都不放行下一发,
+ *        到位门限: 上一发没走到 0.04 rad 以内, 单发/连发都不放行下一发,
  *                  这样卡弹时目标不会一发一发越叠越远, 脱卡瞬间就不会猛冲。
  *
  *        目标永远按"目标角 + 一发"累加, 不用实际角, 和 shoot_dm_single 的做法一致:
@@ -286,7 +287,7 @@ static void BenchLoaderTask(void) {
   }
 
   /* 到没到位: 只看角度误差 */
-  if (loader_busy && fabsf(loader_target_rad - angle) <= DM_LOADER_ARRIVE_RAD) {
+  if (loader_busy && fabsf(loader_target_rad - angle) <= 0.04f) {   /* 到位判定 0.04 rad ≈ 2.3° */
     loader_busy = 0;
   }
   if (!loader_busy) {
@@ -303,25 +304,25 @@ static void BenchLoaderTask(void) {
 
     if (switch_is_mid(sw)) {
       /* 单发档: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
-      if (stick <= STICK_DOWN_THRESHOLD && stick_armed && !loader_busy) {
-        loader_target_rad += DM_LOADER_STEP_RAD;
+      if (stick <= -300 && stick_armed && !loader_busy) {   /* 下拨阈值 -300 */
+        loader_target_rad += 1.047f;   /* 一发 = 60° = 1.047 rad(减速比 1:1) */
         loader_busy = 1;
         loader_step_ms = now;
         stick_armed = 0;
       }
     } else {
-      /* 连发档: 按住向下, 每 DM_LOADER_BURST_MS 走一发(还要等上一发到位) */
-      if (stick <= STICK_DOWN_THRESHOLD && !loader_busy &&
-          (uint32_t)(now - loader_step_ms) >= DM_LOADER_BURST_MS) {
-        loader_target_rad += DM_LOADER_STEP_RAD;
+      /* 连发档: 按住向下, 每 500ms 走一发(还要等上一发到位) */
+      if (stick <= -300 && !loader_busy &&                  /* 下拨阈值 -300 */
+          (uint32_t)(now - loader_step_ms) >= 500u) {   /* 连发节拍 500 ms */
+        loader_target_rad += 1.047f;   /* 一发 = 60° = 1.047 rad(减速比 1:1) */
         loader_busy = 1;
         loader_step_ms = now;
       }
     }
 
     /* 左摇杆上推 = 退一发: 不受到位门限限制, 就是给卡弹留的人为出口 */
-    if (stick >= STICK_UP_THRESHOLD && stick_armed) {
-      loader_target_rad -= DM_LOADER_STEP_RAD;
+    if (stick >= 300 && stick_armed) {                    /* 上推阈值 +300 */
+      loader_target_rad -= 1.047f;   /* 退一发 = 60° = 1.047 rad */
       loader_busy = 1;
       loader_step_ms = now;
       stick_armed = 0;
@@ -329,7 +330,7 @@ static void BenchLoaderTask(void) {
   }
 
   /* 摇杆回中(上下都没推)解锁下一次触发 */
-  if (stick > STICK_RELEASE_THRESHOLD && stick < STICK_UP_RELEASE_THRESHOLD) {
+  if (stick > -150 && stick < 150) {   /* 回中(±150)才解锁下一次触发 */
     stick_armed = 1;
   }
 
@@ -426,7 +427,8 @@ static void LoaderAngleTrimTask(void) {
   DJIMotorInstance *loader = shoot_inst->loader_motor;
   uint32_t now = DWT_GetTimeline_ms();
 
-  uint8_t sw_up = switch_is_up(rc_data[TEMP].rc.switch_left);
+  /* 中档才做拨盘微调(上档全部失能, 下档发弹) */
+  uint8_t sw_up = switch_is_mid(rc_data[TEMP].rc.switch_left);
 
   /* 上电保护 / 离线: 放手 */
   if (!bench_rc_ready) {
@@ -436,7 +438,7 @@ static void LoaderAngleTrimTask(void) {
     return;
   }
 
-  /* 停火档 -> 单发/连发档: 偏移清零, 当前实际角作为新基准 */
+  /* 进入中档: 偏移清零, 当前实际角作为新基准 */
   if (lt_was_up && !sw_up) {
     lt_origin = loader->measure.total_angle;
     lt_target = lt_origin;
@@ -445,14 +447,14 @@ static void LoaderAngleTrimTask(void) {
   }
   lt_was_up = sw_up;
 
-  /* 不在停火档: 交给 shoot.c */
+  /* 不在中档: 交给 shoot.c(下档发弹 / 上档失能) */
   if (!sw_up) {
     lt_active = 0;
     lt_last_ms = now;
     return;
   }
 
-  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, LOADER_TRIM_DEADBAND);
+  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, 60.0f);   /* 水平死区 ±60(原始量纲) */
 
   /* 空闲(没推杆, 且上次偏移已走完): 不碰拨盘 */
   if (norm == 0.0f && !lt_active) {
@@ -472,11 +474,11 @@ static void LoaderAngleTrimTask(void) {
   lt_last_ms = now;
   if (dt > 0.1f) dt = 0.1f;
 
-  float limit = LOADER_TRIM_MAX_OFFSET_DEG * LOADER_TRIM_REDUCTION;
+  float limit = 60.0f * LOADER_TRIM_REDUCTION;   /* 满杆行程 60°(拨盘输出轴) × 减速比 */
   float desired = (norm != 0.0f) ? (lt_origin + norm * limit) : lt_target;
 
   /* 目标变化率限幅 */
-  float step = LOADER_TRIM_SLEW_DPS * LOADER_TRIM_REDUCTION * dt;
+  float step = 60.0f * LOADER_TRIM_REDUCTION * dt;   /* 爬升率 60°/s × 减速比 */
   float delta = desired - lt_target;
   if (delta > step) delta = step;
   if (delta < -step) delta = -step;
@@ -510,7 +512,6 @@ void RobotInit() {
    * 这里不再初始化 USART6, 省掉一个串口 + 守护进程 + 中断解析.
    * 需要恢复时把下面一行取消注释即可(串口宏仍在 robot_config.h 里) */
   robot->referee_data = NULL;
-  // robot->referee_data = RefereeInit(BENCH_REFEREE_UART);
 
   /* ---------------- 云台 + 发射（初始化） ----------------
    * 云台反馈固定走 C 板 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
@@ -578,21 +579,17 @@ static void RobotCMDTask(void) {
 void RobotTask() {
   VisionSend();
 
-  /* pitch 达妙电机: 必经路径上的使能保活.
-   * 放在最前面, 不受 bench_arm / 云台模式影响; 失能就每 500ms 补发 0xFC,
-   * 保证上电顺序怎么变(板子先上电/电机后上电)都能激活 */
-  if (robot != NULL && robot->gimbal != NULL && robot->gimbal->pitch_motor != NULL) {
-    static uint32_t pitch_en_cnt = 0;
-    if (robot->gimbal->pitch_motor->measure.state == 0u &&
-        robot->gimbal->pitch_motor->stop_flag == MOTOR_ENALBED &&
-        (++pitch_en_cnt % 500u) == 0u) {
-      DMMotorReEnable(robot->gimbal->pitch_motor);
+  RobotCMDTask();
+  GimbalTask();          // 云台: yaw + pitch(达妙, 由 gimbal 直接驱动)
+  ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
+
+  /* shoot.c 的 SHOOT_OFF 只把摩擦轮目标设 0, 电机仍使能; 这里在停机档(中/上)
+   * 真正把它们停住, 做到"中档只使能云台、上档全部失能" */
+  if (shoot_ctrl_cmd->shoot_mode == SHOOT_OFF) {
+    for (int i = 0; i < FRICTION_NUM; i++) {
+      DJIMotorStop(shoot_inst->friction_motor[i]);
     }
   }
-
-  RobotCMDTask();
-  GimbalTask();          // 云台: IMU 反馈, 目标角已经在 RemoteControlSet 里累加好
-  ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
   LoaderAngleTrimTask(); // 必须在 ShootTask 之后: 覆盖拨盘的 LOAD_STOP 目标
 #if USE_DM_LOADER
   BenchLoaderTask();     // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
