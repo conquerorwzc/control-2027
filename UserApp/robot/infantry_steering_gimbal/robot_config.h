@@ -184,8 +184,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 1.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 15.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 1.0f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 8.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
@@ -195,9 +195,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Kp = 40.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
                             .Ki = 0.0f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
+                            .Kd = 0.002f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
                             .MaxOut = 15.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
                             .IntegralLimit = 5.0f,  // rad/s，积分输出限幅
@@ -224,7 +224,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 3.5f,              // N*m/rad，速度误差积分增益
+                            .Ki = 2.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -234,9 +234,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 1.0f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
-                            .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
+                            .Kd = 0.003f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
                             .MaxOut = 25.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
@@ -260,7 +260,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 30.0f,             // N*m/rad，速度误差积分增益
+                            .Ki = 20.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅7.0
@@ -271,7 +271,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.45f,        //0.8
+                            .Kp = 0.4f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
                             .Kd = 0.001f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
