@@ -30,10 +30,6 @@ static float vx_initial;   //x轴输入控制量
 static float vy_initial;   //y轴输入控制量
 static float angle;
 static float last_yaw;
-static volatile float k_acc_yaw = 11.0f;    // 视觉加速度前馈系数
-static volatile float k_acc_pitch = 5.0f;
-static volatile float k_vel_yaw = 1.0f;    //视觉速度前馈系数
-static volatile float k_vel_pitch = 1.0f;
 static BuzzzerInstance *robot_buzzer;
 
 /**
@@ -305,11 +301,12 @@ static void RemoteControlSet() {
       gimbal_ctrl_cmd->pitch = vision_recv_data->gimbal_receive.pitch;
 
       // 视觉速度/加速度前馈
-      gimbal_ctrl_cmd->yaw_vel_ff = k_vel_yaw * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
+      gimbal_ctrl_cmd->yaw_vel_ff =
+          VISION_VEL_FF_YAW * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
       gimbal_ctrl_cmd->pitch_vel_ff =
-          k_vel_pitch * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
-      gimbal_ctrl_cmd->yaw_acc_ff = k_acc_yaw * vision_recv_data->gimbal_acc.yaw_acc;
-      gimbal_ctrl_cmd->pitch_acc_ff = k_acc_pitch * vision_recv_data->gimbal_acc.pitch_acc;
+          VISION_VEL_FF_PITCH * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
+      gimbal_ctrl_cmd->yaw_acc_ff = VISION_ACC_FF_YAW * vision_recv_data->gimbal_acc.yaw_acc;
+      gimbal_ctrl_cmd->pitch_acc_ff = VISION_ACC_FF_PITCH * vision_recv_data->gimbal_acc.pitch_acc;
     } else {
       gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;  // 无目标,交回手动
     }
