@@ -86,7 +86,7 @@ typedef enum
         ID_projectile_allowance = 0x208,      //允许发弹量
         ID_RFID_info = 0x209,     //RFID信息
   ID_sentry_info = 0x020D,          // 哨兵自主决策信息
-  ID_radar_info = 0x020E,           // 雷达自主决策信息信息
+  ID_radar_info = 0x020E,           // 雷达自主决策信息
 	ID_student_interactive = 0x0301,	   // 机器人间交互数据
 } CmdID_e;
 
@@ -95,22 +95,22 @@ typedef enum
 {
   LEN_game_state = 11,     // 0x0001
   LEN_game_result = 1,     // 0x0002
-  LEN_game_robot_HP = 16,  // 0x0003
-	LEN_event_data = 4,							 // 0x0101
+  LEN_game_robot_HP = 24,  // 0x0003
+  LEN_event_data = 8,         // 0x0101
 	LEN_supply_projectile_action = 4,			 // 0x0102
         LEN_referee_warning = 3,                                 //0x0104
-	LEN_game_robot_state = 13,					 // 0x0201
+	LEN_game_robot_state = 17,					 // 0x0201
   LEN_power_heat_data = 14,   // 0x0202
-	LEN_game_robot_pos = 16,					 // 0x0203
-  LEN_buff_musk = 8,          // 0x0204
+	LEN_game_robot_pos = 12,					 // 0x0203
+  LEN_buff_musk = 7,          // 0x0204
 	//LEN_aerial_robot_energy = 2,				 // 0x0205
-	LEN_robot_hurt = 1,							 // 0x0206
+  LEN_robot_hurt = 7,         // 0x0206
 	LEN_shoot_data = 7,							 // 0x0207
-        LEN_projectile_allowance = 6,             // 0x208
-  LEN_RFID_info = 5,                            // 0x209
-  LEN_sentry_info = 6,                          // 哨兵自主决策信息
-  LEN_radar_info = 1,                           // 雷达自主决策信息信息
-	LEN_receive_data = 6 + Communicate_Data_LEN, // 0x0301
+        LEN_projectile_allowance = 8,             // 0x208
+  LEN_RFID_info = 6,          // 0x0209
+  LEN_sentry_info = 14,       // 0x020D
+  LEN_radar_info = 8,         // 0x020E
+  LEN_receive_data = 6 + Communicate_Data_LEN, // 仅用于本队 0x0301 / 0x0200
 
 } JudgeDataLength_e;
 
@@ -132,39 +132,29 @@ typedef struct
 	uint8_t winner;
 } ext_game_result_t;
 
-/* ID: 0x0003  Byte:  16    比赛机器人血量数据 */
+/* ID: 0x0003  Byte:  24    比赛机器人血量数据 */
 typedef struct {
   uint16_t ally_1_robot_HP;
-  uint16_t ally_2_robot_HP;
+  uint16_t reserved;
   uint16_t ally_3_robot_HP;
   uint16_t ally_4_robot_HP;
-  uint16_t reserved;
+  int16_t damage_difference;  // 己方总伤害减去对方总伤害
   uint16_t ally_7_robot_HP;
-  uint16_t ally_outpost_HP;
+  uint16_t outpost_R_HP;  // R/B 按开局时的红蓝方位置区分
   uint16_t ally_base_HP;
+  uint16_t outpost_B_HP;
+  uint16_t enemy_base_HP;
+  uint16_t ally_control_degree;
+  uint16_t enemy_control_degree;
 } ext_game_robot_HP_t;
 
-/* ID: 0x0101  Byte:  4    场地事件数据 */
-/*0：未占领 / 未激活 1：已占领 / 已激活
-bit 0 - 2：
-bit 0：己方与资源区区不重叠的补给区占领状态，1 为已占领
-bit 1：己方与资源区重叠的补给区占领状态，1 为已占领
-bit 2：己方补给区的占领状态，1 为已占领（仅 RMUL 适用）
-bit 3 - 6：己方能量机关状态
-bit 3 - 4：己方小能量机关的激活状态，0为未激活，1 为已激活，2为正在激活
-bit 5 - 6：己方大能量机关的激活状态，0为未激活，1 为已激活，2为正在激活
-bit 7 - 8：己方中央高地的占领状态，1 为被己方占领，2 为被对方占领
-bit 9 - 10：己方梯形高地的占领状态，1 为已占领
-bit 11 - 19：对方飞镖最后一次击中己方前哨站或基地的时间（0 - 420，开局默认为 0）
-bit 20 -22：对方飞镖最后一次击中己方前哨站或基地的具体目标，开局默认为 0，1
-为击中前哨站，2为击中基地固定目标，3为击中基地随机固定目标，4 为击中基地随机移动目标，5为击中基地末端移动目标
-bit23-24：中心增益点的占领状态，0 为未被占领，1 为被己方占领，2 为被对方占领，3 为被双方占领。（仅 RMUL 适用）
-bit25-26：己方堡垒增益点的占领状态，0 为未被占领，1 为被己方占领，2 为被对方占领，3 为被双方占领
-bit27-28：己方前哨站增益点的占领状态，0 为未被占领，1 为被己方占领，2 为被对方占领
-bit 29：己方基地增益点的占领状态，1 为已占领
-bit 30-31：保留位*/
+/* ID: 0x0101  Byte: 8    场地事件数据（表 1-9，成对区域按 R、B 排列） */
 typedef struct {
-	uint32_t event_type;
+  // bit 0 补给区，1~4 能量机关，5~10 堡垒，11~16 基地，17 制高点，
+  // 18~21 中央高地，22~27 前哨增益点，28~31 前哨阵地控制状态。
+  uint32_t event_type;
+  // bit 0~3 基地阵地控制状态，4~15 最近命中事件，16~27 RMUL 控制区。
+  uint32_t event_type_2;
 } ext_event_data_t;
 
 /* ID: 0x0102  Byte:  3    场地补给站动作标识数据 */
@@ -184,7 +174,7 @@ typedef struct
         uint8_t count;
 } ext_referee_warning_t;
 
-/* ID: 0X0201  Byte: 13    机器人状态数据 */
+/* ID: 0X0201  Byte: 17    机器人状态数据 */
 typedef struct {
   uint8_t robot_id;                             // 本机器人ID
   uint8_t robot_level;                          // 机器人等级
@@ -193,6 +183,7 @@ typedef struct {
   uint16_t shooter_barrel_cooling_value;        // 机器人射击热量每秒冷却值
   uint16_t shooter_barrel_heat_limit;           // 机器人射击热量上限
   uint16_t chassis_power_limit;                 // 机器人底盘功率上限
+  float bullet_speed_limit;                     // 弹速初速限速
   uint8_t power_management_gimbal_output : 1;   // bit 0：gimbal口输出，0为无输出，1为 24V输出
   uint8_t power_management_chassis_output : 1;  // bit 1：chassis口输出，0为无输出，1为24V输出
   uint8_t power_management_shooter_output : 1;  // bit 2：shooter口输出，0为无输出，1为24V输出
@@ -205,19 +196,19 @@ typedef struct
   uint16_t reserved_2;       //保留位
   float reserved_3;          //保留位
   uint16_t buffer_energy;    //缓冲能量
-  uint16_t shooter_17mm_barrel_heat;   //17mm弹丸允许发弹量
-  uint16_t shooter_42mm_barrel_heat;   //42mm弹丸允许发弹量
+  uint16_t shooter_17mm_barrel_heat;   // 17 mm 热量
+  uint16_t shooter_42mm_barrel_heat;   // 42 mm 热量
 } ext_power_heat_data_t;
 
-/* ID: 0x0203  Byte: 16    机器人位置数据 */
+/* ID: 0x0203  Byte: 12    机器人位置数据 */
 typedef struct
 {
 	float x;
 	float y;
-	float angle;
+	float angle;  //角度单位为度,正北为零。
 } ext_game_robot_pos_t;
 
-/* ID: 0x0204  Byte:  8    机器人增益数据 */
+/* ID: 0x0204  Byte:  7    机器人增益数据 */
 typedef struct
 {
   uint8_t recovery_buff;  // 机器人回血增益（百分比，值为10表示每秒恢复血量上限的10%）
@@ -225,40 +216,28 @@ typedef struct
   uint8_t defence_buff;   // 机器人防御增益（百分比，值为50表示50%防御增益）
   uint8_t vulnerability_buff;  // 机器人负防御增益（百分比，值为30表示-30%防御增益）
   uint16_t attack_buff;	// 机器人攻击增益（百分比，值为50表示50%攻击增益）
-  /*bit 0 - 6：机器人剩余能量值反馈，以 16 进制标识机器人剩余能量值比例，仅在机器人剩余能量小于 50 %
-              时反馈，其余默认反馈 0x80。机器人初始能量视为100 %
-	bit 0：在剩余能量≥125 % 时为1，其余情况为0
-	bit 1：在剩余能量≥100 % 时为1，其余情况为0
-	bit 2：在剩余能量≥50 % 时为1，其余情况为0
-	bit 3：在剩余能量≥30 % 时为1，其余情况为0
-	bit 4：在剩余能量≥15 % 时为1，其余情况为0
-	bit 5：在剩余能量≥5 % 时为1，其余情况为0
-	bit 6：在剩余能量≥1 % 时为1，其余情况为0*/
- uint8_t remaining_energy;
 } ext_buff_musk_t;
 
-/* ID: 0x0206  Byte:  1    伤害状态数据 */
-/*bit 0-3：当扣血原因为装甲模块被弹丸攻击、受撞击或离线时，该4bit组成的数值为装甲模块或测速模块的ID编号；当其他原因导致扣血时，该数值为0
-bit 4-7：血量变化类型
- 0：装甲模块被弹丸攻击导致扣血
- 1：装甲模块或超级电容管理模块离线导致扣血
- 5：装甲模块受到撞击导致扣血*/
+/* ID: 0x0206  Byte: 7    伤害状态数据 */
 typedef struct
 {
   uint8_t armor_id : 4;
-  uint8_t hurt_type : 4;
+  uint8_t hurt_type : 4;  // 0 命中，1 装甲模块离线，2 超级电容管理模块离线，5 撞击
+  uint16_t hit_sequence;
+  int16_t hit_position_x;  // mm
+  int16_t hit_position_y;  // mm
 } ext_robot_hurt_t;
 
 /* ID: 0x0207  Byte:  7    实时射击数据 */
 typedef struct
 {
-  	uint8_t bullet_type; // 弹丸类型：bit 1：17mm弹丸 bit 2：42mm弹丸
+  uint8_t bullet_type; // 类型值 1 对应 17 mm，2 对应 42 mm
 	uint8_t shooter_id;  // 发射机构ID：1： 17mm发射机构 2：保留位 3：42mm发射机构
  	uint8_t launching_frequency; // 弹丸射速（单位：Hz）
   	float initial_speed;         // 弹丸初速度（单位：m/s）
 } ext_shoot_data_t;
 
-/* ID: 0x0208  Byte:  6    允许发弹量 */
+/* ID: 0x0208  Byte:  8    允许发弹量 */
 typedef struct {
   uint16_t projectile_allowance_17mm;      // 机器人自身拥有的17mm弹丸允许发弹量
   uint16_t projectile_allowance_42mm;      // 42mm弹丸允许发弹量
@@ -266,25 +245,33 @@ typedef struct {
   uint16_t projectile_allowance_fortress;  // 堡垒增益点提供的储备17mm弹丸允许发弹量；该值与机器人是否实际占领堡垒无关
 } ext_projectile_allowance_t;
 
-/* ID: 0x0209  Byte:  5    RFID模块状态 */
-typedef struct
-{
-  uint32_t rfid_status;  // bit 23：中心增益点（仅 RMUL 适用）...
-  uint8_t rfid_status_2;
-}ext_rfid_status_t;
+/* ID: 0x0209  Byte: 6    RFID 模块状态（表 1-19，赛外为零） */
+typedef struct {
+  // bit 0~10 场地增益点，11~13 RMUL 控制区，14~21 地形跨越，22~30 己方隧道。
+  uint32_t rfid_status;
+  uint16_t rfid_status_2;  // bit 0~8 对方隧道
+} ext_rfid_status_t;
 
-/* ID: 0x020D  Byte:  6   哨兵自主决策信息同步  */
+/* ID: 0x020D  Byte: 14   哨兵自主决策信息同步 */
 typedef struct {
   uint32_t sentry_info;
-  uint16_t sentry_info_2;
+  uint16_t sentry_info_2;  // bit 12~13 基础姿态，14 可激活，15 强化姿态
+  uint64_t sentry_info_3;  // 字节 0~2、4~6 为普通、强化姿态剩余秒数，3、7 保留
 } ext_sentry_info_t;
 
-/****************************机器人交互数据****************************/
-/* 发送的内容数据段最大为 113 检测是否超出大小限制?实际上图形段不会超，数据段最多30个，也不会超*/
-/* 交互数据头结构 */
+/* ID: 0x020E  Byte: 8    雷达自主决策信息同步 */
 typedef struct {
-  uint16_t
-      data_cmd_id;  // 由于存在多个内容 ID，但整个cmd_id 上行频率最大为 10Hz，请合理安排带宽。注意交互部分的上行频率
+  uint8_t radar_info;    // bit 0~1 双倍易伤机会，2 生效，3~4 加密等级，5 可修改密钥
+  uint8_t radar_info_2;  // bit 0 加固生效，1~3 剩余加固机会
+  uint16_t fortify_center_x;  // mm
+  uint16_t fortify_center_y;  // mm
+  uint16_t fortify_radius;    // mm
+} ext_radar_info_t;
+
+/****************************机器人交互数据****************************/
+/* 0x0301 共用 6 字节交互头，所有子 ID 合计上行不超过 30 Hz。 */
+typedef struct {
+  uint16_t data_cmd_id;
   uint16_t sender_ID;
   uint16_t receiver_ID;
 } ext_student_interactive_header_data_t;
@@ -330,6 +317,7 @@ typedef enum
 typedef enum
 {
 	Interactive_Data_LEN_Head = 6,
+	Interactive_Data_LEN_Max = 112,  // 不含交互头
 	UI_Operate_LEN_Del = 2,
 	UI_Operate_LEN_PerDraw = 15,
 	UI_Operate_LEN_DrawChar = 15 + 30,
@@ -343,12 +331,12 @@ typedef enum
 /*
 	学生机器人间通信 cmd_id 0x0301，内容 ID:0x0200~0x02FF
 	自定义交互数据 机器人间通信：0x0301。
-	发送频率：上限 10Hz
+	本队 0x0200 使用固定长度，其余子 ID 单独约定。
 */
 // 自定义交互数据协议，可更改，更改后需要修改最上方宏定义数据长度的值
 typedef struct
 {
-	uint8_t data[Communicate_Data_LEN]; // 数据段,n需要小于113
+	uint8_t data[Communicate_Data_LEN];
 } robot_interactive_data_t;
 
 // 机器人交互信息_发送

@@ -26,6 +26,22 @@ static DaemonInstance *referee_daemon;         // 裁判系统守护进程
 static referee_info_t referee_info;            // 裁判系统数据
 static uint8_t IsRefereeInit = 0;
 
+static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
+{
+    // 红蓝机器人编号相差 100，两方的 2 号均为保留位。
+    return id == team_base + 1 || (id >= team_base + 3 && id <= team_base + 9);
+}
+
+static uint8_t IsTeamMessage(const uint8_t *data)
+{
+    ext_student_interactive_header_data_t header;
+    memcpy(&header, data, sizeof(header));
+    uint16_t self = referee_info.GameRobotState.robot_id;
+    uint16_t team_base = self >= 100 ? 100 : 0;
+    return header.data_cmd_id == Communicate_Data_ID && header.receiver_ID == self &&
+           IsTeamRobot(self, team_base) && IsTeamRobot(header.sender_ID, team_base);
+}
+
 /**
  * @brief  读取裁判数据,中断中读取保证速度
  * @param  buff: 读取到的裁判系统原始数据
@@ -98,8 +114,13 @@ static void JudgeReadData(uint8_t *buff) {
           case ID_sentry_info:
             memcpy(&referee_info.SentryInfo,(buff + DATA_Offset), LEN_sentry_info);
             break;
-          case ID_student_interactive:  // 0x0301   todo接收代码未测试
-            memcpy(&referee_info.ReceiveData, (buff + DATA_Offset), LEN_receive_data);
+          case ID_radar_info:  // 0x020E
+            if (referee_info.FrameHeader.DataLength == LEN_radar_info)
+              memcpy(&referee_info.RadarInfo, buff + DATA_Offset, LEN_radar_info);
+            break;
+          case ID_student_interactive:  // 0x0301 / 0x0200
+            if (referee_info.FrameHeader.DataLength == LEN_receive_data && IsTeamMessage(buff + DATA_Offset))
+              memcpy(&referee_info.ReceiveData, buff + DATA_Offset, LEN_receive_data);
             break;
         }
       }

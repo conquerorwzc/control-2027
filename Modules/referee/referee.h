@@ -33,8 +33,8 @@ typedef struct {
   ext_projectile_allowance_t ProjectileAllowance;  // 0x0208
   ext_rfid_status_t RFIDStatus;                    // 0x0209
   ext_sentry_info_t SentryInfo;                    // 0x020D
-  // 自定义交互数据的接收
-  Communicate_ReceiveData_t ReceiveData;
+  ext_radar_info_t RadarInfo;                      // 0x020E
+  Communicate_ReceiveData_t ReceiveData;           // 0x0301 / 0x0200
 
   uint8_t init_flag;
 } referee_info_t;
@@ -51,7 +51,7 @@ referee_info_t* RefereeInit(UART_HandleTypeDef* referee_usart_handle);
 
 /**
  * @brief UI绘制和交互数的发送接口,由UI绘制任务和多机通信函数调用
- * @note 内部包含了一个实时系统的延时函数,这是因为裁判系统接收CMD数据至高位10Hz
+ * @note 发送后会阻塞当前任务 40 ms。
  *
  * @param send 发送数据首地址
  * @param tx_len 发送长度
