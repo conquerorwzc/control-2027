@@ -50,17 +50,15 @@ typedef struct {
 referee_info_t* RefereeInit(UART_HandleTypeDef* referee_usart_handle);
 
 /**
- * @brief UI绘制和交互数的发送接口,由UI绘制任务和多机通信函数调用
- * @note 发送后会阻塞当前任务 40 ms。
- *
- * @param send 发送数据首地址
- * @param tx_len 发送长度
- */
-void RefereeSend(uint8_t* send, uint16_t tx_len);
-
-/**
  * @brief 获取裁判系统数据
  * @return referee_info_t*
  */
-referee_info_t* GetReferee();
+referee_info_t* GetReferee(void);
+
+// 发送接口在 RobotTask 中调用。返回 1 表示内容已复制，0 表示未接收，均不等待串口。
+// UI 层只提交子命令和绘图内容，外层帧头、序号和 CRC 由 referee 统一生成。
+uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);
+
+// 由现有机器人任务在 RobotTask() 之后调用，每轮最多启动一帧 DMA。
+void RefereeTxTask(void);
 

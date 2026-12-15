@@ -1,7 +1,7 @@
 /**
- * @file rm_referee.C
+ * @file referee.c
  * @author Zicheng Wang
- * @brief
+ * @brief 裁判系统常规链路。串口回调拆帧，机器人任务提交和发送数据。
  * @version 1.0
  * @date 2026-12-16
  *
@@ -13,27 +13,26 @@
 
 #include "bsp_log.h"
 #include "bsp_usart.h"
-#include "cmsis_os.h"
 #include "crc_func.h"
 #include "daemon.h"
+#include "message_buffer.h"
 #include "string.h"
-#include "task.h"
 
 #define RE_RX_BUFFER_SIZE 255u  // 裁判系统接收缓冲区大小
 
 static USARTInstance *referee_usart_instance;  // 裁判系统串口实例
 static DaemonInstance *referee_daemon;         // 裁判系统守护进程
 static referee_info_t referee_info;            // 裁判系统数据
-static uint8_t IsRefereeInit = 0;
 
-// 半包拼接,BSP 回调结束后会清空接收区，保留不足一帧的数据供下一次回调拼接。
+// 一次回调最多带来 255 字节，之前还可能剩下差一个字节才收齐的半包。
 enum
 {
     kMaxDataLength = Interactive_Data_LEN_Head + Interactive_Data_LEN_Max,
     kMaxFrameLength = DATA_Offset + kMaxDataLength + LEN_TAIL,
 };
 static uint8_t rx_buffer[RE_RX_BUFFER_SIZE + kMaxFrameLength - 1];
-static uint16_t pending_len; //残留数据长度
+static uint16_t pending_len;
+static volatile uint8_t reset_tx;  // 换车或掉线时通知机器人任务丢弃旧身份的待发数据
 
 static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
 {
@@ -41,11 +40,31 @@ static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
     return id == team_base + 1 || (id >= team_base + 3 && id <= team_base + 9);
 }
 
+// 附录二：只有 1、3～6 号有对应选手端。哨兵和雷达没有自己的选手端。
+static uint16_t ClientID(uint16_t robot_id)
+{
+    uint16_t number = robot_id >= 100 ? robot_id - 100 : robot_id;
+    return (number == 1 || (number >= 3 && number <= 6)) ? 0x0100 + robot_id : 0;
+}
+
+static void UpdateRobotID(uint16_t self)
+{
+    referee_id_t *id = &referee_info.referee_id;
+    if (id->Robot_ID == self)
+        return;
+
+    id->Robot_ID = self;
+    id->Robot_Color = self >= 100 ? Robot_Blue : Robot_Red;
+    id->Cilent_ID = ClientID(self);
+    id->Receiver_Robot_ID = 0;
+    reset_tx = 1;
+}
+
 static uint8_t IsTeamMessage(const uint8_t *data)
 {
     ext_student_interactive_header_data_t header;
     memcpy(&header, data, sizeof(header));
-    uint16_t self = referee_info.GameRobotState.robot_id;
+    uint16_t self = referee_info.referee_id.Robot_ID;
     uint16_t team_base = self >= 100 ? 100 : 0;
     return header.data_cmd_id == Communicate_Data_ID && header.receiver_ID == self &&
            IsTeamRobot(self, team_base) && IsTeamRobot(header.sender_ID, team_base);
@@ -136,6 +155,9 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
         return;
 
     memcpy(target, data, expected_len);
+    if (cmd_id == ID_game_robot_state)
+        UpdateRobotID(referee_info.GameRobotState.robot_id);
+
     memcpy(&referee_info.FrameHeader, frame, LEN_HEADER);
     referee_info.CmdID = cmd_id;
 }
@@ -151,7 +173,7 @@ static void JudgeReadData(const uint8_t *buff, uint16_t size)
         return;
 
     // 拼包：前 pending_len 字节是上次留下的，新数据接在后面。
-    memcpy(rx_buffer + pending_len, buff, size);//拼包操作
+    memcpy(rx_buffer + pending_len, buff, size);
     uint16_t total = pending_len + size;
     uint16_t offset = 0;  // 下一个待检查的字节在 rx_buffer 中
 
@@ -208,50 +230,144 @@ static void RefereeRxCallback(void)
 }
 
 // 裁判系统丢失回调函数,重新初始化裁判系统串口
-static void RefereeLostCallback(void *arg) {
-  pending_len = 0;
-  USARTServiceInit(referee_usart_instance);
-  LOGWARNING("[rm_ref] lost referee data");
+static void RefereeLostCallback(void *arg)
+{
+    pending_len = 0;
+    UpdateRobotID(0);
+    USARTServiceInit(referee_usart_instance);
+    LOGWARNING("[rm_ref] lost referee data");
 }
 
-/* 裁判系统通信初始化 */
-referee_info_t *RefereeInit(UART_HandleTypeDef *referee_usart_handle) {
-  if (IsRefereeInit==1)
+referee_info_t *RefereeInit(UART_HandleTypeDef *referee_usart_handle)
+{
+    if (referee_usart_instance != NULL)
+        return &referee_info;
+
+    USART_Init_Config_s conf = {
+        .module_callback = RefereeRxCallback,
+        .usart_handle = referee_usart_handle,
+        .recv_buff_size = RE_RX_BUFFER_SIZE,
+    };
+    referee_usart_instance = USARTRegister(&conf);
+
+    Daemon_Init_Config_s daemon_conf = {
+        .callback = RefereeLostCallback,
+        .owner_id = referee_usart_instance,
+        .reload_count = 30,  // 守护任务每 10 ms 执行一次
+    };
+    referee_daemon = DaemonRegister(&daemon_conf);
     return &referee_info;
-  USART_Init_Config_s conf;
-  conf.module_callback = RefereeRxCallback;
-  conf.usart_handle = referee_usart_handle;
-  conf.recv_buff_size = RE_RX_BUFFER_SIZE;  // mx 255(u8)
-  referee_usart_instance = USARTRegister(&conf);
-
-  Daemon_Init_Config_s daemon_conf = {
-      .callback = RefereeLostCallback,
-      .owner_id = referee_usart_instance,
-      .reload_count = 30,  // 0.3s没有收到数据,则认为丢失,重启串口接收
-  };
-  IsRefereeInit = 1;
-  referee_daemon = DaemonRegister(&daemon_conf);
-
-  return &referee_info;
-}
-//当c板未初始化裁判系统但又需要裁判系统结构体时使用，例如双板通信传输裁判系统数据时
-referee_info_t *GetReferee() {
-  return &referee_info;
 }
 
-/**
- * @brief 裁判系统数据发送函数
- * @param
- */
-void RefereeSend(uint8_t *send, uint16_t tx_len) {
-  USARTSend(referee_usart_instance, send, tx_len, USART_TRANSFER_DMA);
-  osDelay(40);
+referee_info_t *GetReferee(void)
+{
+    return &referee_info;
 }
 
-/**
- * @brief 裁判系统数据发送函数
- * @param
- */
-void SentrySend(uint8_t *send, uint16_t tx_len) {
-  USARTSend(referee_usart_instance, send, tx_len, USART_TRANSFER_DMA);
+// 0x0301 的所有子命令共用 30 Hz。队列只存交互头和内容，发出时再统一写帧序号和 CRC。
+enum { kInteractionPeriodMs = 34 };  // 1000 / 30 向上取整
+static MessageBufferHandle_t interaction_queue;
+static uint16_t interaction_len;
+static uint8_t interaction_data[kMaxDataLength];
+
+// 队列只在机器人任务里读写。串口中断和守护任务只置位 reset_tx。
+static void ResetTxIfNeeded(void)
+{
+    if (!reset_tx)
+        return;
+
+    reset_tx = 0;
+    interaction_len = 0;
+    if (interaction_queue != NULL)
+        xMessageBufferReset(interaction_queue);
+}
+
+static uint8_t QueueInteraction(uint16_t sub_id, uint16_t sender, uint16_t receiver, const void *data, uint16_t len)
+{
+    ResetTxIfNeeded();
+    if (!referee_usart_instance || sender != referee_info.referee_id.Robot_ID || len > Interactive_Data_LEN_Max)
+        return 0;
+
+    // 两套 UI 全量重绘均约 40 帧。按变长消息保存，避免每个图形都占满 127 字节。
+    static StaticMessageBuffer_t queue;
+    static uint8_t storage[2560];
+    if (interaction_queue == NULL)
+        interaction_queue = xMessageBufferCreateStatic(sizeof(storage), storage, &queue);
+
+    ext_student_interactive_header_data_t header = {
+        .data_cmd_id = sub_id,
+        .sender_ID = sender,
+        .receiver_ID = receiver,
+    };
+    uint8_t body[kMaxDataLength];
+    memcpy(body, &header, Interactive_Data_LEN_Head);
+    memcpy(body + Interactive_Data_LEN_Head, data, len);
+    return xMessageBufferSend(interaction_queue, body, Interactive_Data_LEN_Head + len, 0) != 0;
+}
+
+uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len)
+{
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (id->Robot_ID != self || !id->Cilent_ID)
+        return 0;
+
+    // 只有雷达能画到其他己方选手端。字符绘制限本机选手端（表 1-32）。
+    if (self == RobotID_RRadar || self == RobotID_BRadar)
+    {
+        uint16_t robot = id->Cilent_ID - 0x0100;
+        if (sub_id == UI_Data_ID_DrawChar || !IsTeamRobot(robot, self - RobotID_RRadar) ||
+            ClientID(robot) != id->Cilent_ID)
+            return 0;
+    }
+    else if (id->Cilent_ID != ClientID(self))
+        return 0;
+
+    return QueueInteraction(sub_id, self, id->Cilent_ID, data, len);
+}
+
+// DMA 直接读取这块内存，只有上次发送结束后才能组下一帧。
+static HAL_StatusTypeDef RefereeSend(uint16_t cmd_id, const uint8_t *data, uint16_t len)
+{
+    static uint8_t seq;
+    static uint8_t frame[kMaxFrameLength] __attribute__((aligned(32)));
+    uint16_t frame_len = DATA_Offset + len + LEN_TAIL;
+
+    frame[SOF] = REFEREE_SOF;
+    frame[DATA_LENGTH] = len;
+    frame[DATA_LENGTH + 1] = len >> 8;
+    frame[SEQ] = seq;
+    append_CRC8_check_sum(frame, LEN_HEADER);
+    frame[CMD_ID_Offset] = cmd_id;
+    frame[CMD_ID_Offset + 1] = cmd_id >> 8;
+    memcpy(frame + DATA_Offset, data, len);
+    append_CRC16_check_sum(frame, frame_len);
+
+#if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+    if (SCB->CCR & SCB_CCR_DC_Msk)
+        SCB_CleanDCache_by_Addr((uint32_t *)frame, frame_len);
+#endif
+    HAL_StatusTypeDef status = USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA);
+    if (status == HAL_OK)
+        ++seq;
+    return status;
+}
+
+void RefereeTxTask(void)
+{
+    static uint32_t last_ms;
+    if (interaction_queue == NULL)
+        return;
+
+    ResetTxIfNeeded();
+    if (HAL_GetTick() - last_ms < kInteractionPeriodMs || !USARTIsReady(referee_usart_instance))
+        return;
+
+    // 取出的消息一直保留到 HAL 接受。忙时不取下一条，也不消耗序号和发送间隔。
+    if (!interaction_len)
+        interaction_len = xMessageBufferReceive(interaction_queue, interaction_data, sizeof(interaction_data), 0);
+    if (interaction_len && RefereeSend(ID_student_interactive, interaction_data, interaction_len) == HAL_OK)
+    {
+        last_ms = HAL_GetTick();
+        interaction_len = 0;
+    }
 }

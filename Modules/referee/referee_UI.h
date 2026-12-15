@@ -1,42 +1,10 @@
 #ifndef REFEREE_UI_H
 #define REFEREE_UI_H
 
-#include "referee_protocol.h"
 #include "referee.h"
-#include "stdarg.h"
-#include "stdint.h"
 
-
-#pragma pack(1)  // 按1字节对齐
-
-/* 此处的定义只与UI绘制有关 */
-typedef struct {
-  xFrameHeader FrameHeader;
-  uint16_t CmdID;
-  ext_student_interactive_header_data_t datahead;
-  uint8_t Delete_Operate;  // 删除操作
-  uint8_t Layer;
-  uint16_t frametail;
-} UI_delete_t;
-
-typedef struct {
-  xFrameHeader FrameHeader;
-  uint16_t CmdID;
-  ext_student_interactive_header_data_t datahead;
-  uint16_t frametail;
-} UI_GraphReFresh_t;
-
-typedef struct {
-  xFrameHeader FrameHeader;
-  uint16_t CmdID;
-  ext_student_interactive_header_data_t datahead;
-  String_Data_t String_Data;
-  uint16_t frametail;
-} UI_CharReFresh_t;  // 打印字符串数据
-
-#pragma pack()
-
-void UIDelete(referee_id_t* _id, uint8_t Del_Operate, uint8_t Del_Layer);
+// 删除和刷新函数返回 1 表示已入队，0 表示参数不匹配、未收到本机 ID 或队列已满。
+uint8_t UIDelete(referee_id_t *id, uint8_t operate, uint8_t layer);
 
 void UILineDraw(Graph_Data_t* graph, char graphname[3], uint32_t Graph_Operate, uint32_t Graph_Layer,
                 uint32_t Graph_Color, uint32_t Graph_Width, uint32_t Start_x, uint32_t Start_y, uint32_t End_x,
@@ -70,8 +38,8 @@ void UICharDraw(String_Data_t* graph, char graphname[3], uint32_t Graph_Operate,
                 uint32_t Graph_Color, uint32_t Graph_Size, uint32_t Graph_Width, uint32_t Start_x, uint32_t Start_y,
                 const char* fmt, ...);
 
-void UIGraphRefresh(referee_id_t* _id, int cnt, ...);
-
-void UICharRefresh(referee_id_t* _id, String_Data_t string_Data);
+// cnt 只支持 1、2、5、7，后面按值传入 cnt 个 Graph_Data_t。
+uint8_t UIGraphRefresh(referee_id_t *id, int cnt, ...);
+uint8_t UICharRefresh(referee_id_t *id, String_Data_t text);
 
 #endif
