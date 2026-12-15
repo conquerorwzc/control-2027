@@ -352,10 +352,15 @@ static HAL_StatusTypeDef RefereeSend(uint16_t cmd_id, const uint8_t *data, uint1
     return status;
 }
 
+uint8_t RefereeInteractionIdle(void)
+{
+    return interaction_len == 0 && (interaction_queue == NULL || xMessageBufferIsEmpty(interaction_queue));
+}
+
 void RefereeTxTask(void)
 {
     static uint32_t last_ms;
-    if (interaction_queue == NULL)
+    if (RefereeInteractionIdle())
         return;
 
     ResetTxIfNeeded();

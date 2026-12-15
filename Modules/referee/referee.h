@@ -59,6 +59,9 @@ referee_info_t* GetReferee(void);
 // UI 层只提交子命令和绘图内容，外层帧头、序号和 CRC 由 referee 统一生成。
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);
 
+// 上一批 0x0301 已全部交给 DMA 时返回 1，供 UI 决定是否开始下一批绘图。
+uint8_t RefereeInteractionIdle(void);
+
 // 由现有机器人任务在 RobotTask() 之后调用，每轮最多启动一帧 DMA。
 void RefereeTxTask(void);
 

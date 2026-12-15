@@ -17,9 +17,8 @@
 
 #include <math.h>
 
-#include "cmsis_os.h"
 #include "referee.h"
-#include "referee_ui.h"
+#include "referee_UI.h"
 #include "robot_config.h"
 
 /* ===========================================================================
@@ -433,22 +432,6 @@ static uint8_t CalculateLegPosture(const LegInstance *leg, float model_x[5], flo
   return 1;
 }
 
-/* ===========================================================================
- * 裁判通信身份
- * =========================================================================*/
-
-/**
- * @brief 由机器人 ID 推导客户端 ID。
- *
- * UI 发送给操作手客户端，receiver_ID 固定为当前机器人对应的
- * 0x0100 + robot_id。
- */
-static void DeterminRobotID(void) {
-  referee_recv_info->referee_id.Robot_Color = referee_recv_info->GameRobotState.robot_id > 7 ? Robot_Blue : Robot_Red;
-  referee_recv_info->referee_id.Robot_ID = referee_recv_info->GameRobotState.robot_id;
-  referee_recv_info->referee_id.Cilent_ID = 0x0100 + referee_recv_info->referee_id.Robot_ID;
-  referee_recv_info->referee_id.Receiver_Robot_ID = 0;
-}
 
 /* ===========================================================================
  * 快照采样
@@ -1149,13 +1132,13 @@ void MyUIInit(RobotInstance *robot) {
   /* UITask 可能长期运行，入口处重新绑定裁判数据指针。 */
   referee_recv_info = robot->referee_data;
 
-  /* 没有 robot_id 时无法推导客户端 ID，只能等待。 */
-  while (referee_recv_info->GameRobotState.robot_id == 0) {
-    osDelay(100);
+  // 本机 ID 由 0x0201 更新。等上一批发完再清屏重画，避免只画出前半批。
+  if (!referee_recv_info->referee_id.Cilent_ID || !RefereeInteractionIdle()) {
+    interactive_data.force_refresh_ui = 1;
+    return;
   }
 
   /* 先删除客户端旧图元，再以 ADD 重建稳定图元集合。 */
-  DeterminRobotID();
   UIDelete(&referee_recv_info->referee_id, UI_Data_Del_ALL, 0);
   UI_AimCrossVisible = 0;
 
@@ -1201,10 +1184,10 @@ void UITask(RobotInstance *robot) {
     need_full_refresh = 1;
   }
   if (need_full_refresh) {
-    MyUIInit(robot);
     interactive_data.force_refresh_ui = 0;
     auto_refresh_counter = 0;
-    /* 保持原调度语义：全量刷新后仍继续执行一次增量流程。 */
+    MyUIInit(robot);
+    return;
   }
 
   /* 采样最新状态。 */
@@ -1238,5 +1221,6 @@ void UITask(RobotInstance *robot) {
 
   /* 变化检测与增量刷新。 */
   UIChangeCheck(&interactive_data);
-  MyUIRefresh(robot, &interactive_data);
+  if (RefereeInteractionIdle())
+    MyUIRefresh(robot, &interactive_data);
 }

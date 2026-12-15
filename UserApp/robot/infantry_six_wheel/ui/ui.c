@@ -1,28 +1,10 @@
 #include "ui.h"
-#include "cmsis_os.h"
-#include "referee_ui.h"
+#include "referee_UI.h"
 #include "referee.h"
 #include "robot.h"
 
-
 static referee_info_t *referee_recv_info;  // 接收到的裁判系统数据
 RobotInstance *robotdata;
-uint8_t UI_Seq;  // 包序号，供整个referee文件使用
-
-/**
- * @brief  判断各种ID，选择客户端ID
- * @param  referee_info_t *referee_recv_info
- * @retval none
- * @attention
- */
-static void DeterminRobotID() {
-  // id小于7是红色,大于7是蓝色,0为红色，1为蓝色   #define Robot_Red 0    #define Robot_Blue 1
-  referee_recv_info->referee_id.Robot_Color = referee_recv_info->GameRobotState.robot_id > 7 ? Robot_Blue : Robot_Red;
-  referee_recv_info->referee_id.Robot_ID = referee_recv_info->GameRobotState.robot_id;
-  referee_recv_info->referee_id.Cilent_ID = 0x0100 + referee_recv_info->referee_id.Robot_ID;  // 计算客户端ID
-  referee_recv_info->referee_id.Receiver_Robot_ID = 0;
-}
-
 
 static Graph_Data_t UI_shoot_line[10]; // 射击准线
 static Graph_Data_t UI_drone_width_line[2]; //车辆示宽线
@@ -421,8 +403,11 @@ void UIPitchGaugeInit(uint32_t center_x, uint32_t center_y, uint32_t radius) {
 void MyUIInit(RobotInstance *robot) {
   referee_recv_info = robot->referee_data;
 
-  while (referee_recv_info->GameRobotState.robot_id == 0) osDelay(100);
-  DeterminRobotID();
+  // 等本机 ID 和上一批交互数据，不阻塞机器人任务，也不把全量重绘塞进半满的队列。
+  if (!referee_recv_info->referee_id.Cilent_ID || !RefereeInteractionIdle()) {
+    interactive_data.force_refresh_ui = 1;
+    return;
+  }
   UIDelete(&referee_recv_info->referee_id, UI_Data_Del_ALL, 0);
    // 绘制发射基准线
     UILineDraw(&UI_shoot_line[0], "sl0", UI_Graph_ADD, 7, UI_Color_White, 2, CENTER_X - 300, CENTER_Y, CENTER_X + 300, CENTER_Y);
@@ -551,8 +536,9 @@ void UITask(RobotInstance *robot) {
 
   // 【1】按键强制清屏重绘（仅当按下 Ctrl 时触发）
   if (interactive_data.force_refresh_ui == 1) {
-    MyUIInit(robot);  // 只有手动按下 Ctrl，才允许执行全屏 Delete 和静态线 ADD
     interactive_data.force_refresh_ui = 0;
+    MyUIInit(robot);
+    return;
   }
 
   // 【2】防丢包心跳保底（不删图层，只重发 CHANGE）
@@ -603,6 +589,7 @@ void UITask(RobotInstance *robot) {
   // 检查是否有变化
   UIChangeCheck(&interactive_data);
 
-  // 执行UI刷新
-  MyUIRefresh(&interactive_data);
+  // 前一批还没发完时保留变化标志，下次直接画最新值。
+  if (RefereeInteractionIdle())
+    MyUIRefresh(&interactive_data);
 }
