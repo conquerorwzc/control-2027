@@ -331,7 +331,8 @@ uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode)
 typedef struct
 {
     uint32_t last_ms;
-    uint16_t len;
+    uint8_t sent_once;  // 开机时和第一次恰好发在 tick 0 时，last_ms 都为 0
+    uint8_t len;        // 常规链路数据段最长 118 字节
     uint8_t data[kMaxDataLength];
 } PendingFrame;
 
@@ -526,7 +527,7 @@ uint8_t RefereeUnpackTerminal(uint8_t *frame, uint16_t len, uint8_t data[LEN_ter
 // 返回 1 表示本轮已尝试启动 DMA，即使 HAL 忙也把原消息留到下一轮。
 static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, uint32_t now)
 {
-    if (!tx->len || now - tx->last_ms < period_ms)
+    if (!tx->len || (tx->sent_once && now - tx->last_ms < period_ms))
         return 0;
 
     // DMA 独占此缓冲区，任务已确认串口空闲才会组下一帧。
@@ -541,6 +542,7 @@ static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, ui
     if (USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA) == HAL_OK)
     {
         ++seq;
+        tx->sent_once = 1;
         tx->last_ms = HAL_GetTick();
         tx->len = 0;
     }
