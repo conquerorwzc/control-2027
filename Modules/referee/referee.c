@@ -26,6 +26,15 @@ static DaemonInstance *referee_daemon;         // 裁判系统守护进程
 static referee_info_t referee_info;            // 裁判系统数据
 static uint8_t IsRefereeInit = 0;
 
+// 半包拼接,BSP 回调结束后会清空接收区，保留不足一帧的数据供下一次回调拼接。
+enum
+{
+    kMaxDataLength = Interactive_Data_LEN_Head + Interactive_Data_LEN_Max,
+    kMaxFrameLength = DATA_Offset + kMaxDataLength + LEN_TAIL,
+};
+static uint8_t rx_buffer[RE_RX_BUFFER_SIZE + kMaxFrameLength - 1];
+static uint16_t pending_len; //残留数据长度
+
 static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
 {
     // 红蓝机器人编号相差 100，两方的 2 号均为保留位。
@@ -42,104 +51,165 @@ static uint8_t IsTeamMessage(const uint8_t *data)
            IsTeamRobot(self, team_base) && IsTeamRobot(header.sender_ID, team_base);
 }
 
+static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
+{
+    uint16_t cmd_id = frame[CMD_ID_Offset] | (frame[CMD_ID_Offset + 1] << 8);
+    const uint8_t *data = frame + DATA_Offset;
+    void *target;
+    uint16_t expected_len;
+
+    switch (cmd_id)
+    {
+    case ID_game_state:
+        target = &referee_info.GameState;
+        expected_len = LEN_game_state;
+        break;
+    case ID_game_result:
+        target = &referee_info.GameResult;
+        expected_len = LEN_game_result;
+        break;
+    case ID_game_robot_survivors:
+        target = &referee_info.GameRobotHP;
+        expected_len = LEN_game_robot_HP;
+        break;
+    case ID_event_data:
+        target = &referee_info.EventData;
+        expected_len = LEN_event_data;
+        break;
+    case ID_referee_warning:
+        target = &referee_info.RefereeWarning;
+        expected_len = LEN_referee_warning;
+        break;
+    case ID_game_robot_state:
+        target = &referee_info.GameRobotState;
+        expected_len = LEN_game_robot_state;
+        break;
+    case ID_power_heat_data:
+        target = &referee_info.PowerHeatData;
+        expected_len = LEN_power_heat_data;
+        break;
+    case ID_game_robot_pos:
+        target = &referee_info.GameRobotPos;
+        expected_len = LEN_game_robot_pos;
+        break;
+    case ID_buff_musk:
+        target = &referee_info.BuffMusk;
+        expected_len = LEN_buff_musk;
+        break;
+    case ID_robot_hurt:
+        target = &referee_info.RobotHurt;
+        expected_len = LEN_robot_hurt;
+        break;
+    case ID_shoot_data:
+        target = &referee_info.ShootData;
+        expected_len = LEN_shoot_data;
+        break;
+    case ID_projectile_allowance:
+        target = &referee_info.ProjectileAllowance;
+        expected_len = LEN_projectile_allowance;
+        break;
+    case ID_RFID_info:
+        target = &referee_info.RFIDStatus;
+        expected_len = LEN_RFID_info;
+        break;
+    case ID_sentry_info:
+        target = &referee_info.SentryInfo;
+        expected_len = LEN_sentry_info;
+        break;
+    case ID_radar_info:
+        target = &referee_info.RadarInfo;
+        expected_len = LEN_radar_info;
+        break;
+    case ID_student_interactive:
+        target = &referee_info.ReceiveData;
+        expected_len = LEN_receive_data;
+        break;
+    default:
+        return;
+    }
+
+    if (data_len != expected_len)
+        return;
+
+    // 0x0301 共用外层命令码，长度匹配后还要确认子 ID 和收发双方。
+    if (cmd_id == ID_student_interactive && !IsTeamMessage(data))
+        return;
+
+    memcpy(target, data, expected_len);
+    memcpy(&referee_info.FrameHeader, frame, LEN_HEADER);
+    referee_info.CmdID = cmd_id;
+}
+
 /**
- * @brief  读取裁判数据,中断中读取保证速度
- * @param  buff: 读取到的裁判系统原始数据
- * @retval 是否对正误判断做处理
- * @attention  在此判断帧头和CRC校验,无误再写入数据，不重复判断帧头
+ * @brief 从裁判系统串口数据中逐帧解析，末尾的半包留到下次回调。
+ * @param buff 本次串口回调收到的数据
+ * @param size 本次实际收到的字节数
  */
-static void JudgeReadData(uint8_t *buff) {
-  uint16_t judge_length;  // 统计一帧数据长度
-  if (buff == NULL)       // 空数据包，则不作任何处理
-    return;
+static void JudgeReadData(const uint8_t *buff, uint16_t size)
+{
+    if (size > RE_RX_BUFFER_SIZE)
+        return;
 
-  // 写入帧头数据(5-byte),用于判断是否开始存储裁判数据
-  memcpy(&referee_info.FrameHeader, buff, LEN_HEADER);
+    // 拼包：前 pending_len 字节是上次留下的，新数据接在后面。
+    memcpy(rx_buffer + pending_len, buff, size);//拼包操作
+    uint16_t total = pending_len + size;
+    uint16_t offset = 0;  // 下一个待检查的字节在 rx_buffer 中
 
-  // 判断帧头数据(0)是否为0xA5
-  if (buff[SOF] == REFEREE_SOF) {
-    // 帧头CRC8校验
-    if (verify_CRC8_check_sum(buff, LEN_HEADER) == TRUE) {
-      // 统计一帧数据长度(byte),用于CR16校验
-      judge_length = buff[DATA_LENGTH] + LEN_HEADER + LEN_CMDID + LEN_TAIL;
-      // 帧尾CRC16校验
-      if (verify_CRC16_check_sum(buff, judge_length) == TRUE) {
-        // 2个8位拼成16位int
-        referee_info.CmdID = (buff[6] << 8 | buff[5]);
-        // 解析数据命令码,将数据拷贝到相应结构体中(注意拷贝数据的长度)
-        // 第8个字节开始才是数据 data=7
-        switch (referee_info.CmdID) {
-          case ID_game_state:  // 0x0001
-            memcpy(&referee_info.GameState, (buff + DATA_Offset), LEN_game_state);
-            break;
-          case ID_game_result:  // 0x0002
-            memcpy(&referee_info.GameResult, (buff + DATA_Offset), LEN_game_result);
-            break;
-          case ID_game_robot_survivors:  // 0x0003
-            memcpy(&referee_info.GameRobotHP, (buff + DATA_Offset), LEN_game_robot_HP);
-            break;
-          case ID_event_data:  // 0x0101
-            memcpy(&referee_info.EventData, (buff + DATA_Offset), LEN_event_data);
-            break;
-          case ID_referee_warning:  // 0x0104
-            memcpy(&referee_info.RefereeWarning, (buff + DATA_Offset), LEN_referee_warning);
-            break;
-          case ID_game_robot_state:  // 0x0201
-            memcpy(&referee_info.GameRobotState, (buff + DATA_Offset), LEN_game_robot_state);
-            break;
-          case ID_power_heat_data:  // 0x0202
-            memcpy(&referee_info.PowerHeatData, (buff + DATA_Offset), LEN_power_heat_data);
-            break;
-          case ID_game_robot_pos:  // 0x0203
-            memcpy(&referee_info.GameRobotPos, (buff + DATA_Offset), LEN_game_robot_pos);
-            break;
-          case ID_buff_musk:  // 0x0204
-            memcpy(&referee_info.BuffMusk, (buff + DATA_Offset), LEN_buff_musk);
-            break;
-          // case ID_aerial_robot_energy: // 0x0205
-          // 	memcpy(&referee_info.AerialRobotEnergy, (buff + DATA_Offset), LEN_aerial_robot_energy);
-          // 	break;
-          case ID_robot_hurt:  // 0x0206
-            memcpy(&referee_info.RobotHurt, (buff + DATA_Offset), LEN_robot_hurt);
-            break;
-          case ID_shoot_data:  // 0x0207
-            memcpy(&referee_info.ShootData, (buff + DATA_Offset), LEN_shoot_data);
-            break;
-          case ID_projectile_allowance:  // 0x0208
-            memcpy(&referee_info.ProjectileAllowance, (buff + DATA_Offset), LEN_projectile_allowance);
-            break;
-          case ID_RFID_info:  // 0x0209
-            memcpy(&referee_info.RFIDStatus, (buff + DATA_Offset), LEN_RFID_info);
-            break;
-          case ID_sentry_info:
-            memcpy(&referee_info.SentryInfo,(buff + DATA_Offset), LEN_sentry_info);
-            break;
-          case ID_radar_info:  // 0x020E
-            if (referee_info.FrameHeader.DataLength == LEN_radar_info)
-              memcpy(&referee_info.RadarInfo, buff + DATA_Offset, LEN_radar_info);
-            break;
-          case ID_student_interactive:  // 0x0301 / 0x0200
-            if (referee_info.FrameHeader.DataLength == LEN_receive_data && IsTeamMessage(buff + DATA_Offset))
-              memcpy(&referee_info.ReceiveData, buff + DATA_Offset, LEN_receive_data);
-            break;
+    // 处理粘包：一次回调可能收到多帧，每解析完一帧就继续找下一帧。
+    while (offset < total)
+    {
+        uint8_t *frame = rx_buffer + offset;
+        uint16_t remaining = total - offset;
+
+        // 逐字节找帧头 0xA5。找到后若不足 5 字节，保留这段数据等下次接收。
+        if (frame[SOF] != REFEREE_SOF)
+        {
+            ++offset;
+            continue;
         }
-      }
+        if (remaining < LEN_HEADER)
+            break;
+
+        // 帧头中的长度按小端存放，只包含数据段。长度异常或 CRC8 错误时向后挪一字节重找帧头。
+        uint16_t data_len = frame[DATA_LENGTH] | (frame[DATA_LENGTH + 1] << 8);
+        if (data_len > kMaxDataLength || !verify_CRC8_check_sum(frame, LEN_HEADER))
+        {
+            ++offset;
+            continue;
+        }
+
+        // 整帧 = 帧头 5 B + 命令码 2 B + 数据段 + CRC16 2 B。整帧收齐后才能校验。
+        uint16_t frame_len = DATA_Offset + data_len + LEN_TAIL;
+        if (remaining < frame_len)
+            break;
+
+        if (!verify_CRC16_check_sum(frame, frame_len))
+        {
+            // 帧边界可能有误，只跳过当前字节，避免漏掉后面的有效帧头。
+            ++offset;
+            continue;
+        }
+
+        DaemonReload(referee_daemon);
+        DecodeRefereeFrame(frame, data_len);
+        offset += frame_len;  // 当前帧完整有效，直接移到下一帧的起点
     }
-    // 首地址加帧长度,指向CRC16下一字节,用来判断是否为0xA5,从而判断一个数据包是否有多帧数据
-    if (*(buff + sizeof(xFrameHeader) + LEN_CMDID + referee_info.FrameHeader.DataLength + LEN_TAIL) ==
-        0xA5) {  // 如果一个数据包出现了多帧数据,则再次调用解析函数,直到所有数据包解析完毕
-      JudgeReadData(buff + sizeof(xFrameHeader) + LEN_CMDID + referee_info.FrameHeader.DataLength + LEN_TAIL);
-    }
-  }
+
+    // 遇到半包会从上面的 break 退出。把未收齐的部分移到缓冲区开头，供下次拼接。
+    pending_len = total - offset;
+    if (pending_len && offset)
+        memmove(rx_buffer, rx_buffer + offset, pending_len);
 }
 
-/*裁判系统串口接收回调函数,解析数据 */
-static void RefereeRxCallback() {
-  DaemonReload(referee_daemon);
-  JudgeReadData(referee_usart_instance->recv_buff);
+static void RefereeRxCallback(void)
+{
+    if (referee_usart_instance != NULL)
+        JudgeReadData(referee_usart_instance->recv_buff, referee_usart_instance->recv_len);
 }
+
 // 裁判系统丢失回调函数,重新初始化裁判系统串口
 static void RefereeLostCallback(void *arg) {
+  pending_len = 0;
   USARTServiceInit(referee_usart_instance);
   LOGWARNING("[rm_ref] lost referee data");
 }
