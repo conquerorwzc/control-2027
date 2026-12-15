@@ -12,8 +12,9 @@ typedef struct {
   uint16_t Cilent_ID;          // 本机器人对应的客户端ID
   uint16_t Receiver_Robot_ID;  // 机器人车间通信时接收者的ID，必须和本机器人同颜色
 } referee_id_t;
+#pragma pack()
 
-// 此结构体包含裁判系统接收数据以及UI绘制与机器人车间通信的相关信息
+// 各协议数据段分别按字节打包，汇总结构只在本地使用，保持计数器自然对齐。
 typedef struct {
   referee_id_t referee_id;
 
@@ -37,11 +38,11 @@ typedef struct {
   ext_sentry_info_t SentryInfo;                    // 0x020D
   ext_radar_info_t RadarInfo;                      // 0x020E
   Communicate_ReceiveData_t ReceiveData;           // 0x0301 / 0x0200
+  ext_map_command_t MapCommand;                    // 0x0303
 
   uint8_t init_flag;
+  volatile uint32_t map_revision;  // 首包或内容变化才加一，重复下发不触发新事件
 } referee_info_t;
-
-#pragma pack()
 
 // 应用层按字段填写，线上 4 字节指令由 RefereeSendSentry 打包。
 typedef struct
@@ -78,6 +79,11 @@ uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data)
 // 发送给比赛服务器。应用按本局的请求次数填写，重新提交相同请求不要增加计数。
 uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd);
 uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd);
+
+// 小地图只做显示。坐标和路径在限频期间保留最新一份，文本仍有待发内容时返回 0。
+uint8_t RefereeSendMap(const ext_map_robot_data_t *map); // 雷达，cm
+uint8_t RefereeSendPath(const ext_map_path_t *path);    // 哨兵、半自动机器人，dm
+uint8_t RefereeSendText(uint16_t client_id, const uint16_t *text, uint16_t units); // UTF-16 码元数 ≤ 15
 
 // UI 层只提交子命令和绘图内容，外层帧头、序号和 CRC 由 referee 统一生成。
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);

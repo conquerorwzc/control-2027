@@ -156,6 +156,10 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
         target = &referee_info.ReceiveData;
         expected_len = LEN_receive_data;
         break;
+    case ID_map_command:
+        target = &referee_info.MapCommand;
+        expected_len = LEN_map_command;
+        break;
     default:
         return;
     }
@@ -167,7 +171,12 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
     if (cmd_id == ID_student_interactive && !IsTeamMessage(data))
         return;
 
+    // 0x0303 没有点击序号。比较完整内容（含来源），不能用每次都会变的帧序号去重。
+    uint8_t map_changed = cmd_id == ID_map_command &&
+                          (!referee_info.map_revision || memcmp(target, data, expected_len) != 0);
     memcpy(target, data, expected_len);
+    if (map_changed)
+        ++referee_info.map_revision;
     if (cmd_id == ID_game_robot_state)
         UpdateRobotID(referee_info.GameRobotState.robot_id);
 
@@ -297,11 +306,19 @@ uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode)
     return (uint8_t)(info->sentry_info_3 >> (8 * index));
 }
 
-// 0x0301 的所有子命令共用 30 Hz。队列只存交互头和内容，发出时再统一写帧序号和 CRC。
-enum { kInteractionPeriodMs = 34 };  // 1000 / 30 向上取整
+// 表 1-5 按外层命令码限频，各自记录上一次成功启动 DMA 的时间。len 为 0 表示没有待发数据。
+typedef struct
+{
+    uint32_t last_ms;
+    uint16_t len;
+    uint8_t data[kMaxDataLength];
+} PendingFrame;
+
 static MessageBufferHandle_t interaction_queue;
-static uint16_t interaction_len;
-static uint8_t interaction_data[kMaxDataLength];
+static PendingFrame interaction_tx;
+static PendingFrame map_tx;
+static PendingFrame path_tx;
+static PendingFrame text_tx;
 
 // 队列只在机器人任务里读写。串口中断和守护任务只置位 reset_tx。
 static void ResetTxIfNeeded(void)
@@ -310,7 +327,10 @@ static void ResetTxIfNeeded(void)
         return;
 
     reset_tx = 0;
-    interaction_len = 0;
+    interaction_tx.len = 0;
+    map_tx.len = 0;
+    path_tx.len = 0;
+    text_tx.len = 0;
     if (interaction_queue != NULL)
         xMessageBufferReset(interaction_queue);
 }
@@ -399,11 +419,61 @@ uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data,
     return QueueInteraction(sub_id, self, id->Cilent_ID, data, len);
 }
 
-// DMA 直接读取这块内存，只有上次发送结束后才能组下一帧。
-static HAL_StatusTypeDef RefereeSend(uint16_t cmd_id, const uint8_t *data, uint16_t len)
+uint8_t RefereeSendMap(const ext_map_robot_data_t *map)
 {
+    ResetTxIfNeeded();
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (self != RobotID_RRadar && self != RobotID_BRadar)
+        return 0;
+
+    ext_map_robot_data_t content = *map;
+    content.opponent.reserved_2 = content.opponent.reserved_5 = (MapPoint_t){0};
+    content.ally.reserved_2 = content.ally.reserved_5 = (MapPoint_t){0};
+    memcpy(map_tx.data, &content, LEN_map_robot_data);
+    map_tx.len = LEN_map_robot_data;
+    return 1;
+}
+
+uint8_t RefereeSendPath(const ext_map_path_t *path)
+{
+    ResetTxIfNeeded();
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (self != RobotID_RSentry && self != RobotID_BSentry && !ClientID(self))
+        return 0;
+
+    ext_map_path_t content = *path;
+    content.sender_id = self;
+    memcpy(path_tx.data, &content, LEN_map_path);
+    path_tx.len = LEN_map_path;
+    return 1;
+}
+
+uint8_t RefereeSendText(uint16_t client_id, const uint16_t *text, uint16_t units)
+{
+    ResetTxIfNeeded();
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    uint16_t receiver = client_id - 0x0100;
+    if (text_tx.len || units > 15 || !SameTeam(self, receiver) || ClientID(receiver) != client_id)
+        return 0;
+
+    ext_custom_info_t content = {.sender_id = self, .receiver_id = client_id};
+    if (units)
+        memcpy(content.text, text, units * sizeof(uint16_t));
+    memcpy(text_tx.data, &content, LEN_custom_info);
+    text_tx.len = LEN_custom_info;
+    return 1;
+}
+
+// 返回 1 表示本轮已尝试启动 DMA，即使 HAL 忙也把原消息留到下一轮。
+static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, uint32_t now)
+{
+    if (!tx->len || now - tx->last_ms < period_ms)
+        return 0;
+
+    // DMA 独占此缓冲区，任务已确认串口空闲才会组下一帧。
     static uint8_t seq;
     static uint8_t frame[kMaxFrameLength] __attribute__((aligned(32)));
+    uint16_t len = tx->len;
     uint16_t frame_len = DATA_Offset + len + LEN_TAIL;
 
     frame[SOF] = REFEREE_SOF;
@@ -413,40 +483,47 @@ static HAL_StatusTypeDef RefereeSend(uint16_t cmd_id, const uint8_t *data, uint1
     append_CRC8_check_sum(frame, LEN_HEADER);
     frame[CMD_ID_Offset] = cmd_id;
     frame[CMD_ID_Offset + 1] = cmd_id >> 8;
-    memcpy(frame + DATA_Offset, data, len);
+    memcpy(frame + DATA_Offset, tx->data, len);
     append_CRC16_check_sum(frame, frame_len);
 
 #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
     if (SCB->CCR & SCB_CCR_DC_Msk)
         SCB_CleanDCache_by_Addr((uint32_t *)frame, frame_len);
 #endif
-    HAL_StatusTypeDef status = USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA);
-    if (status == HAL_OK)
+    if (USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA) == HAL_OK)
+    {
         ++seq;
-    return status;
+        tx->last_ms = HAL_GetTick();
+        tx->len = 0;
+    }
+    return 1;
 }
 
 uint8_t RefereeInteractionIdle(void)
 {
-    return interaction_len == 0 && (interaction_queue == NULL || xMessageBufferIsEmpty(interaction_queue));
+    return interaction_tx.len == 0 && (interaction_queue == NULL || xMessageBufferIsEmpty(interaction_queue));
 }
 
 void RefereeTxTask(void)
 {
-    static uint32_t last_ms;
-    if (RefereeInteractionIdle())
+    if (!referee_usart_instance)
         return;
 
     ResetTxIfNeeded();
-    if (HAL_GetTick() - last_ms < kInteractionPeriodMs || !USARTIsReady(referee_usart_instance))
+    if (!USARTIsReady(referee_usart_instance))
         return;
 
-    // 取出的消息一直保留到 HAL 接受。忙时不取下一条，也不消耗序号和发送间隔。
-    if (!interaction_len)
-        interaction_len = xMessageBufferReceive(interaction_queue, interaction_data, sizeof(interaction_data), 0);
-    if (interaction_len && RefereeSend(ID_student_interactive, interaction_data, interaction_len) == HAL_OK)
-    {
-        last_ms = HAL_GetTick();
-        interaction_len = 0;
-    }
+    // 0x0301 内按提交顺序发送。取出一条后，只有 HAL 接受才取下一条。
+    if (!interaction_tx.len && interaction_queue && !xMessageBufferIsEmpty(interaction_queue))
+        interaction_tx.len = xMessageBufferReceive(interaction_queue, interaction_tx.data, kMaxDataLength, 0);
+
+    // 发送间隔按 1000 / 频率上限向上取整。某一类在等间隔时，其他类仍可发送。
+    uint32_t now = HAL_GetTick();
+    if (TrySend(&interaction_tx, ID_student_interactive, 34, now)) // UI、队内消息和决策合计 30 Hz
+        return;
+    if (TrySend(&map_tx, ID_map_robot_data, 200, now)) // 5 Hz
+        return;
+    if (TrySend(&path_tx, ID_map_path, 1000, now)) // 1 Hz
+        return;
+    TrySend(&text_tx, ID_custom_info, 334, now); // 3 Hz
 }

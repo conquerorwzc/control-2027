@@ -90,6 +90,10 @@ typedef enum
   ID_sentry_info = 0x020D,          // 哨兵自主决策信息
   ID_radar_info = 0x020E,           // 雷达自主决策信息
 	ID_student_interactive = 0x0301,	   // 机器人间交互数据
+    ID_map_command = 0x0303,          // 选手端小地图消息
+    ID_map_robot_data = 0x0305,       // 雷达小地图显示
+    ID_map_path = 0x0307,             // 路径显示
+    ID_custom_info = 0x0308,          // 选手端自定义文本
 } CmdID_e;
 
 /* 命令码数据段长,根据官方协议来定义长度，还有自定义数据长度 */
@@ -115,6 +119,10 @@ typedef enum
   LEN_sentry_info = 14,       // 0x020D
   LEN_radar_info = 8,         // 0x020E
   LEN_receive_data = Interactive_Data_LEN_Head + Communicate_Data_LEN, // 本队 0x0301 / 0x0200
+  LEN_map_command = 12,      // 0x0303
+  LEN_map_robot_data = 48,   // 0x0305
+  LEN_map_path = 105,        // 0x0307
+  LEN_custom_info = 34,      // 0x0308
 
 } JudgeDataLength_e;
 
@@ -391,6 +399,60 @@ typedef struct
 	ext_student_interactive_header_data_t datahead;
 	robot_interactive_data_t Data; // 数据段
 } Communicate_ReceiveData_t;
+
+/****************************小地图交互数据****************************/
+
+/* 0x0303，表 1-35。同一条消息会被服务器多次下发。 */
+typedef struct
+{
+    float target_position_x;  // m
+    float target_position_y;  // m
+    uint8_t cmd_keyboard;
+    uint8_t target_robot_id;
+    uint16_t cmd_source;
+} ext_map_command_t;
+
+/* 0x0305，表 1-36。每队依次放 1、3、4、7 号，2、5 号的位置留空。 */
+typedef struct
+{
+    uint16_t x_cm;
+    uint16_t y_cm;
+} MapPoint_t;
+
+typedef struct
+{
+    MapPoint_t robot_1;
+    MapPoint_t reserved_2;
+    MapPoint_t robot_3;
+    MapPoint_t robot_4;
+    MapPoint_t reserved_5;
+    MapPoint_t robot_7;
+} MapTeam_t;
+
+typedef struct
+{
+    MapTeam_t opponent;
+    MapTeam_t ally;
+} ext_map_robot_data_t;
+
+/* 0x0307，表 1-37。起点加 49 组增量，先放全部 X 再放全部 Y，单位 dm。 */
+typedef struct
+{
+    uint8_t intention;
+    uint16_t start_position_x;
+    uint16_t start_position_y;
+    int8_t delta_x[49];
+    int8_t delta_y[49];
+    uint16_t sender_id;  // 由 referee 层填写
+} ext_map_path_t;
+
+/* 0x0308，表 1-38。STM32 小端，30 字节最多容纳 15 个 UTF-16 码元。 */
+typedef struct
+{
+    uint16_t sender_id;
+    uint16_t receiver_id;
+    uint16_t text[15];
+} ext_custom_info_t;
 
 /****************************UI交互数据****************************/
 
