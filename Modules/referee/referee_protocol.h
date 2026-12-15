@@ -33,14 +33,15 @@ typedef enum
 } JudgeFrameOffset_e;
 
 /* 通信协议长度 */
-typedef enum {
-  LEN_HEADER = 5,  // 帧头长
-  LEN_CMDID = 2,   // 命令码长度
-  LEN_TAIL = 2,    // 帧尾CRC16
+typedef enum
+{
+    LEN_HEADER = 5, // 帧头长
+    LEN_CMDID = 2,  // 命令码长度
+    LEN_TAIL = 2,   // 帧尾CRC16
 
-  LEN_CRC8 = 4,  // 帧头CRC8校验长度=帧头+数据长+包序号
-  Interactive_Data_LEN_Head = 6,
-  Interactive_Data_LEN_Max = 112,  // 不含交互头
+    LEN_CRC8 = 4, // 帧头CRC8校验长度=帧头+数据长+包序号
+    Interactive_Data_LEN_Head = 6,
+    Interactive_Data_LEN_Max = 112, // 不含交互头
 } JudgeFrameLength_e;
 
 /****************************帧头****************************/
@@ -65,69 +66,70 @@ typedef struct
 
 /****************************cmd_id命令码说明****************************/
 
-/* 命令码ID,用来判断接收的是什么数据 */
+/* 外层命令码。0x0301 的子命令在 Interactive_Data_ID_e 中定义。 */
 typedef enum
 {
-	ID_game_state = 0x0001,				   // 比赛状态数据
-	ID_game_result = 0x0002,			   // 比赛结果数据
-	ID_game_robot_survivors = 0x0003,	   // 比赛机器人血量数据
-	ID_event_data = 0x0101,				   // 场地事件数据
-	ID_supply_projectile_action = 0x0102,  // 场地补给站动作标识数据
-	ID_supply_projectile_booking = 0x0103, // 场地补给站预约子弹数据
-        ID_referee_warning = 0x104,    //裁判系统警告
-        //ID_dart_info = 0x105,          //飞镖发射相关数据
-	ID_game_robot_state = 0x0201,		   // 机器人状态数据
-	ID_power_heat_data = 0x0202,		   // 实时功率热量数据
-	ID_game_robot_pos = 0x0203,			   // 机器人位置数据
-	ID_buff_musk = 0x0204,				   // 机器人增益数据
-	//ID_aerial_robot_energy = 0x0205,	   // 空中机器人能量状态数据
-	ID_robot_hurt = 0x0206,				   // 伤害状态数据
-	ID_shoot_data = 0x0207,				   // 实时射击数据
-        ID_projectile_allowance = 0x208,      //允许发弹量
-  ID_RFID_info = 0x0209,            // RFID 信息
-  ID_ground_robot_position = 0x020B, // 己方地面机器人位置
-  ID_radar_mark_data = 0x020C,      // 雷达标记状态
-  ID_sentry_info = 0x020D,          // 哨兵自主决策信息
-  ID_radar_info = 0x020E,           // 雷达自主决策信息
-	ID_student_interactive = 0x0301,	   // 机器人间交互数据
-    ID_map_command = 0x0303,          // 选手端小地图消息
-    ID_map_robot_data = 0x0305,       // 雷达小地图显示
-    ID_map_path = 0x0307,             // 路径显示
-    ID_custom_info = 0x0308,          // 选手端自定义文本
-    ID_terminal_tx = 0x0310,          // 独立图传链路，机器人发给自定义终端
-    ID_terminal_rx = 0x0311,          // 自定义终端发给机器人
+    ID_game_state = 0x0001,                // 比赛状态数据
+    ID_game_result = 0x0002,               // 比赛结果数据
+    ID_game_robot_survivors = 0x0003,      // 比赛机器人血量数据
+    ID_event_data = 0x0101,                // 场地事件数据
+    ID_supply_projectile_action = 0x0102,  // 场地补给站动作标识数据
+    ID_supply_projectile_booking = 0x0103, // 场地补给站预约子弹数据
+    ID_referee_warning = 0x0104,           // 裁判系统警告
+
+    ID_game_robot_state = 0x0201,      // 机器人状态数据
+    ID_power_heat_data = 0x0202,       // 实时功率热量数据
+    ID_game_robot_pos = 0x0203,        // 机器人位置数据
+    ID_buff_musk = 0x0204,             // 机器人增益数据
+    ID_robot_hurt = 0x0206,            // 伤害状态数据
+    ID_shoot_data = 0x0207,            // 实时射击数据
+    ID_projectile_allowance = 0x0208,  // 允许发弹量
+    ID_RFID_info = 0x0209,             // RFID 信息
+    ID_ground_robot_position = 0x020B, // 己方地面机器人位置
+    ID_radar_mark_data = 0x020C,       // 雷达标记状态
+    ID_sentry_info = 0x020D,           // 哨兵自主决策信息
+    ID_radar_info = 0x020E,            // 雷达自主决策信息
+
+    ID_student_interactive = 0x0301, // UI、队内消息和自主决策
+    ID_map_command = 0x0303,         // 选手端小地图消息
+    ID_map_robot_data = 0x0305,      // 雷达小地图显示
+    ID_map_path = 0x0307,            // 路径显示
+    ID_custom_info = 0x0308,         // 选手端自定义文本
+    ID_terminal_tx = 0x0310,         // 独立图传链路，机器人发给自定义终端
+    ID_terminal_rx = 0x0311,         // 自定义终端发给机器人
 } CmdID_e;
 
-/* 命令码数据段长,根据官方协议来定义长度，还有自定义数据长度 */
+/* 数据段长度，单位字节，不含帧头、命令码和 CRC16。 */
 typedef enum
 {
-  LEN_game_state = 11,     // 0x0001
-  LEN_game_result = 1,     // 0x0002
-  LEN_game_robot_HP = 24,  // 0x0003
-  LEN_event_data = 8,         // 0x0101
-	LEN_supply_projectile_action = 4,			 // 0x0102
-        LEN_referee_warning = 3,                                 //0x0104
-	LEN_game_robot_state = 17,					 // 0x0201
-  LEN_power_heat_data = 14,   // 0x0202
-	LEN_game_robot_pos = 12,					 // 0x0203
-  LEN_buff_musk = 7,          // 0x0204
-	//LEN_aerial_robot_energy = 2,				 // 0x0205
-  LEN_robot_hurt = 7,         // 0x0206
-	LEN_shoot_data = 7,							 // 0x0207
-        LEN_projectile_allowance = 8,             // 0x208
-  LEN_RFID_info = 6,          // 0x0209
-  LEN_ground_robot_position = 40,  // 0x020B
-  LEN_radar_mark_data = 2,         // 0x020C
-  LEN_sentry_info = 14,       // 0x020D
-  LEN_radar_info = 8,         // 0x020E
-  LEN_receive_data = Interactive_Data_LEN_Head + Communicate_Data_LEN, // 本队 0x0301 / 0x0200
-  LEN_map_command = 12,      // 0x0303
-  LEN_map_robot_data = 48,   // 0x0305
-  LEN_map_path = 105,        // 0x0307
-  LEN_custom_info = 34,      // 0x0308
-  LEN_terminal_tx = 300,     // 0x0310
-  LEN_terminal_rx = 60,      // 0x0311
+    LEN_game_state = 11,              // 0x0001
+    LEN_game_result = 1,              // 0x0002
+    LEN_game_robot_HP = 24,           // 0x0003
+    LEN_event_data = 8,               // 0x0101
+    LEN_supply_projectile_action = 4, // 0x0102
+    LEN_referee_warning = 3,          // 0x0104
 
+    LEN_game_robot_state = 17,      // 0x0201
+    LEN_power_heat_data = 14,       // 0x0202
+    LEN_game_robot_pos = 12,        // 0x0203
+    LEN_buff_musk = 7,              // 0x0204
+    LEN_robot_hurt = 7,             // 0x0206
+    LEN_shoot_data = 7,             // 0x0207
+    LEN_projectile_allowance = 8,   // 0x0208
+    LEN_RFID_info = 6,              // 0x0209
+    LEN_ground_robot_position = 40, // 0x020B
+    LEN_radar_mark_data = 2,        // 0x020C
+    LEN_sentry_info = 14,           // 0x020D
+    LEN_radar_info = 8,             // 0x020E
+
+    LEN_receive_data = Interactive_Data_LEN_Head + Communicate_Data_LEN, // 本队 0x0301 / 0x0200
+
+    LEN_map_command = 12,    // 0x0303
+    LEN_map_robot_data = 48, // 0x0305
+    LEN_map_path = 105,      // 0x0307
+    LEN_custom_info = 34,    // 0x0308
+    LEN_terminal_tx = 300,   // 0x0310
+    LEN_terminal_rx = 60,    // 0x0311
 } JudgeDataLength_e;
 
 /****************************接收数据的详细说明****************************/
@@ -304,62 +306,61 @@ typedef struct {
 
 /****************************机器人交互数据****************************/
 /* 0x0301 共用 6 字节交互头，所有子 ID 合计上行不超过 30 Hz。 */
-typedef struct {
-  uint16_t data_cmd_id;
-  uint16_t sender_ID;
-  uint16_t receiver_ID;
+typedef struct
+{
+    uint16_t data_cmd_id;
+    uint16_t sender_ID;
+    uint16_t receiver_ID;
 } ext_student_interactive_header_data_t;
 
 /* 机器人id */
 typedef enum
 {
-	// 红方机器人ID
-	RobotID_RHero = 1,
-	// 2 号保留
-	RobotID_RStandard1 = 3,
-	RobotID_RStandard2 = 4,
-	RobotID_RStandard3 = 5,
-	RobotID_RAerial = 6,
-	RobotID_RSentry = 7,
-	RobotID_RRadar = 9,
-	// 蓝方机器人ID
-	RobotID_BHero = 101,
-	// 102 号保留
-	RobotID_BStandard1 = 103,
-	RobotID_BStandard2 = 104,
-	RobotID_BStandard3 = 105,
-	RobotID_BAerial = 106,
-	RobotID_BSentry = 107,
-	RobotID_BRadar = 109,
+    // 红方机器人ID
+    RobotID_RHero = 1,
+    // 2 号保留
+    RobotID_RStandard1 = 3,
+    RobotID_RStandard2 = 4,
+    RobotID_RStandard3 = 5,
+    RobotID_RAerial = 6,
+    RobotID_RSentry = 7,
+    RobotID_RRadar = 9,
+    // 蓝方机器人ID
+    RobotID_BHero = 101,
+    // 102 号保留
+    RobotID_BStandard1 = 103,
+    RobotID_BStandard2 = 104,
+    RobotID_BStandard3 = 105,
+    RobotID_BAerial = 106,
+    RobotID_BSentry = 107,
+    RobotID_BRadar = 109,
 
-    Referee_Server_ID = 0x8080,  // 附录二，哨兵和雷达的自主决策发往裁判服务器
+    Referee_Server_ID = 0x8080, // 附录二，哨兵和雷达的自主决策发往裁判服务器
 } Robot_ID_e;
 
 /* 交互数据ID */
 typedef enum
 {
-	UI_Data_ID_Del = 0x100,
-	UI_Data_ID_Draw1 = 0x101,
-	UI_Data_ID_Draw2 = 0x102,
-	UI_Data_ID_Draw5 = 0x103,
-	UI_Data_ID_Draw7 = 0x104,
-	UI_Data_ID_DrawChar = 0x110,
+    UI_Data_ID_Del = 0x0100,
+    UI_Data_ID_Draw1 = 0x0101,
+    UI_Data_ID_Draw2 = 0x0102,
+    UI_Data_ID_Draw5 = 0x0103,
+    UI_Data_ID_Draw7 = 0x0104,
+    UI_Data_ID_DrawChar = 0x0110,
     Sentry_Data_ID = 0x0120,
     Radar_Data_ID = 0x0121,
 
-	/* 自定义交互数据部分 */
-	Communicate_Data_ID = 0x0200,
-
+    Communicate_Data_ID = 0x0200, // 本队自定义消息
 } Interactive_Data_ID_e;
-/* 交互数据长度 */
+
+/* 交互内容长度，不含 6 字节交互头 */
 typedef enum
 {
-	UI_Operate_LEN_Del = 2,
-	UI_Operate_LEN_PerDraw = 15,
-	UI_Operate_LEN_DrawChar = 15 + 30,
+    UI_Operate_LEN_Del = 2,
+    UI_Operate_LEN_PerDraw = 15,
+    UI_Operate_LEN_DrawChar = 15 + 30,
     Sentry_Data_LEN = 4,
     Radar_Data_LEN = 13,
-
 } Interactive_Data_Length_e;
 
 /* 表 1-33。上行姿态值为 1～6，反馈的 0x020D 将基础姿态和强化标志分开。 */
