@@ -94,6 +94,8 @@ typedef enum
     ID_map_robot_data = 0x0305,       // 雷达小地图显示
     ID_map_path = 0x0307,             // 路径显示
     ID_custom_info = 0x0308,          // 选手端自定义文本
+    ID_terminal_tx = 0x0310,          // 独立图传链路，机器人发给自定义终端
+    ID_terminal_rx = 0x0311,          // 自定义终端发给机器人
 } CmdID_e;
 
 /* 命令码数据段长,根据官方协议来定义长度，还有自定义数据长度 */
@@ -123,6 +125,8 @@ typedef enum
   LEN_map_robot_data = 48,   // 0x0305
   LEN_map_path = 105,        // 0x0307
   LEN_custom_info = 34,      // 0x0308
+  LEN_terminal_tx = 300,     // 0x0310
+  LEN_terminal_rx = 60,      // 0x0311
 
 } JudgeDataLength_e;
 

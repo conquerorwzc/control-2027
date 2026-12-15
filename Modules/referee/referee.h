@@ -119,3 +119,9 @@ uint8_t RefereeInteractionIdle(void);
 // 由现有机器人任务在 RobotTask() 之后调用，每轮最多启动一帧 DMA。
 void RefereeTxTask(void);
 
+// 独立图传链路仅编解码。调用方管理串口、序号和频率，不能走常规链路的 127 字节缓冲区。
+// 0x0310 传入完整的 300 字节内容，返回整帧长度 309，输出空间不足返回 0。
+uint16_t RefereePackTerminal(uint8_t *frame, uint16_t capacity, uint8_t seq, const uint8_t data[LEN_terminal_tx]);
+// 0x0311 传入收齐的一帧，校验成功后复制 60 字节内容并返回 1，失败时不改 data。
+uint8_t RefereeUnpackTerminal(uint8_t *frame, uint16_t len, uint8_t data[LEN_terminal_rx]);
+

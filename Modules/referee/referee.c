@@ -485,6 +485,44 @@ uint8_t RefereeSendText(uint16_t client_id, const uint16_t *text, uint16_t units
     return 1;
 }
 
+// 常规和图传链路共用外层帧格式，各自维护缓冲区和序号。
+static uint16_t PackFrame(uint8_t *frame, uint8_t seq, uint16_t cmd_id, const uint8_t *data, uint16_t len)
+{
+    uint16_t frame_len = DATA_Offset + len + LEN_TAIL;
+    frame[SOF] = REFEREE_SOF;
+    frame[DATA_LENGTH] = len;
+    frame[DATA_LENGTH + 1] = len >> 8;
+    frame[SEQ] = seq;
+    append_CRC8_check_sum(frame, LEN_HEADER);
+    frame[CMD_ID_Offset] = cmd_id;
+    frame[CMD_ID_Offset + 1] = cmd_id >> 8;
+    memcpy(frame + DATA_Offset, data, len);
+    append_CRC16_check_sum(frame, frame_len);
+    return frame_len;
+}
+
+uint16_t RefereePackTerminal(uint8_t *frame, uint16_t capacity, uint8_t seq, const uint8_t data[LEN_terminal_tx])
+{
+    if (capacity < DATA_Offset + LEN_terminal_tx + LEN_TAIL)
+        return 0;
+    return PackFrame(frame, seq, ID_terminal_tx, data, LEN_terminal_tx);
+}
+
+uint8_t RefereeUnpackTerminal(uint8_t *frame, uint16_t len, uint8_t data[LEN_terminal_rx])
+{
+    if (len != DATA_Offset + LEN_terminal_rx + LEN_TAIL || frame[SOF] != REFEREE_SOF)
+        return 0;
+
+    uint16_t data_len = frame[DATA_LENGTH] | (frame[DATA_LENGTH + 1] << 8);
+    uint16_t cmd_id = frame[CMD_ID_Offset] | (frame[CMD_ID_Offset + 1] << 8);
+    if (data_len != LEN_terminal_rx || cmd_id != ID_terminal_rx ||
+        !verify_CRC8_check_sum(frame, LEN_HEADER) || !verify_CRC16_check_sum(frame, len))
+        return 0;
+
+    memcpy(data, frame + DATA_Offset, LEN_terminal_rx);
+    return 1;
+}
+
 // 返回 1 表示本轮已尝试启动 DMA，即使 HAL 忙也把原消息留到下一轮。
 static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, uint32_t now)
 {
@@ -494,18 +532,7 @@ static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, ui
     // DMA 独占此缓冲区，任务已确认串口空闲才会组下一帧。
     static uint8_t seq;
     static uint8_t frame[kMaxFrameLength] __attribute__((aligned(32)));
-    uint16_t len = tx->len;
-    uint16_t frame_len = DATA_Offset + len + LEN_TAIL;
-
-    frame[SOF] = REFEREE_SOF;
-    frame[DATA_LENGTH] = len;
-    frame[DATA_LENGTH + 1] = len >> 8;
-    frame[SEQ] = seq;
-    append_CRC8_check_sum(frame, LEN_HEADER);
-    frame[CMD_ID_Offset] = cmd_id;
-    frame[CMD_ID_Offset + 1] = cmd_id >> 8;
-    memcpy(frame + DATA_Offset, tx->data, len);
-    append_CRC16_check_sum(frame, frame_len);
+    uint16_t frame_len = PackFrame(frame, seq, cmd_id, tx->data, tx->len);
 
 #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
     if (SCB->CCR & SCB_CCR_DC_Msk)
