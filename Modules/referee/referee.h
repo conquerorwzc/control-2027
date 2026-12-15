@@ -32,6 +32,8 @@ typedef struct {
   ext_shoot_data_t ShootData;                      // 0x0207
   ext_projectile_allowance_t ProjectileAllowance;  // 0x0208
   ext_rfid_status_t RFIDStatus;                    // 0x0209
+  ext_ground_robot_position_t GroundRobotPosition; // 0x020B
+  ext_radar_mark_data_t RadarMarkData;             // 0x020C
   ext_sentry_info_t SentryInfo;                    // 0x020D
   ext_radar_info_t RadarInfo;                      // 0x020E
   Communicate_ReceiveData_t ReceiveData;           // 0x0301 / 0x0200
@@ -56,6 +58,9 @@ referee_info_t* RefereeInit(UART_HandleTypeDef* referee_usart_handle);
 referee_info_t* GetReferee(void);
 
 // 发送接口在 RobotTask 中调用。返回 1 表示内容已复制，0 表示未接收，均不等待串口。
+// 0x0301 / 0x0200：receiver 传己方机器人 ID，发送者取自最近的 0x0201。
+uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data);
+
 // UI 层只提交子命令和绘图内容，外层帧头、序号和 CRC 由 referee 统一生成。
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);
 

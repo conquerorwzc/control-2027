@@ -40,6 +40,12 @@ static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
     return id == team_base + 1 || (id >= team_base + 3 && id <= team_base + 9);
 }
 
+static uint8_t SameTeam(uint16_t self, uint16_t other)
+{
+    uint16_t team_base = self >= 100 ? 100 : 0;
+    return IsTeamRobot(self, team_base) && IsTeamRobot(other, team_base);
+}
+
 // 附录二：只有 1、3～6 号有对应选手端。哨兵和雷达没有自己的选手端。
 static uint16_t ClientID(uint16_t robot_id)
 {
@@ -65,9 +71,8 @@ static uint8_t IsTeamMessage(const uint8_t *data)
     ext_student_interactive_header_data_t header;
     memcpy(&header, data, sizeof(header));
     uint16_t self = referee_info.referee_id.Robot_ID;
-    uint16_t team_base = self >= 100 ? 100 : 0;
     return header.data_cmd_id == Communicate_Data_ID && header.receiver_ID == self &&
-           IsTeamRobot(self, team_base) && IsTeamRobot(header.sender_ID, team_base);
+           SameTeam(self, header.sender_ID);
 }
 
 static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
@@ -130,6 +135,14 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
     case ID_RFID_info:
         target = &referee_info.RFIDStatus;
         expected_len = LEN_RFID_info;
+        break;
+    case ID_ground_robot_position:
+        target = &referee_info.GroundRobotPosition;
+        expected_len = LEN_ground_robot_position;
+        break;
+    case ID_radar_mark_data:
+        target = &referee_info.RadarMarkData;
+        expected_len = LEN_radar_mark_data;
         break;
     case ID_sentry_info:
         target = &referee_info.SentryInfo;
@@ -305,6 +318,15 @@ static uint8_t QueueInteraction(uint16_t sub_id, uint16_t sender, uint16_t recei
     return xMessageBufferSend(interaction_queue, body, Interactive_Data_LEN_Head + len, 0) != 0;
 }
 
+uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data)
+{
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (!SameTeam(self, receiver))
+        return 0;
+
+    return QueueInteraction(Communicate_Data_ID, self, receiver, data, Communicate_Data_LEN);
+}
+
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len)
 {
     uint16_t self = referee_info.referee_id.Robot_ID;
@@ -315,7 +337,7 @@ uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data,
     if (self == RobotID_RRadar || self == RobotID_BRadar)
     {
         uint16_t robot = id->Cilent_ID - 0x0100;
-        if (sub_id == UI_Data_ID_DrawChar || !IsTeamRobot(robot, self - RobotID_RRadar) ||
+        if (sub_id == UI_Data_ID_DrawChar || !SameTeam(self, robot) ||
             ClientID(robot) != id->Cilent_ID)
             return 0;
     }

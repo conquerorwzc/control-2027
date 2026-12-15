@@ -18,7 +18,7 @@
 #define REFEREE_SOF 0xA5 // 起始字节,协议固定为0xA5
 #define Robot_Red 0
 #define Robot_Blue 1
-#define Communicate_Data_LEN 5 // 自定义交互数据长度，该长度决定了我方发送和他方接收，自定义交互数据协议更改时只需要更改此宏定义即可
+#define Communicate_Data_LEN 5 // 本队 0x0200 的约定，收发两端须一致，最多 112 字节
 
 #pragma pack(1)
 
@@ -39,6 +39,8 @@ typedef enum {
   LEN_TAIL = 2,    // 帧尾CRC16
 
   LEN_CRC8 = 4,  // 帧头CRC8校验长度=帧头+数据长+包序号
+  Interactive_Data_LEN_Head = 6,
+  Interactive_Data_LEN_Max = 112,  // 不含交互头
 } JudgeFrameLength_e;
 
 /****************************帧头****************************/
@@ -82,7 +84,9 @@ typedef enum
 	ID_robot_hurt = 0x0206,				   // 伤害状态数据
 	ID_shoot_data = 0x0207,				   // 实时射击数据
         ID_projectile_allowance = 0x208,      //允许发弹量
-        ID_RFID_info = 0x209,     //RFID信息
+  ID_RFID_info = 0x0209,            // RFID 信息
+  ID_ground_robot_position = 0x020B, // 己方地面机器人位置
+  ID_radar_mark_data = 0x020C,      // 雷达标记状态
   ID_sentry_info = 0x020D,          // 哨兵自主决策信息
   ID_radar_info = 0x020E,           // 雷达自主决策信息
 	ID_student_interactive = 0x0301,	   // 机器人间交互数据
@@ -106,9 +110,11 @@ typedef enum
 	LEN_shoot_data = 7,							 // 0x0207
         LEN_projectile_allowance = 8,             // 0x208
   LEN_RFID_info = 6,          // 0x0209
+  LEN_ground_robot_position = 40,  // 0x020B
+  LEN_radar_mark_data = 2,         // 0x020C
   LEN_sentry_info = 14,       // 0x020D
   LEN_radar_info = 8,         // 0x020E
-  LEN_receive_data = 6 + Communicate_Data_LEN, // 仅用于本队 0x0301 / 0x0200
+  LEN_receive_data = Interactive_Data_LEN_Head + Communicate_Data_LEN, // 本队 0x0301 / 0x0200
 
 } JudgeDataLength_e;
 
@@ -249,6 +255,25 @@ typedef struct {
   uint16_t rfid_status_2;  // bit 0~8 对方隧道
 } ext_rfid_status_t;
 
+/* 0x020B，表 1-21。坐标单位 m，2、5 号占位也要计入 40 字节。 */
+typedef struct
+{
+    float ally_1_x;
+    float ally_1_y;
+    float reserved_2[2];
+    float ally_3_x;
+    float ally_3_y;
+    float ally_4_x;
+    float ally_4_y;
+    float reserved_5[2];
+} ext_ground_robot_position_t;
+
+/* 0x020C，表 1-22。低 6 位和高 6 位分别为两队的标记位图。 */
+typedef struct
+{
+    uint16_t mark_progress;  // bit 0~5 对方，6~11 己方，12~15 保留
+} ext_radar_mark_data_t;
+
 /* ID: 0x020D  Byte: 14   哨兵自主决策信息同步 */
 typedef struct {
   uint32_t sentry_info;
@@ -278,7 +303,7 @@ typedef enum
 {
 	// 红方机器人ID
 	RobotID_RHero = 1,
-	RobotID_REngineer = 2,
+	// 2 号保留
 	RobotID_RStandard1 = 3,
 	RobotID_RStandard2 = 4,
 	RobotID_RStandard3 = 5,
@@ -287,7 +312,7 @@ typedef enum
 	RobotID_RRadar = 9,
 	// 蓝方机器人ID
 	RobotID_BHero = 101,
-	RobotID_BEngineer = 102,
+	// 102 号保留
 	RobotID_BStandard1 = 103,
 	RobotID_BStandard2 = 104,
 	RobotID_BStandard3 = 105,
@@ -313,14 +338,9 @@ typedef enum
 /* 交互数据长度 */
 typedef enum
 {
-	Interactive_Data_LEN_Head = 6,
-	Interactive_Data_LEN_Max = 112,  // 不含交互头
 	UI_Operate_LEN_Del = 2,
 	UI_Operate_LEN_PerDraw = 15,
 	UI_Operate_LEN_DrawChar = 15 + 30,
-
-	/* 自定义交互数据部分 */
-	// Communicate_Data_LEN = 5,
 
 } Interactive_Data_Length_e;
 
@@ -336,15 +356,6 @@ typedef struct
 	uint8_t data[Communicate_Data_LEN];
 } robot_interactive_data_t;
 
-// 机器人交互信息_发送
-typedef struct
-{
-	xFrameHeader FrameHeader;
-	uint16_t CmdID;
-	ext_student_interactive_header_data_t datahead;
-	robot_interactive_data_t Data; // 数据段
-	uint16_t frametail;
-} Communicate_SendData_t;
 // 机器人交互信息_接收
 typedef struct
 {
