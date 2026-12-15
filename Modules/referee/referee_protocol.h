@@ -1,10 +1,10 @@
 /**
  * @file referee_protocol.h
- * @author kidneygood (you@domain.com)
- * @version 0.1
- * @date 2022-12-02
+ * @author Zicheng Wang
+ * @version 1.0
+ * @date 2026-12-16
  *
- * @copyright Copyright (c) HNU YueLu EC 2022 all rights reserved
+ * @copyright Copyright (c) HNU YueLu EC 2026 all rights reserved
  *
  */
 
@@ -42,7 +42,6 @@ typedef enum {
 } JudgeFrameLength_e;
 
 /****************************帧头****************************/
-/****************************帧头****************************/
 
 /* 帧头偏移 */
 typedef enum
@@ -62,7 +61,6 @@ typedef struct
 	uint8_t CRC8;
 } xFrameHeader;
 
-/****************************cmd_id命令码说明****************************/
 /****************************cmd_id命令码说明****************************/
 
 /* 命令码ID,用来判断接收的是什么数据 */
@@ -115,15 +113,14 @@ typedef enum
 } JudgeDataLength_e;
 
 /****************************接收数据的详细说明****************************/
-/****************************接收数据的详细说明****************************/
 
 /* ID: 0x0001  Byte:  11    比赛状态数据 */
-typedef  struct 
-{ 
- uint8_t game_type : 4; 
- uint8_t game_progress : 4; 
- uint16_t stage_remain_time; 
- uint64_t SyncTimeStamp; 
+typedef  struct
+{
+ uint8_t game_type : 4;
+ uint8_t game_progress : 4;
+ uint16_t stage_remain_time;
+ uint64_t SyncTimeStamp;
 } ext_game_state_t;
 
 /* ID: 0x0002  Byte:  1    比赛结果数据 */

@@ -1,11 +1,11 @@
 /**
  * @file rm_referee.C
- * @author kidneygood (you@domain.com)
+ * @author Zicheng Wang
  * @brief
- * @version 0.1
- * @date 2022-11-18
+ * @version 1.0
+ * @date 2026-12-16
  *
- * @copyright Copyright (c) 2022
+ * @copyright Copyright (c) 2026
  *
  */
 
