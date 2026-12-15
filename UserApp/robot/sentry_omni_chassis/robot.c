@@ -28,7 +28,6 @@ static RC_ctrl_t *rc_data_last; // 遥控器数据,初始化时返回
 static Send_Data_RC_NEW *rc_data_new;
 static VT13_RC_t *vt13_rc_data;
 #endif
-static Sentry_Cmd_t sentry_cmd = {0};
 static SuperCapMode supercap_mode = SAFETY_MODE;
 float trigger_time = 0; // 触发时间
 static float angle = 0;
@@ -93,16 +92,6 @@ static void CalcOffsetAngle()
     chassis_ctrl_cmd->offset_angle = -ChassisToGimbalYaw(angle);
 }
 
-static void SentryRefereeSend()
-{
-    sentry_cmd.fields.confirm_respawn = 1;
-    sentry_cmd.fields.confirm_instant_respawn = 0;
-    sentry_cmd.fields.projectile_amount = 1000;
-    sentry_cmd.fields.projectile_req_cnt = 1;
-    sentry_cmd.fields.hp_req_cnt = 0;
-    sentry_cmd.fields.sentry_mode = robot->sentry_mode;
-    sentry_cmd.fields.activate_power_rune = 1;
-}
 
 static float RemoteChannelToSpeed(int16_t channel, float max_speed)
 {
@@ -515,8 +504,9 @@ void RobotInit()
     // 导航小电脑接在云台板 USART1, 本板不再注册导航串口;
     // 导航速度指令经 CAN2 0x210 的 nav_* 字段获得, 速度反馈经 0x211 的 fb_* 字段回传。
 
-    robot->referee_data = (referee_info_t *)zmalloc(sizeof(referee_info_t));
-    robot->sentry_mode = 1;
+    // 本目标未分配裁判串口，复用模块的数据区，不再分配一份收不到数据的副本。
+    robot->referee_data = GetReferee();
+    robot->sentry_mode = OFFENSE_POSE;
 
     robot->super_cap = SuperCapInit(&super_cap_config);
 
@@ -538,7 +528,6 @@ void RobotCMDTask()
         rc_dualboard_first_run = 0;
         last_rc_dualboard_time = time;
         Chassis_CANCommSend();
-        // SentryRefereeSend();
     }
     DualBoardCtrlSet();
     CalcOffsetAngle();

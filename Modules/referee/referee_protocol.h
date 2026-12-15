@@ -319,6 +319,8 @@ typedef enum
 	RobotID_BAerial = 106,
 	RobotID_BSentry = 107,
 	RobotID_BRadar = 109,
+
+    Referee_Server_ID = 0x8080,  // 附录二，哨兵和雷达的自主决策发往裁判服务器
 } Robot_ID_e;
 
 /* 交互数据ID */
@@ -330,6 +332,8 @@ typedef enum
 	UI_Data_ID_Draw5 = 0x103,
 	UI_Data_ID_Draw7 = 0x104,
 	UI_Data_ID_DrawChar = 0x110,
+    Sentry_Data_ID = 0x0120,
+    Radar_Data_ID = 0x0121,
 
 	/* 自定义交互数据部分 */
 	Communicate_Data_ID = 0x0200,
@@ -341,8 +345,33 @@ typedef enum
 	UI_Operate_LEN_Del = 2,
 	UI_Operate_LEN_PerDraw = 15,
 	UI_Operate_LEN_DrawChar = 15 + 30,
+    Sentry_Data_LEN = 4,
+    Radar_Data_LEN = 13,
 
 } Interactive_Data_Length_e;
+
+/* 表 1-33。上行姿态值为 1～6，反馈的 0x020D 将基础姿态和强化标志分开。 */
+typedef enum
+{
+    SENTRY_POSE_UNKNOWN = 0,
+    OFFENSE_POSE = 1,
+    DEFENSE_POSE = 2,
+    MOBILITY_POSE = 3,
+    ENHANCED_OFFENSE_POSE = 4,
+    ENHANCED_DEFENSE_POSE = 5,
+    ENHANCED_MOBILITY_POSE = 6,
+} Sentry_Mode_e;
+
+/* 表 1-34，两个计数是相互独立的局内累计值。 */
+typedef struct
+{
+    uint8_t radar_cmd;           // +0
+    uint8_t password_cmd;        // +1，无操作为 0，更新己方密钥为 1
+    uint8_t password[6];         // +2，6 个 ASCII 字母或数字，无结束符
+    uint8_t armor_fortify_cmd;   // +8
+    uint16_t fortify_center_x;   // +9，mm
+    uint16_t fortify_center_y;   // +11，mm
+} Radar_Cmd_t;
 
 /****************************自定义交互数据****************************/
 /*

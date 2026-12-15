@@ -43,6 +43,16 @@ typedef struct {
 
 #pragma pack()
 
+// 应用层按字段填写，线上 4 字节指令由 RefereeSendSentry 打包。
+typedef struct
+{
+    Sentry_Mode_e sentry_mode;
+    uint8_t confirm_respawn;
+    uint8_t confirm_instant_respawn;
+    uint8_t hp_req_cnt;
+    uint8_t activate_power_rune;
+} Sentry_Cmd_t;
+
 /**
  * @brief 裁判系统通信初始化,该函数会初始化裁判系统串口,开启中断
  *
@@ -57,9 +67,17 @@ referee_info_t* RefereeInit(UART_HandleTypeDef* referee_usart_handle);
  */
 referee_info_t* GetReferee(void);
 
+// 0x020D：将基础姿态和强化标志合成 1～6，未获得有效姿态时返回 SENTRY_POSE_UNKNOWN。
+Sentry_Mode_e RefereeSentryMode(const ext_sentry_info_t *info);
+uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode);
+
 // 发送接口在 RobotTask 中调用。返回 1 表示内容已复制，0 表示未接收，均不等待串口。
 // 0x0301 / 0x0200：receiver 传己方机器人 ID，发送者取自最近的 0x0201。
 uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data);
+
+// 发送给比赛服务器。应用按本局的请求次数填写，重新提交相同请求不要增加计数。
+uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd);
+uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd);
 
 // UI 层只提交子命令和绘图内容，外层帧头、序号和 CRC 由 referee 统一生成。
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);

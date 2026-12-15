@@ -277,6 +277,26 @@ referee_info_t *GetReferee(void)
     return &referee_info;
 }
 
+Sentry_Mode_e RefereeSentryMode(const ext_sentry_info_t *info)
+{
+    uint16_t state = info->sentry_info_2;
+    uint8_t base = (state >> 12) & 0x03;
+    if (!base)
+        return SENTRY_POSE_UNKNOWN;
+
+    return (state & (1u << 15)) ? base + 3 : base;
+}
+
+uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode)
+{
+    if (mode < OFFENSE_POSE || mode > ENHANCED_MOBILITY_POSE)
+        return 0;
+
+    // 表 1-23：普通姿态在字节 0、1、2，跳过保留字节 3 后是强化姿态 4、5、6。
+    uint8_t index = mode <= MOBILITY_POSE ? mode - 1 : mode;
+    return (uint8_t)(info->sentry_info_3 >> (8 * index));
+}
+
 // 0x0301 的所有子命令共用 30 Hz。队列只存交互头和内容，发出时再统一写帧序号和 CRC。
 enum { kInteractionPeriodMs = 34 };  // 1000 / 30 向上取整
 static MessageBufferHandle_t interaction_queue;
@@ -325,6 +345,38 @@ uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data)
         return 0;
 
     return QueueInteraction(Communicate_Data_ID, self, receiver, data, Communicate_Data_LEN);
+}
+
+uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd)
+{
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (self != RobotID_RSentry && self != RobotID_BSentry)
+        return 0;
+    if (cmd->sentry_mode < OFFENSE_POSE || cmd->sentry_mode > ENHANCED_MOBILITY_POSE || cmd->hp_req_cnt > 15)
+        return 0;
+
+    // 表 1-33：本接口不提交弹量兑换，bit 2～16 保持为 0。姿态占 3 位，激活标志在 bit 24。
+    uint32_t word = (cmd->confirm_respawn != 0);
+    word |= (uint32_t)(cmd->confirm_instant_respawn != 0) << 1;
+    word |= (uint32_t)cmd->hp_req_cnt << 17;
+    word |= (uint32_t)cmd->sentry_mode << 21;
+    word |= (uint32_t)(cmd->activate_power_rune != 0) << 24;
+    return QueueInteraction(Sentry_Data_ID, self, Referee_Server_ID, &word, Sentry_Data_LEN);
+}
+
+uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd)
+{
+    uint16_t self = referee_info.referee_id.Robot_ID;
+    if (self != RobotID_RRadar && self != RobotID_BRadar)
+        return 0;
+
+    // 不更新时清空这 6 字节，避免复用结构体时把旧值随其他请求再次发出。
+    if (cmd->password_cmd > 1)
+        return 0;
+    Radar_Cmd_t content = *cmd;
+    if (!content.password_cmd)
+        memset(content.password, 0, sizeof(content.password));
+    return QueueInteraction(Radar_Data_ID, self, Referee_Server_ID, &content, Radar_Data_LEN);
 }
 
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len)
