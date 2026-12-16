@@ -537,7 +537,7 @@ static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, ui
     if (status == HAL_BUSY)
         return 1;
 
-    // 忙时保留原帧。其他错误丢弃当前帧，避免同一帧反复失败堵住后续消息。
+    // BUSY时保留原帧。ERROR时清空丢弃当前帧，避免同一帧反复失败堵住后续消息。
     tx->len = 0;
 
     if (status == HAL_OK)
