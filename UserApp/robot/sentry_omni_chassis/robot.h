@@ -5,6 +5,7 @@
 #include "master_process.h"
 #include "navigator.h"
 #include "new_RC_VT13.h"
+#include "referee.h"
 #include "remote_control.h"
 #include "shoot.h"
 #include "super_cap.h"
@@ -89,66 +90,6 @@ _Static_assert(sizeof(Send_Data_RC) == 29, "上行包(云台->底盘)必须为 2
 _Static_assert(sizeof(Send_Data_RC_NEW) == 30, "上行包(云台->底盘)必须为 30 字节");
 #define Send_Data_Up                                    Send_Data_RC_NEW
 #endif
-
-#pragma pack(1)
-typedef union{
-  // 方式 1：直接作为 4 字节数组访问（用于底层串口发送/接收）
-  uint8_t raw_data[4];
-
-  // 方式 2：作为整个 32 位整型访问
-  uint32_t value;
-
-  // 方式 3：结构化访问具体含义（位域）
-  struct {
-    /** * bit 0: 哨兵机器人是否确认复活
-     * 0: 不确认, 1: 确认
-     */
-    uint32_t confirm_respawn : 1;
-
-    /** * bit 1: 哨兵机器人是否确认兑换立即复活
-     * 0: 不兑换, 1: 确认兑换
-     */
-    uint32_t confirm_instant_respawn : 1;
-
-    /** * bit 2-12: 哨兵将兑换的允许发弹量 (11 bits)
-     * 范围: 0 ~ 2047. 需单调递增，否则视为非法
-     */
-    uint32_t projectile_amount : 11;
-
-    /** * bit 13-16: 哨兵远程兑换发弹量的请求次数 (4 bits)
-     * 范围: 0 ~ 15. 需单调递增
-     */
-    uint32_t projectile_req_cnt : 4;
-
-    /** * bit 17-20: 哨兵远程兑换血量的请求次数 (4 bits)
-     * 范围: 0 ~ 15. 需单调递增
-     */
-    uint32_t hp_req_cnt : 4;
-
-    /** * bit 21-22: 哨兵修改当前姿态指令 (2 bits)
-     * 1: 进攻, 2: 防御, 3: 移动. 默认 3
-     */
-    uint32_t sentry_mode : 2;
-
-    /** * bit 23: 哨兵机器人是否确认使能能量机关进入激活状态 (1 bit)
-     * 0: 默认, 1: 确认
-     */
-    uint32_t activate_power_rune : 1;
-
-    /** * bit 24-31: 保留位 (8 bits)
-     * 凑齐 32 位，通常置 0
-     */
-    uint32_t reserved : 8;
-  } __attribute__((packed)) fields;
-}__attribute__((packed)) Sentry_Cmd_t;
-#pragma pack()
-
-typedef enum {
-  OFFENSE_POSE=1,
-  DEFENSE_POSE,
-  MOBILITY_POSE,
-} Sentry_Mode_e;
-
 
 typedef struct {
   Robot_Mode_e robot_mode;       // 机器人工作状态

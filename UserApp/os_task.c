@@ -19,6 +19,7 @@
 #include "buzzer.h"
 #include "daemon.h"
 #include "motor_task.h"
+#include "referee.h"
 #include "robot.h"
 // module
 #include "dmmotor.h"
@@ -94,6 +95,7 @@ __attribute__((noreturn)) void StartROBOTTASK(void const *argument) {
   for (;;) {
     robot_start = DWT_GetTimeline_ms();
     RobotTask();
+    RefereeTxTask();
     robot_dt = DWT_GetTimeline_ms() - robot_start;
     if (robot_dt > 1) LOGERROR("[freeRTOS] ROBOT core Task is being DELAY! dt = [%f]", &robot_dt);
     osDelay(1);
