@@ -11,7 +11,6 @@ typedef struct
     uint8_t Robot_Color;        // 机器人颜色
     uint16_t Robot_ID;          // 本机器人ID
     uint16_t Cilent_ID;         // 本机器人对应的客户端ID
-    uint16_t Receiver_Robot_ID; // 机器人车间通信时接收者的ID，必须和本机器人同颜色
 } referee_id_t;
 #pragma pack()
 
@@ -42,7 +41,6 @@ typedef struct
     Communicate_ReceiveData_t ReceiveData;           // 0x0301 / 0x0200
     ext_map_command_t MapCommand;                    // 0x0303
 
-    uint8_t init_flag;
     volatile uint32_t map_revision; // 首包或内容变化才加一，重复下发不触发新事件
 } referee_info_t;
 

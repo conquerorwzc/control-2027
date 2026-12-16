@@ -62,7 +62,6 @@ static void UpdateRobotID(uint16_t self)
     id->Robot_ID = self;
     id->Robot_Color = self >= 100 ? Robot_Blue : Robot_Red;
     id->Cilent_ID = ClientID(self);
-    id->Receiver_Robot_ID = 0;
     reset_tx = 1;
 }
 

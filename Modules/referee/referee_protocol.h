@@ -27,7 +27,6 @@
 /* 通信协议格式偏移，枚举类型,代替#define声明 */
 typedef enum
 {
-    FRAME_HEADER_Offset = 0,
     CMD_ID_Offset = 5,
     DATA_Offset = 7,
 } JudgeFrameOffset_e;
@@ -73,8 +72,6 @@ typedef enum
     ID_game_result = 0x0002,               // 比赛结果数据
     ID_game_robot_survivors = 0x0003,      // 比赛机器人血量数据
     ID_event_data = 0x0101,                // 场地事件数据
-    ID_supply_projectile_action = 0x0102,  // 场地补给站动作标识数据
-    ID_supply_projectile_booking = 0x0103, // 场地补给站预约子弹数据
     ID_referee_warning = 0x0104,           // 裁判系统警告
 
     ID_game_robot_state = 0x0201,      // 机器人状态数据
@@ -106,7 +103,6 @@ typedef enum
     LEN_game_result = 1,              // 0x0002
     LEN_game_robot_HP = 24,           // 0x0003
     LEN_event_data = 8,               // 0x0101
-    LEN_supply_projectile_action = 4, // 0x0102
     LEN_referee_warning = 3,          // 0x0104
 
     LEN_game_robot_state = 17,      // 0x0201
@@ -175,15 +171,6 @@ typedef struct
     // bit 0~3 基地阵地控制状态，4~15 最近命中事件，16~27 RMUL 控制区。
     uint32_t event_type_2;
 } ext_event_data_t;
-
-/* ID: 0x0102  Byte:  3    场地补给站动作标识数据 */
-typedef struct
-{
-    uint8_t supply_projectile_id;
-    uint8_t supply_robot_id;
-    uint8_t supply_projectile_step;
-    uint8_t supply_projectile_num;
-} ext_supply_projectile_action_t;
 
 /* ID: 0x0104  Byte:  3    裁判警告数据 */
 typedef struct
