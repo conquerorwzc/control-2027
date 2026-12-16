@@ -66,7 +66,7 @@ static uint8_t DrawPower(referee_info_t *info, uint8_t operation, int32_t power_
 ### 比赛服务器请求
 
 - 哨兵反馈的基础姿态和强化标志分开存放。`RefereeSentryMode(&info->SentryInfo)` 返回合成后的姿态编号。`RefereeSentrySeconds` 返回指定姿态的剩余秒数。
-- `RefereeSendSentry` 仅接受 7 / 107 号。当前支持姿态、复活、血量请求计数和激活标志，不提交弹量兑换。
+- `RefereeSendSentry` 仅接受 7 / 107 号。支持姿态、复活、补血点兑换允许发弹量、远程兑换允许发弹量与血量、能量机关激活。`projectile_amount` 按本局累计兑换量填写（0～2047）。`projectile_req_cnt` 与 `hp_req_cnt` 是独立的远程请求计数（0～15），每次新请求仅加 1。
 - `RefereeSendRadar` 仅接受 9 / 109 号。两个局内计数由应用分别维护，坐标单位为 mm。密钥操作只支持无操作和更新己方密钥，后者传 6 个 ASCII 字母或数字。
 - 两类请求的收件人均为服务器 `0x8080`。应用按本局事件维护累计值，开局从零开始。相同请求重试沿用原计数，发送层不会自动加一或自动发起请求。
 

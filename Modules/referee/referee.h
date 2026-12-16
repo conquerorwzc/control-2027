@@ -47,11 +47,13 @@ typedef struct
 // 应用层按字段填写，线上 4 字节指令由 RefereeSendSentry 打包。
 typedef struct
 {
-    Sentry_Mode_e sentry_mode;
-    uint8_t confirm_respawn;
-    uint8_t confirm_instant_respawn;
-    uint8_t hp_req_cnt;
-    uint8_t activate_power_rune;
+    Sentry_Mode_e sentry_mode;       // 设置哨兵目标姿态
+    uint8_t confirm_respawn;         // 免费复活请求
+    uint8_t confirm_instant_respawn; // 买活请求
+    uint16_t projectile_amount;      // 本局补血点累计兑换的允许发弹量，每次提交累计值
+    uint8_t projectile_req_cnt;      // 本局远程兑换允许发弹量的请求次数，每次新请求加 1
+    uint8_t hp_req_cnt;              // 本局累计远程兑换血量请求次数，每次新请求加 1
+    uint8_t activate_power_rune;     // 发送开启能量机关请求
 } Sentry_Cmd_t;
 
 // RobotInit 中注册一次裁判串口。重复调用返回同一个实例，不会改绑串口。
