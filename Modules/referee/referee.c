@@ -517,7 +517,7 @@ uint8_t RefereeUnpackTerminal(uint8_t *frame, uint16_t len, uint8_t data[LEN_ter
 }
 
 // 无待发数据或未到发送间隔时返回 0，让调度器继续检查下一类消息。
-// 尝试启动 DMA 后返回 1，结束本轮调度。只有 HAL_OK 才清除待发数据并重新计时。
+// 尝试启动 DMA 后返回 1，结束本轮调度。只有 HAL_OK 才推进帧序号并重新计时。
 static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, uint32_t now)
 {
     if (!tx->len || (tx->sent_once && now - tx->last_ms < period_ms))
@@ -532,13 +532,21 @@ static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, ui
     if (SCB->CCR & SCB_CCR_DC_Msk)
         SCB_CleanDCache_by_Addr((uint32_t *)frame, frame_len);
 #endif
-    if (USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA) == HAL_OK)
+    HAL_StatusTypeDef status = USARTSend(referee_usart_instance, frame, frame_len, USART_TRANSFER_DMA);
+
+    if (status == HAL_BUSY)
+        return 1;
+
+    // 忙时保留原帧。其他错误丢弃当前帧，避免同一帧反复失败堵住后续消息。
+    tx->len = 0;
+
+    if (status == HAL_OK)
     {
         ++seq;
         tx->sent_once = 1;
         tx->last_ms = HAL_GetTick();
-        tx->len = 0;
     }
+
     return 1;
 }
 
@@ -556,7 +564,7 @@ void RefereeTxTask(void)
     if (!USARTIsReady(referee_usart_instance))
         return;
 
-    // 0x0301 内按提交顺序发送。取出一条后，只有 HAL 接受才取下一条。
+    // 0x0301 按提交顺序发送。上次返回 HAL_BUSY 时仍有待发帧，不能取下一条覆盖它。
     if (!interaction_tx.len && interaction_queue && !xMessageBufferIsEmpty(interaction_queue))
         interaction_tx.len = xMessageBufferReceive(interaction_queue, interaction_tx.data, kMaxDataLength, 0);
 
