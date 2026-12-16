@@ -80,7 +80,6 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
     uint16_t cmd_id = frame[CMD_ID_Offset] | (frame[CMD_ID_Offset + 1] << 8);
     const uint8_t *data = frame + DATA_Offset;
     void *target;
-    volatile uint32_t *updated_ms;
     uint16_t expected_len;
 
     switch (cmd_id)
@@ -88,97 +87,78 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
     case ID_game_state:
         target = &referee_info.GameState;
         expected_len = LEN_game_state;
-        updated_ms = &referee_info.updated_ms.game_state;
         break;
     case ID_game_result:
         target = &referee_info.GameResult;
         expected_len = LEN_game_result;
-        updated_ms = &referee_info.updated_ms.game_result;
         break;
     case ID_game_robot_survivors:
         target = &referee_info.GameRobotHP;
         expected_len = LEN_game_robot_HP;
-        updated_ms = &referee_info.updated_ms.game_robot_hp;
         break;
     case ID_event_data:
         target = &referee_info.EventData;
         expected_len = LEN_event_data;
-        updated_ms = &referee_info.updated_ms.event_data;
         break;
     case ID_referee_warning:
         target = &referee_info.RefereeWarning;
         expected_len = LEN_referee_warning;
-        updated_ms = &referee_info.updated_ms.referee_warning;
         break;
     case ID_game_robot_state:
         target = &referee_info.GameRobotState;
         expected_len = LEN_game_robot_state;
-        updated_ms = &referee_info.updated_ms.game_robot_state;
         break;
     case ID_power_heat_data:
         target = &referee_info.PowerHeatData;
         expected_len = LEN_power_heat_data;
-        updated_ms = &referee_info.updated_ms.power_heat_data;
         break;
     case ID_game_robot_pos:
         target = &referee_info.GameRobotPos;
         expected_len = LEN_game_robot_pos;
-        updated_ms = &referee_info.updated_ms.game_robot_pos;
         break;
     case ID_buff_musk:
         target = &referee_info.BuffMusk;
         expected_len = LEN_buff_musk;
-        updated_ms = &referee_info.updated_ms.buff_musk;
         break;
     case ID_robot_hurt:
         target = &referee_info.RobotHurt;
         expected_len = LEN_robot_hurt;
-        updated_ms = &referee_info.updated_ms.robot_hurt;
         break;
     case ID_shoot_data:
         target = &referee_info.ShootData;
         expected_len = LEN_shoot_data;
-        updated_ms = &referee_info.updated_ms.shoot_data;
         break;
     case ID_projectile_allowance:
         target = &referee_info.ProjectileAllowance;
         expected_len = LEN_projectile_allowance;
-        updated_ms = &referee_info.updated_ms.projectile_allowance;
         break;
     case ID_RFID_info:
         target = &referee_info.RFIDStatus;
         expected_len = LEN_RFID_info;
-        updated_ms = &referee_info.updated_ms.rfid_info;
         break;
     case ID_ground_robot_position:
         target = &referee_info.GroundRobotPosition;
         expected_len = LEN_ground_robot_position;
-        updated_ms = &referee_info.updated_ms.ground_robot_position;
         break;
     case ID_radar_mark_data:
         target = &referee_info.RadarMarkData;
         expected_len = LEN_radar_mark_data;
-        updated_ms = &referee_info.updated_ms.radar_mark_data;
         break;
     case ID_sentry_info:
         target = &referee_info.SentryInfo;
         expected_len = LEN_sentry_info;
-        updated_ms = &referee_info.updated_ms.sentry_info;
         break;
     case ID_radar_info:
         target = &referee_info.RadarInfo;
         expected_len = LEN_radar_info;
-        updated_ms = &referee_info.updated_ms.radar_info;
         break;
     case ID_student_interactive:
         target = &referee_info.ReceiveData;
         expected_len = LEN_receive_data;
-        updated_ms = &referee_info.updated_ms.team_message;
         break;
     case ID_map_command:
         target = &referee_info.MapCommand;
         expected_len = LEN_map_command;
-        updated_ms = &referee_info.updated_ms.map_command;
         break;
     default:
         return;
@@ -202,7 +182,6 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
 
     memcpy(&referee_info.FrameHeader, frame, LEN_HEADER);
     referee_info.CmdID = cmd_id;
-    *updated_ms = HAL_GetTick();
 }
 
 /**

@@ -15,30 +15,6 @@ typedef struct
 } referee_id_t;
 #pragma pack()
 
-// 各命令最后一次有效接收的 HAL 毫秒时间戳，坏帧、错误长度和非本队消息不更新。
-typedef struct
-{
-    uint32_t game_state;
-    uint32_t game_result;
-    uint32_t game_robot_hp;
-    uint32_t event_data;
-    uint32_t referee_warning;
-    uint32_t game_robot_state;
-    uint32_t power_heat_data;
-    uint32_t game_robot_pos;
-    uint32_t buff_musk;
-    uint32_t robot_hurt;
-    uint32_t shoot_data;
-    uint32_t projectile_allowance;
-    uint32_t rfid_info;
-    uint32_t ground_robot_position;
-    uint32_t radar_mark_data;
-    uint32_t sentry_info;
-    uint32_t radar_info;
-    uint32_t team_message;
-    uint32_t map_command;
-} RefereeUpdateTime_t;
-
 // 各协议数据段分别按字节打包，汇总结构只在本地使用，保持计数器自然对齐。
 typedef struct
 {
@@ -68,7 +44,6 @@ typedef struct
 
     uint8_t init_flag;
     volatile uint32_t map_revision; // 首包或内容变化才加一，重复下发不触发新事件
-    volatile RefereeUpdateTime_t updated_ms;
 } referee_info_t;
 
 // 应用层按字段填写，线上 4 字节指令由 RefereeSendSentry 打包。
