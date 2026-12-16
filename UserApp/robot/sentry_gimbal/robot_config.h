@@ -384,8 +384,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                 },
         },
-    // 连发期间独立抬升力矩首轮试验值；经方向映射后叠加到速度PID输出。
-    .burst_config = {.big_pitch_nm = 0.5f, .small_pitch_nm = 0.15f},
+    // 大 Pitch 竖直/连发纯力矩模式共用的顶靠位力矩（正值=力矩大小，方向由
+    // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
+    // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
+    // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
+    .burst_config = {.big_pitch_nm = 0.045f, .small_pitch_nm = 0.15f},
     .big_yaw_virtual_imu = {
         .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
         .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
@@ -397,8 +400,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
             .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
         },
-    // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时自动换上。
-    // 正常 PID 见上面 small_pitch_motor_config / big_pitch_motor_config。
+    // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
+    // 竖直、连发和水平稳定状态使用正常（硬）PID。见上面 motor_config。
     .pitch_soft_pid_enable = 1,
     .pitch_soft_speed_PID =
         {

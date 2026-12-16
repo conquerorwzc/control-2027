@@ -384,6 +384,33 @@ static void GravityCalibTask(void)
 }
 #endif
 
+// 竖直稳定态与连发态共用纯力矩逻辑：大 Pitch 在竖直档且不在折叠/让位切换中。
+static uint8_t BigPitchTorqueRequested(void)
+{
+    return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
+           !gimbal_ctrl_cmd->pitch_hold_active;
+}
+
+// 竖直/连发位置死区只决定控制模式，不决定是否保留抬升力矩：实测在靠位死区内时
+// 纯力矩顶限位；被后坐/外力顶出死区时切回软 PID 纠偏。进入竖直/连发也按同一判据，
+// 避免上电时轴还在死区外就先用满力矩顶出去。抬升力矩前馈在两种模式下都保留。
+static void UpdateBigPitchTorqueLatch(void)
+{
+    if (!BigPitchTorqueRequested()) {
+        gimbal->big_pitch_deadzone_fallback = 0U;
+        return;
+    }
+    const DMMotorInstance *motor = gimbal->big_pitch_motor;
+    const float measured_rad = motor->measure.total_angle;
+    if (!(motor->dt > 0.0f) || !isfinite(measured_rad)) {
+        gimbal->big_pitch_deadzone_fallback = 1U;
+        return;
+    }
+    const uint8_t inside =
+        fabsf(measured_rad - BIG_PITCH_STOP_ANGLE) <= BIG_PITCH_STOP_DEADZONE_RAD;
+    gimbal->big_pitch_deadzone_fallback = inside ? 0U : 1U;
+}
+
 static void UpdatePitchFeedforward(void)
 {
     if (!UpdateGimbalGravity()) {
@@ -391,11 +418,15 @@ static void UpdatePitchFeedforward(void)
         return;
     }
     const GravityFeedforward_Init_Config_s *config = &gimbal->gravity_feedforward.config;
-    // 与重力补偿相同：物理关节方向 -> 编码器坐标 -> PID坐标。
-    // 连发补偿是独立恒定力矩，不乘姿态余弦，不随控制周期累加。
-    gimbal->pitch_feedforward.big_burst_nm = gimbal_ctrl_cmd->burst_feedforward_enabled ?
-        PitchTorqueToPID(gimbal->big_pitch_motor, config->big_pitch_direction,
-                         gimbal->pitch_feedforward.burst_config.big_pitch_nm) : 0.0f;
+    // 大 Pitch 的顶靠位力矩在竖直态和连发态都常驻（两者共用同一套逻辑）；
+    // 死区回退到软 PID 时它作为前馈继续叠加，只有折叠/让位切换过程清零。
+    // 方向必须从竖直软 PID 目标 UP_ANGLE 指向机械靠位 BIG_PITCH_STOP_ANGLE：
+    // big_total_nm 在 final_output/PID 坐标里，+ 方向与实测角增大方向一致，
+    // 不能再套用重力模型的 big_pitch_direction；本车靠位角比 UP_ANGLE 小，
+    // 所以顶靠位力矩应为负，否则会把枪管顶出靠位死区。
+    const float press_direction = (BIG_PITCH_STOP_ANGLE >= UP_ANGLE) ? 1.0f : -1.0f;
+    gimbal->pitch_feedforward.big_burst_nm = BigPitchTorqueRequested() ?
+        press_direction * gimbal->pitch_feedforward.burst_config.big_pitch_nm : 0.0f;
     gimbal->pitch_feedforward.small_burst_nm = gimbal_ctrl_cmd->burst_feedforward_enabled ?
         PitchTorqueToPID(gimbal->small_pitch_motor, config->small_pitch_direction,
                          gimbal->pitch_feedforward.burst_config.small_pitch_nm) : 0.0f;
@@ -814,10 +845,42 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
         ApplyAxisLimit(motor, limit, &big_pitch_runtime, measured_rad, measured_rad,
                        &gimbal->big_pitch_hard_fault, &target_rad) == AXIS_LIMIT_FAULT) {
         DMMotorStop(motor);
+        gimbal->big_pitch_torque_active = 0U;
+        gimbal->big_pitch_deadzone_fallback = 0U;
         if (big_pitch_transition.state != BIG_PITCH_IDLE && gimbal->big_pitch_hard_fault == AXIS_LIMIT_OK)
             ResetController(controller);
         big_pitch_transition.state = BIG_PITCH_IDLE;
         return;
+    }
+
+    // ---- 竖直/连发纯力矩模式 ----
+    // 竖直稳定态和连发态共用这一套逻辑：在靠位死区内，大 Pitch 不再跑角度环/速度环，
+    // 直接把 final_output 写成重力前馈 + 抬升力矩，让枪管顶在 BIG_PITCH_STOP_ANGLE 限位上。
+    // 折叠/让位切换过程由机器人层置 pitch_hold_active，自动退出本模式并走软 PID。
+    // 位置死区：被后坐/外力顶出靠位 ±BIG_PITCH_STOP_DEADZONE_RAD 时切回软 PID 纠偏，
+    // 抬升力矩仍作为前馈保留；回到死区内再切回纯力矩。进入竖直/连发时同样先用死区判断，
+    // 不在死区内先用软 PID 拉回，避免上电瞬间满力矩顶出去。
+    const uint8_t torque_mode = BigPitchTorqueRequested() && !gimbal->big_pitch_deadzone_fallback;
+    if (torque_mode) {
+        if (!gimbal->big_pitch_torque_active) {
+            // 进入力矩模式：清掉位置/速度环内部状态，退出时不再带着旧积分跳一下。
+            PIDClear(&controller->angle_PID);
+            PIDClear(&controller->speed_PID);
+            big_pitch_transition.state = BIG_PITCH_IDLE;
+            gimbal->big_pitch_torque_active = 1U;
+        }
+        DMMotorSetRef(motor, gimbal->pitch_feedforward.big_total_nm);
+        DMMotorEnable(motor);
+        return;
+    }
+    if (gimbal->big_pitch_torque_active) {
+        // 退出纯力矩模式：以实测位置重新切入位置环，避免目标/积分跳变。
+        gimbal->big_pitch_torque_active = 0U;
+        PIDClear(&controller->angle_PID);
+        PIDClear(&controller->speed_PID);
+        controller->pid_ref = measured_rad;
+        big_pitch_transition.state = BIG_PITCH_IDLE;
+        big_pitch_track_on_enable = 1U;
     }
 
     // 失能后重新使能：拨杆在中档就是竖直、上档就是水平，直接从实测位置按 800 ms 曲线
@@ -980,6 +1043,8 @@ static void StopGimbal(void)
     gimbal_enabled = 0;
     big_pitch_transition.state = BIG_PITCH_IDLE;
     big_pitch_track_on_enable = 1U;
+    gimbal->big_pitch_torque_active = 0U;
+    gimbal->big_pitch_deadzone_fallback = 0U;
     // 重新使能时清掉大 Yaw 堵转锁存，让保护逻辑重新计时；速度前馈归零
     big_yaw_guard_fault = 0U;
     big_yaw_virtual_armed = 0U;
@@ -1270,18 +1335,22 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 }
 
 /**
- * @brief 双 Pitch 双 PID 切换：大 Pitch 在竖直位用正常 PID，水平档/折叠过程中用软 PID。
+ * @brief 双 Pitch 双 PID 切换：折叠/让位切换过程用软 PID，竖直/连发/水平稳定态用硬 PID。
+ *        竖直或连发时大 Pitch 超出位置死区后，锁存强制切回软 PID。
  *
  * 触发由机器人层给（gimbal_ctrl_cmd->pitch_soft_pid），这里只在值变化的那一拍
  * 用 PIDSwitchConfig() 覆盖增益块——它只拷头部参数，保留 Iout / Last_Err / Last_Output，
  * 所以切换瞬间不会因为积分清零而跳变。
+ * 注意：大 Pitch 在竖直/连发期间走纯力矩模式（见 UpdateBigPitch），这里切到硬 PID 只是
+ * 保持两轴选择逻辑一致，实际不会执行它的角度/速度环。
  */
 static void UpdatePitchPidMode(void)
 {
     if (!gimbal->pitch_soft_pid_enable)
         return;
 
-    const uint8_t want_soft = gimbal_ctrl_cmd->pitch_soft_pid ? 1U : 0U;
+    const uint8_t want_soft =
+        (gimbal_ctrl_cmd->pitch_soft_pid || gimbal->big_pitch_deadzone_fallback) ? 1U : 0U;
     if (want_soft == gimbal->pitch_soft_pid_active)
         return;
 
@@ -1348,6 +1417,11 @@ void GimbalTask(void)
     // 反馈必须先于电机控制刷新；DMMotorTask 每周期读这两个变量。
     UpdateSmallPitchFeedback();
 
+    // 竖直/连发纯力矩与位置死区锁存先于前馈更新，前馈据此给大 Pitch 抬升力矩。
+    UpdateBigPitchTorqueLatch();
+    // 软/硬 PID 必须在任何 DMMotorSetPIDRef 之前切换：DMMotorSetPIDRef 会立即算本周期 PID，
+    // 放在 UpdateBigPitch 之后再切会让死区回退/恢复后的第一拍仍使用旧增益。
+    UpdatePitchPidMode();
     // 必须先更新前馈，再计算两轴 PID。
     UpdatePitchFeedforward();
 
@@ -1375,10 +1449,10 @@ void GimbalTask(void)
     // 小轴角度反馈为 deg，速度反馈为 rad/s；角度 PID 的输出须按 rad/s 整定。
     if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK && (!use_virtual_yaw || gimbal->big_yaw_virtual_imu.valid))
         DMMotorSetPIDRef(gimbal->small_yaw_motor, small_yaw_target_deg);
-    // 双 PID：大 Pitch 不在竖直位（水平档/折叠过程中）时给两个 Pitch 轴换软 PID。
-    UpdatePitchPidMode();
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);
+    // 大 Pitch 按其模式更新。软/硬 PID 已在本任务靠前的 UpdatePitchPidMode() 切好，
+    // 因此死区回退后的第一拍就能用软 PID。
     UpdateBigPitch();
 
     // 大 Yaw 电流前馈 = 视觉加速度前馈（yaw_acc_ff，N*m，非视觉模式为 0）。

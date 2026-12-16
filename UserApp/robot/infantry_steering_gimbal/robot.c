@@ -113,14 +113,27 @@ static uint8_t SmallPitchNearDeg(float target_deg)
            fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
 }
 
-// 大 Pitch 实测接近某个姿态的编码器目标。
-static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
+// 大 Pitch 实测接近给定编码器目标。
+static uint8_t BigPitchNearTarget(float target)
 {
     const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
     if (motor == NULL || !(motor->dt > 0.0f))
         return 0;
-    const float target = pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE;
     return fabsf(motor->measure.total_angle - target) <= kFoldBigTolRad;
+}
+
+// 折叠过程中大 Pitch 走位置环：竖直目标是 UP_ANGLE，水平目标是 DOWN_ANGLE。
+// 竖直折叠必须用它判断到位；BigPitchNear(VERTICAL) 判断的是纯力矩靠位 STOP_ANGLE，
+// 位置环停在 UP_ANGLE 时与 STOP_ANGLE 相差超过容差，会导致折上永远超时。
+static uint8_t BigPitchFoldNear(Gimbal_Big_Pitch_Pose_e pose)
+{
+    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE);
+}
+
+// 稳定态到位判断：竖直用纯力矩靠位，水平用 DOWN_ANGLE。
+static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
+{
+    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? BIG_PITCH_STOP_ANGLE : DOWN_ANGLE);
 }
 
 // 失能期间大 Pitch 零力矩，姿态可能已经被重力或手动改变；用实测重新同步折叠状态机的
@@ -185,7 +198,7 @@ static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e wa
         const uint8_t big_delay_ok = (now_ms - fold_stage_start_ms) >= (float)kFoldBigDelayMs;
         gimbal_cmd->big_pitch_pose = big_delay_ok ? FoldHeadingPose() : fold_pose;
 
-        if (big_delay_ok && BigPitchNear(FoldHeadingPose())) {
+        if (big_delay_ok && BigPitchFoldNear(FoldHeadingPose())) {
             fold_pose = FoldHeadingPose();
             fold_state = (fold_state == FOLD_DOWN) ? FOLD_DOWN_LOWER : FOLD_UP_LOWER;
             fold_stage_start_ms = now_ms;
@@ -223,6 +236,7 @@ static void RemoteControlSet(void)
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
+    gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；稳定状态会切硬 PID
     // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
     gimbal_cmd->yaw_vel_ff = 0.0f;
     gimbal_cmd->pitch_vel_ff = 0.0f;
@@ -318,7 +332,6 @@ static void RemoteControlSet(void)
         // 否则会把让位中的小 Pitch 顶开。三步折叠由 UpdateFold() 维护。
         shoot_cmd->friction_mode = FRICTION_OFF;
         gimbal_cmd->burst_feedforward_enabled = 0;
-        gimbal_cmd->pitch_soft_pid = 1;  // 水平档 + 折叠过程都用软 PID
         UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_HORIZONTAL);
     }
     else
@@ -346,8 +359,6 @@ static void RemoteControlSet(void)
             aim_small_settled = 1;
         const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
 
-        // 双 PID：只有"折叠完成且大 Pitch 在竖直位"才用正常 PID，其余（折臂/让位过程）用软 PID。
-        gimbal_cmd->pitch_soft_pid = fold_ready ? 0 : 1;
         if (has_target && aim_ready)
         {
             // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
@@ -376,6 +387,11 @@ static void RemoteControlSet(void)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
         }
     }
+
+    // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直、连发和水平稳定状态都用硬 PID。
+    // 大 Pitch 在竖直/连发期间由云台内部切到纯力矩顶限位（两个状态共用一套逻辑）；
+    // 若实测超出竖直/连发位置死区，云台会锁存强制切回软 PID（这里的 0 不再生效）。
+    gimbal_cmd->pitch_soft_pid = gimbal_cmd->pitch_hold_active ? 1 : 0;
 }
 
 /**

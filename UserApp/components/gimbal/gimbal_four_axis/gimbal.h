@@ -38,8 +38,16 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #define PI 3.14159265358979f
 #endif
 // #define UP_ANGLE (-0.40f)
-#define UP_ANGLE (0.10f)
+// UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
+// 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
+#define UP_ANGLE (-0.2629216f)
 #define DOWN_ANGLE (1.154f)
+
+// 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
+#define BIG_PITCH_STOP_ANGLE (-0.3953990f)
+// 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
+// 0.20 rad（约 11.5°）覆盖 UP_ANGLE 与靠位之间约 0.132 rad 的差，并留出余量。
+#define BIG_PITCH_STOP_DEADZONE_RAD (0.20f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
  * RATIO = 1.0 表示大 Yaw 以和头部相同的角速度转动，此时小 Yaw 关节几乎不动；
@@ -123,9 +131,13 @@ typedef struct {
     uint8_t burst_feedforward_enabled;  // 连发指令有效期间置1，不代表已实际出弹
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
-    // 1 = 大小 Pitch 都换用"软" PID（大 Pitch 不在竖直位：水平档或折叠过程中），
-    // 0 = 用初始化时配置的正常 PID。只有 pitch_soft_pid_enable = 1 时才生效。
-    // 由机器人层按折叠状态每周期给出：fold 到位且竖直 -> 0，其余（含折叠中）-> 1。
+    // 1 = 大小 Pitch 都换用"软" PID，0 = 用初始化时配置的正常（硬）PID。
+    // 只有 pitch_soft_pid_enable = 1 时才生效。
+    // 由机器人层每周期给出：折叠/让位切换过程中 -> 1，其余稳定状态（竖直 / 连发 /
+    // 水平档）-> 0。大 Pitch 在竖直和连发期间会切到纯力矩顶限位，见
+    // gimbal->big_pitch_torque_active，此时它的角度环/速度环都不参与计算。
+    // 若大 Pitch 超出竖直/连发位置死区，云台会锁存切回软 PID 纠偏（见
+    // gimbal->big_pitch_deadzone_fallback），不再使用这里的 0。
     uint8_t pitch_soft_pid;
     // 视觉前馈：由机器人层每周期按视觉下发的目标运动填充，非视觉模式必须清 0。
     float yaw_vel_ff;    // 大 Yaw 速度环前馈，rad/s
@@ -222,7 +234,8 @@ typedef struct {
 #endif
 
 typedef struct {
-    // 正值沿各关节物理抬升方向；经gravity_config方向映射及电机反向转换到PID坐标。
+    // 力矩大小（正值）。大 Pitch 的方向由 UP_ANGLE 指向靠位角自动决定；
+    // 小 Pitch 正值沿各关节物理抬升方向，经 gravity_config 方向映射及电机反向转到 PID 坐标。
     float big_pitch_nm;
     float small_pitch_nm;
 } BurstFeedforward_Init_Config_s;
@@ -286,8 +299,8 @@ typedef struct {
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
-    // 双 Pitch 的"软" PID：大 Pitch 不在竖直位（水平档 / 折叠过程中）时换上，
-    // 让让位、折臂这类动作柔和一些。enable = 0 时始终用上面 motor_config 里的 PID。
+    // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
+    // 竖直、连发和水平稳定状态使用硬 PID。enable = 0 时始终用上面 motor_config 里的 PID。
     PID_Init_Config_s pitch_soft_speed_PID;        // 小 Pitch 软速度环：rad/s -> N*m
     PID_Init_Config_s pitch_soft_angle_PID;        // 小 Pitch 软位置环：deg -> rad/s
     PID_Init_Config_s big_pitch_soft_speed_PID;    // 大 Pitch 软速度环：rad/s -> N*m
@@ -336,6 +349,12 @@ typedef struct {
     PID_Init_Config_s big_pitch_soft_angle_PID;
     uint8_t pitch_soft_pid_enable;
     uint8_t pitch_soft_pid_active;
+    // 1 = 大 Pitch 处于竖直/连发共用的纯力矩模式：不跑角度环/速度环，final_output
+    // 直接写成重力前馈 + 抬升力矩，用来把枪管顶在竖直限位上。
+    uint8_t big_pitch_torque_active;
+    // 1 = 竖直/连发时实测超出靠位死区，暂时切回软 PID 纠偏；抬升力矩前馈仍保留。
+    // 回到死区内或退出竖直/连发状态后清除。
+    uint8_t big_pitch_deadzone_fallback;
 #if GRAVITY_CALIB_ENABLE
     GravityCalib_Init_Config_s gravity_calib_config;  // 从初始化配置拷入，Ozone 可在线改
     GravityCalibInstance gravity_calib;
