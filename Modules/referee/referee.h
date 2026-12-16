@@ -8,9 +8,9 @@
 #pragma pack(1)
 typedef struct
 {
-    uint8_t Robot_Color;        // 机器人颜色
-    uint16_t Robot_ID;          // 本机器人ID
-    uint16_t Client_ID;         // 本机器人对应的客户端ID
+    uint8_t Robot_Color; // 机器人颜色
+    uint16_t Robot_ID;   // 本机器人ID
+    uint16_t Client_ID;  // 本机器人对应的客户端ID
 } referee_id_t;
 #pragma pack()
 

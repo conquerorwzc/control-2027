@@ -68,11 +68,11 @@ typedef struct
 /* 外层命令码。0x0301 的子命令在 Interactive_Data_ID_e 中定义。 */
 typedef enum
 {
-    ID_game_state = 0x0001,                // 比赛状态数据
-    ID_game_result = 0x0002,               // 比赛结果数据
-    ID_game_robot_HP = 0x0003,             // 比赛机器人血量数据
-    ID_event_data = 0x0101,                // 场地事件数据
-    ID_referee_warning = 0x0104,           // 裁判系统警告
+    ID_game_state = 0x0001,      // 比赛状态数据
+    ID_game_result = 0x0002,     // 比赛结果数据
+    ID_game_robot_HP = 0x0003,   // 比赛机器人血量数据
+    ID_event_data = 0x0101,      // 场地事件数据
+    ID_referee_warning = 0x0104, // 裁判系统警告
 
     ID_game_robot_state = 0x0201,      // 机器人状态数据
     ID_power_heat_data = 0x0202,       // 实时功率热量数据
@@ -99,11 +99,11 @@ typedef enum
 /* 数据段长度，单位字节，不含帧头、命令码和 CRC16。 */
 typedef enum
 {
-    LEN_game_state = 11,              // 0x0001
-    LEN_game_result = 1,              // 0x0002
-    LEN_game_robot_HP = 24,           // 0x0003
-    LEN_event_data = 8,               // 0x0101
-    LEN_referee_warning = 3,          // 0x0104
+    LEN_game_state = 11,     // 0x0001
+    LEN_game_result = 1,     // 0x0002
+    LEN_game_robot_HP = 24,  // 0x0003
+    LEN_event_data = 8,      // 0x0101
+    LEN_referee_warning = 3, // 0x0104
 
     LEN_game_robot_state = 17,      // 0x0201
     LEN_power_heat_data = 14,       // 0x0202
