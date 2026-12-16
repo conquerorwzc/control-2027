@@ -74,10 +74,15 @@ uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data)
 uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd);
 uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd);
 
-// 小地图只做显示。坐标和路径在限频期间保留最新一份，文本仍有待发内容时返回 0。
-uint8_t RefereeSendMap(const ext_map_robot_data_t *map);                           // 雷达，cm
-uint8_t RefereeSendPath(const ext_map_path_t *path);                               // 哨兵、半自动机器人，dm
-uint8_t RefereeSendText(uint16_t client_id, const uint16_t *text, uint16_t units); // UTF-16 码元数 ≤ 15
+// 0x0305，最高 5 Hz。雷达向己方所有选手端发送机器人位置，坐标单位 cm。
+uint8_t RefereeSendMap(const ext_map_robot_data_t *map);
+
+// 0x0307，最高 1 Hz。哨兵或半自动机器人向对应操作手显示规划路线，起点和增量单位均为 dm。
+uint8_t RefereeSendPath(const ext_map_path_t *path);
+
+// 0x0308，最高 3 Hz。向己方任意选手端发文字通知，client_id 填选手端 ID。
+// units 为 UTF-16 码元数，最多 15 个。上条通知仍待发送时返回 0。
+uint8_t RefereeSendText(uint16_t client_id, const uint16_t *text, uint16_t units);
 
 // 供 referee_UI.c 发送绘图内容，业务层使用 UIDelete、UIGraphRefresh、UICharRefresh。
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len);

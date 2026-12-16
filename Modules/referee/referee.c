@@ -18,11 +18,11 @@
 #include "message_buffer.h"
 #include "string.h"
 
-#define RE_RX_BUFFER_SIZE 255u  // 裁判系统接收缓冲区大小
+#define RE_RX_BUFFER_SIZE 255u // 裁判系统接收缓冲区大小
 
-static USARTInstance *referee_usart_instance;  // 裁判系统串口实例
-static DaemonInstance *referee_daemon;         // 裁判系统守护进程
-static referee_info_t referee_info;            // 裁判系统数据
+static USARTInstance *referee_usart_instance; // 裁判系统串口实例
+static DaemonInstance *referee_daemon;        // 裁判系统守护进程
+static referee_info_t referee_info;           // 裁判系统数据
 
 // 一次回调最多带来 255 字节，之前还可能剩下差一个字节才收齐的半包。
 enum
@@ -32,7 +32,7 @@ enum
 };
 static uint8_t rx_buffer[RE_RX_BUFFER_SIZE + kMaxFrameLength - 1];
 static uint16_t pending_len;
-static volatile uint8_t reset_tx;  // 换车或掉线时通知机器人任务丢弃旧身份的待发数据
+static volatile uint8_t reset_tx; // 换车或掉线时通知机器人任务丢弃旧身份的待发数据
 
 static uint8_t IsTeamRobot(uint16_t id, uint16_t team_base)
 {
@@ -71,8 +71,7 @@ static uint8_t IsTeamMessage(const uint8_t *data)
     ext_student_interactive_header_data_t header;
     memcpy(&header, data, sizeof(header));
     uint16_t self = referee_info.referee_id.Robot_ID;
-    return header.data_cmd_id == Communicate_Data_ID && header.receiver_ID == self &&
-           SameTeam(self, header.sender_ID);
+    return header.data_cmd_id == Communicate_Data_ID && header.receiver_ID == self && SameTeam(self, header.sender_ID);
 }
 
 static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
@@ -172,8 +171,8 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
         return;
 
     // 0x0303 没有点击序号。比较完整内容（含来源），不能用每次都会变的帧序号去重。
-    uint8_t map_changed = cmd_id == ID_map_command &&
-                          (!referee_info.map_revision || memcmp(target, data, expected_len) != 0);
+    uint8_t map_changed =
+        cmd_id == ID_map_command && (!referee_info.map_revision || memcmp(target, data, expected_len) != 0);
     memcpy(target, data, expected_len);
     if (map_changed)
         ++referee_info.map_revision;
@@ -197,7 +196,7 @@ static void JudgeReadData(const uint8_t *buff, uint16_t size)
     // 拼包：前 pending_len 字节是上次留下的，新数据接在后面。
     memcpy(rx_buffer + pending_len, buff, size);
     uint16_t total = pending_len + size;
-    uint16_t offset = 0;  // 下一个待检查的字节在 rx_buffer 中
+    uint16_t offset = 0; // 下一个待检查的字节在 rx_buffer 中
 
     // 处理粘包：一次回调可能收到多帧，每解析完一帧就继续找下一帧。
     while (offset < total)
@@ -236,7 +235,7 @@ static void JudgeReadData(const uint8_t *buff, uint16_t size)
 
         DaemonReload(referee_daemon);
         DecodeRefereeFrame(frame, data_len);
-        offset += frame_len;  // 当前帧完整有效，直接移到下一帧的起点
+        offset += frame_len; // 当前帧完整有效，直接移到下一帧的起点
     }
 
     // 遇到半包会从上面的 break 退出。把未收齐的部分移到缓冲区开头，供下次拼接。
@@ -275,7 +274,7 @@ referee_info_t *RefereeInit(UART_HandleTypeDef *referee_usart_handle)
     Daemon_Init_Config_s daemon_conf = {
         .callback = RefereeLostCallback,
         .owner_id = referee_usart_instance,
-        .reload_count = 30,  // 守护任务每 10 ms 执行一次
+        .reload_count = 30, // 守护任务每 10 ms 执行一次
     };
     referee_daemon = DaemonRegister(&daemon_conf);
     return &referee_info;
@@ -286,23 +285,30 @@ referee_info_t *GetReferee(void)
     return &referee_info;
 }
 
+// 0x020D 表 1-23。裁判系统分开发送基础姿态和强化标志，应用层统一用 1～6 表示。
 Sentry_Mode_e RefereeSentryMode(const ext_sentry_info_t *info)
 {
     uint16_t state = info->sentry_info_2;
+    // 右移 12 位后只取最低两位，得到原来的 bit 12～13。0 表示还没有有效姿态。
     uint8_t base = (state >> 12) & 0x03;
     if (!base)
         return SENTRY_POSE_UNKNOWN;
 
+    // bit 15 为 1 时，同一姿态的强化编号比普通编号大 3。例如普通移动为 3，强化移动为 6。
     return (state & (1u << 15)) ? base + 3 : base;
 }
 
+// 查询指定姿态的剩余秒数。无效编号也返回 0，不能仅凭秒数判断当前姿态。
 uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode)
 {
     if (mode < OFFENSE_POSE || mode > ENHANCED_MOBILITY_POSE)
         return 0;
 
-    // 表 1-23：普通姿态在字节 0、1、2，跳过保留字节 3 后是强化姿态 4、5、6。
+    // sentry_info_3 从低字节开始排列，字节 3 和 7 保留，所以只有普通姿态要减 1。
+    // 姿态编号    1  2  3  -  4  5  6  -
+    // 字节下标    0  1  2  3  4  5  6  7
     uint8_t index = mode <= MOBILITY_POSE ? mode - 1 : mode;
+    // 每个计时值占 8 位。右移后，强转为 uint8_t 只保留最低 8 位。
     return (uint8_t)(info->sentry_info_3 >> (8 * index));
 }
 
@@ -310,16 +316,16 @@ uint8_t RefereeSentrySeconds(const ext_sentry_info_t *info, Sentry_Mode_e mode)
 typedef struct
 {
     uint32_t last_ms;
-    uint8_t sent_once;  // 开机时和第一次恰好发在 tick 0 时，last_ms 都为 0
-    uint8_t len;        // 常规链路数据段最长 118 字节
+    uint8_t sent_once; // 开机时和第一次恰好发在 tick 0 时，last_ms 都为 0
+    uint8_t len;       // 常规链路数据段最长 118 字节
     uint8_t data[kMaxDataLength];
 } PendingFrame;
 
-static MessageBufferHandle_t interaction_queue;
-static PendingFrame interaction_tx;
-static PendingFrame map_tx;
-static PendingFrame path_tx;
-static PendingFrame text_tx;
+static MessageBufferHandle_t interaction_queue; // 0x0301 按提交顺序排队，保证先画图形再修改
+static PendingFrame interaction_tx;             // 0x0301 从队列取出的当前一帧，包含 UI、队内消息或自主决策
+static PendingFrame map_tx;                     // 0x0305 小地图上的机器人位置，待发时只保留最新坐标
+static PendingFrame path_tx;                    // 0x0307 小地图上的规划路线，待发时只保留最新路线
+static PendingFrame text_tx;                    // 0x0308 发给选手端的文字通知，上条未发出时拒绝覆盖
 
 // 队列只在机器人任务里读写。串口中断和守护任务只置位 reset_tx。
 static void ResetTxIfNeeded(void)
@@ -368,35 +374,44 @@ uint8_t RefereeSendTeam(uint16_t receiver, const robot_interactive_data_t *data)
     return QueueInteraction(Communicate_Data_ID, self, receiver, data, Communicate_Data_LEN);
 }
 
+// 0x0301 / 0x0120，表 1-33。将应用层各字段拼成 4 字节的比赛服务器请求。
+// 返回 1 仅表示已入队，实际发送由 RefereeTxTask 调度。
 uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd)
 {
     uint16_t self = referee_info.referee_id.Robot_ID;
     if (self != RobotID_RSentry && self != RobotID_BSentry)
         return 0;
+    // 血量请求次数只占 4 位，超过 15 会写进相邻的姿态字段。
     if (cmd->sentry_mode < OFFENSE_POSE || cmd->sentry_mode > ENHANCED_MOBILITY_POSE || cmd->hp_req_cnt > 15)
         return 0;
 
-    // 表 1-33：本接口不提交弹量兑换，bit 2～16 保持为 0。姿态占 3 位，激活标志在 bit 24。
-    uint32_t word = (cmd->confirm_respawn != 0);
-    word |= (uint32_t)(cmd->confirm_instant_respawn != 0) << 1;
-    word |= (uint32_t)cmd->hp_req_cnt << 17;
-    word |= (uint32_t)cmd->sentry_mode << 21;
-    word |= (uint32_t)(cmd->activate_power_rune != 0) << 24;
+    // 单比特标志先用 != 0 归一为 0 或 1。各字段左移到起始位后，用 |= 合并到同一个字中。
+    // 本接口不提交弹量兑换，bit 2～16 保持为 0，bit 25～31 为保留位。
+    uint32_t word = (cmd->confirm_respawn != 0);                // bit 0     确认复活
+    word |= (uint32_t)(cmd->confirm_instant_respawn != 0) << 1; // bit 1     确认立即复活
+    word |= (uint32_t)cmd->hp_req_cnt << 17;                    // bit 17～20 本局累计血量请求次数
+    word |= (uint32_t)cmd->sentry_mode << 21;                   // bit 21～23 姿态编号 1～6
+    word |= (uint32_t)(cmd->activate_power_rune != 0) << 24;    // bit 24    确认激活能量机关
     return QueueInteraction(Sentry_Data_ID, self, Referee_Server_ID, &word, Sentry_Data_LEN);
 }
 
+// 0x0301 / 0x0121，表 1-34。Radar_Cmd_t 已按协议顺序紧凑排列，13 字节可直接入队。
+// 两个局内计数由应用分别维护，重复提交同一请求时沿用原值。
 uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd)
 {
     uint16_t self = referee_info.referee_id.Robot_ID;
     if (self != RobotID_RRadar && self != RobotID_BRadar)
         return 0;
 
-    // 不更新时清空这 6 字节，避免复用结构体时把旧值随其他请求再次发出。
+    // 这里只支持 0（无操作）和 1（更新己方密钥）。
     if (cmd->password_cmd > 1)
         return 0;
+
+    // 只清理发送副本，避免无操作时带出旧密钥，也保留调用方原来的内容。
     Radar_Cmd_t content = *cmd;
     if (!content.password_cmd)
         memset(content.password, 0, sizeof(content.password));
+    // 返回 1 表示队列已复制 content 的内容，后续发送不依赖这个局部变量。
     return QueueInteraction(Radar_Data_ID, self, Referee_Server_ID, &content, Radar_Data_LEN);
 }
 
@@ -410,8 +425,7 @@ uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data,
     if (self == RobotID_RRadar || self == RobotID_BRadar)
     {
         uint16_t robot = id->Cilent_ID - 0x0100;
-        if (sub_id == UI_Data_ID_DrawChar || !SameTeam(self, robot) ||
-            ClientID(robot) != id->Cilent_ID)
+        if (sub_id == UI_Data_ID_DrawChar || !SameTeam(self, robot) || ClientID(robot) != id->Cilent_ID)
             return 0;
     }
     else if (id->Cilent_ID != ClientID(self))
@@ -495,15 +509,16 @@ uint8_t RefereeUnpackTerminal(uint8_t *frame, uint16_t len, uint8_t data[LEN_ter
 
     uint16_t data_len = frame[DATA_LENGTH] | (frame[DATA_LENGTH + 1] << 8);
     uint16_t cmd_id = frame[CMD_ID_Offset] | (frame[CMD_ID_Offset + 1] << 8);
-    if (data_len != LEN_terminal_rx || cmd_id != ID_terminal_rx ||
-        !verify_CRC8_check_sum(frame, LEN_HEADER) || !verify_CRC16_check_sum(frame, len))
+    if (data_len != LEN_terminal_rx || cmd_id != ID_terminal_rx || !verify_CRC8_check_sum(frame, LEN_HEADER) ||
+        !verify_CRC16_check_sum(frame, len))
         return 0;
 
     memcpy(data, frame + DATA_Offset, LEN_terminal_rx);
     return 1;
 }
 
-// 返回 1 表示本轮已尝试启动 DMA，即使 HAL 忙也把原消息留到下一轮。
+// 无待发数据或未到发送间隔时返回 0，让调度器继续检查下一类消息。
+// 尝试启动 DMA 后返回 1，结束本轮调度。只有 HAL_OK 才清除待发数据并重新计时。
 static uint8_t TrySend(PendingFrame *tx, uint16_t cmd_id, uint32_t period_ms, uint32_t now)
 {
     if (!tx->len || (tx->sent_once && now - tx->last_ms < period_ms))
@@ -546,13 +561,15 @@ void RefereeTxTask(void)
     if (!interaction_tx.len && interaction_queue && !xMessageBufferIsEmpty(interaction_queue))
         interaction_tx.len = xMessageBufferReceive(interaction_queue, interaction_tx.data, kMaxDataLength, 0);
 
-    // 发送间隔按 1000 / 频率上限向上取整。某一类在等间隔时，其他类仍可发送。
+    // 表 1-5 按外层命令码分别限频。最短间隔取 1000 / 频率上限并向上取整，单位 ms。
+    // UI 文字走 0x0301 / 0x0110，与图形、队内消息和自主决策共享 30 Hz。
+    // 0x0308 的文字通知单独限 3 Hz。四类消息共用一个串口，每轮最多尝试发送一帧。
     uint32_t now = HAL_GetTick();
-    if (TrySend(&interaction_tx, ID_student_interactive, 34, now)) // UI、队内消息和决策合计 30 Hz
+    if (TrySend(&interaction_tx, ID_student_interactive, 34, now)) // 交互消息合计 30 Hz
         return;
-    if (TrySend(&map_tx, ID_map_robot_data, 200, now)) // 5 Hz
+    if (TrySend(&map_tx, ID_map_robot_data, 200, now)) // 小地图位置 5 Hz
         return;
-    if (TrySend(&path_tx, ID_map_path, 1000, now)) // 1 Hz
+    if (TrySend(&path_tx, ID_map_path, 1000, now)) // 小地图路线 1 Hz
         return;
-    TrySend(&text_tx, ID_custom_info, 334, now); // 3 Hz
+    TrySend(&text_tx, ID_custom_info, 334, now); // 选手端文字通知 3 Hz
 }
