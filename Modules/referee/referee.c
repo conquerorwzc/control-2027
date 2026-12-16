@@ -380,14 +380,17 @@ uint8_t RefereeSendSentry(const Sentry_Cmd_t *cmd)
     uint16_t self = referee_info.referee_id.Robot_ID;
     if (self != RobotID_RSentry && self != RobotID_BSentry)
         return 0;
-    // 血量请求次数只占 4 位，超过 15 会写进相邻的姿态字段。
-    if (cmd->sentry_mode < OFFENSE_POSE || cmd->sentry_mode > ENHANCED_MOBILITY_POSE || cmd->hp_req_cnt > 15)
+    // 兑换量占 11 位，两个远程兑换计数各占 4 位，超出字段范围会覆盖相邻字段。
+    if (cmd->sentry_mode < OFFENSE_POSE || cmd->sentry_mode > ENHANCED_MOBILITY_POSE || cmd->projectile_amount > 2047 ||
+        cmd->projectile_req_cnt > 15 || cmd->hp_req_cnt > 15)
         return 0;
 
     // 单比特标志先用 != 0 归一为 0 或 1。各字段左移到起始位后，用 |= 合并到同一个字中。
-    // 本接口不提交弹量兑换，bit 2～16 保持为 0，bit 25～31 为保留位。
+    // bit 25～31 为保留位，保持为 0。
     uint32_t word = (cmd->confirm_respawn != 0);                // bit 0     确认复活
     word |= (uint32_t)(cmd->confirm_instant_respawn != 0) << 1; // bit 1     确认立即复活
+    word |= (uint32_t)cmd->projectile_amount << 2;              // bit 2～12  补血点累计兑换量
+    word |= (uint32_t)cmd->projectile_req_cnt << 13;            // bit 13～16 远程弹量兑换请求次数
     word |= (uint32_t)cmd->hp_req_cnt << 17;                    // bit 17～20 本局累计血量请求次数
     word |= (uint32_t)cmd->sentry_mode << 21;                   // bit 21～23 姿态编号 1～6
     word |= (uint32_t)(cmd->activate_power_rune != 0) << 24;    // bit 24    确认激活能量机关
