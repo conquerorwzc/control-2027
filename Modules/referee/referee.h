@@ -10,7 +10,7 @@ typedef struct
 {
     uint8_t Robot_Color;        // 机器人颜色
     uint16_t Robot_ID;          // 本机器人ID
-    uint16_t Cilent_ID;         // 本机器人对应的客户端ID
+    uint16_t Client_ID;         // 本机器人对应的客户端ID
 } referee_id_t;
 #pragma pack()
 
@@ -29,7 +29,7 @@ typedef struct
     ext_game_robot_state_t GameRobotState;           // 0x0201
     ext_power_heat_data_t PowerHeatData;             // 0x0202
     ext_game_robot_pos_t GameRobotPos;               // 0x0203
-    ext_buff_musk_t BuffMusk;                        // 0x0204
+    ext_buff_t Buff;                                 // 0x0204
     ext_robot_hurt_t RobotHurt;                      // 0x0206
     ext_shoot_data_t ShootData;                      // 0x0207
     ext_projectile_allowance_t ProjectileAllowance;  // 0x0208

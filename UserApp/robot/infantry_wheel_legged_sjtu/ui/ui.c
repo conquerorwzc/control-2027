@@ -1133,7 +1133,7 @@ void MyUIInit(RobotInstance *robot) {
   referee_recv_info = robot->referee_data;
 
   // 本机 ID 由 0x0201 更新。等上一批发完再清屏重画，避免只画出前半批。
-  if (!referee_recv_info->referee_id.Cilent_ID || !RefereeInteractionIdle()) {
+  if (!referee_recv_info->referee_id.Client_ID || !RefereeInteractionIdle()) {
     interactive_data.force_refresh_ui = 1;
     return;
   }

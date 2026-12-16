@@ -404,7 +404,7 @@ void MyUIInit(RobotInstance *robot) {
   referee_recv_info = robot->referee_data;
 
   // 等本机 ID 和上一批交互数据，不阻塞机器人任务，也不把全量重绘塞进半满的队列。
-  if (!referee_recv_info->referee_id.Cilent_ID || !RefereeInteractionIdle()) {
+  if (!referee_recv_info->referee_id.Client_ID || !RefereeInteractionIdle()) {
     interactive_data.force_refresh_ui = 1;
     return;
   }

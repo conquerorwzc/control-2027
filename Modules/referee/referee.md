@@ -5,7 +5,7 @@
 ## 接入顺序
 
 1. 在 `RobotInit()` 中把本板实际分配的 UART 传给 `RefereeInit()`，保存返回的 `referee_info_t *`。同一串口只注册一次。`GetReferee()` 只返回这份数据的地址，不启动串口。
-2. 收到有效的 `0x0201` 后，模块更新 `referee_id.Robot_ID` 和 `referee_id.Cilent_ID`。沿用工程原来的 `Cilent_ID` 拼写。没有对应选手端时该值为 0。
+2. 收到有效的 `0x0201` 后，模块更新 `referee_id.Robot_ID` 和 `referee_id.Client_ID`。没有对应选手端时该值为 0。
 3. 在 `RobotTask()` 里按事件提交消息。[机器人任务](../../UserApp/os_task.c) 在每次 `RobotTask()` 返回后调用一次 `RefereeTxTask()`，每轮最多启动一帧 DMA。无需新建任务，勿从中断或多个任务同时提交。
 
 目前 `sentry_omni_chassis` 只调用 `GetReferee()`，未占用物理串口。雷达也没有单独的应用目标。库里有接口不代表某个车型会主动发包。

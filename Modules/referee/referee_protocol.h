@@ -70,14 +70,14 @@ typedef enum
 {
     ID_game_state = 0x0001,                // 比赛状态数据
     ID_game_result = 0x0002,               // 比赛结果数据
-    ID_game_robot_survivors = 0x0003,      // 比赛机器人血量数据
+    ID_game_robot_HP = 0x0003,             // 比赛机器人血量数据
     ID_event_data = 0x0101,                // 场地事件数据
     ID_referee_warning = 0x0104,           // 裁判系统警告
 
     ID_game_robot_state = 0x0201,      // 机器人状态数据
     ID_power_heat_data = 0x0202,       // 实时功率热量数据
     ID_game_robot_pos = 0x0203,        // 机器人位置数据
-    ID_buff_musk = 0x0204,             // 机器人增益数据
+    ID_buff = 0x0204,                  // 机器人增益数据
     ID_robot_hurt = 0x0206,            // 伤害状态数据
     ID_shoot_data = 0x0207,            // 实时射击数据
     ID_projectile_allowance = 0x0208,  // 允许发弹量
@@ -108,7 +108,7 @@ typedef enum
     LEN_game_robot_state = 17,      // 0x0201
     LEN_power_heat_data = 14,       // 0x0202
     LEN_game_robot_pos = 12,        // 0x0203
-    LEN_buff_musk = 7,              // 0x0204
+    LEN_buff = 7,                   // 0x0204
     LEN_robot_hurt = 7,             // 0x0206
     LEN_shoot_data = 7,             // 0x0207
     LEN_projectile_allowance = 8,   // 0x0208
@@ -223,7 +223,7 @@ typedef struct
     uint8_t defence_buff;       // 机器人防御增益（百分比，值为50表示50%防御增益）
     uint8_t vulnerability_buff; // 机器人负防御增益（百分比，值为30表示-30%防御增益）
     uint16_t attack_buff;       // 机器人攻击增益（百分比，值为50表示50%攻击增益）
-} ext_buff_musk_t;
+} ext_buff_t;
 
 /* ID: 0x0206  Byte: 7    伤害状态数据 */
 typedef struct
@@ -459,8 +459,8 @@ typedef struct
 typedef struct
 {
     uint8_t graphic_name[3];
-    uint32_t operate_tpye : 3;
-    uint32_t graphic_tpye : 3;
+    uint32_t operate_type : 3;
+    uint32_t graphic_type : 3;
     uint32_t layer : 4;
     uint32_t color : 4;
     uint32_t start_angle : 9;

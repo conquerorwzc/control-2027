@@ -40,8 +40,8 @@ void UILineDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate, 
         graph->graphic_name[2 - i] = graphname[i]; // 按内存地址增大方向填充，所以会有i与2-i
     }
 
-    graph->operate_tpye = Graph_Operate;
-    graph->graphic_tpye = UI_Graph_Line;
+    graph->operate_type = Graph_Operate;
+    graph->graphic_type = UI_Graph_Line;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -75,8 +75,8 @@ void UIRectangleDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Oper
         graph->graphic_name[2 - i] = graphname[i];
     }
 
-    graph->graphic_tpye = UI_Graph_Rectangle;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Rectangle;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -110,8 +110,8 @@ void UICircleDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate
         graph->graphic_name[2 - i] = graphname[i];
     }
 
-    graph->graphic_tpye = UI_Graph_Circle;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Circle;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -144,8 +144,8 @@ void UIOvalDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate, 
         graph->graphic_name[2 - i] = graphname[i];
     }
 
-    graph->graphic_tpye = UI_Graph_Ellipse;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Ellipse;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
     graph->width = Graph_Width;
@@ -182,8 +182,8 @@ void UIArcDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate, u
         graph->graphic_name[2 - i] = graphname[i];
     }
 
-    graph->graphic_tpye = UI_Graph_Arc;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Arc;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -221,8 +221,8 @@ void UIFloatDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate,
     {
         graph->graphic_name[2 - i] = graphname[i];
     }
-    graph->graphic_tpye = UI_Graph_Float;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Float;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -259,8 +259,8 @@ void UIIntDraw(Graph_Data_t *graph, char graphname[3], uint32_t Graph_Operate, u
     {
         graph->graphic_name[2 - i] = graphname[i];
     }
-    graph->graphic_tpye = UI_Graph_Int;
-    graph->operate_tpye = Graph_Operate;
+    graph->graphic_type = UI_Graph_Int;
+    graph->operate_type = Graph_Operate;
     graph->layer = Graph_Layer;
     graph->color = Graph_Color;
 
@@ -298,8 +298,8 @@ void UICharDraw(String_Data_t *graph, char graphname[3], uint32_t Graph_Operate,
         graph->Graph_Control.graphic_name[2 - i] = graphname[i];
     }
 
-    graph->Graph_Control.graphic_tpye = UI_Graph_Char;
-    graph->Graph_Control.operate_tpye = Graph_Operate;
+    graph->Graph_Control.graphic_type = UI_Graph_Char;
+    graph->Graph_Control.operate_type = Graph_Operate;
     graph->Graph_Control.layer = Graph_Layer;
     graph->Graph_Control.color = Graph_Color;
 

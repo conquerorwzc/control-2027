@@ -61,7 +61,7 @@ static void UpdateRobotID(uint16_t self)
 
     id->Robot_ID = self;
     id->Robot_Color = self >= 100 ? Robot_Blue : Robot_Red;
-    id->Cilent_ID = ClientID(self);
+    id->Client_ID = ClientID(self);
     reset_tx = 1;
 }
 
@@ -90,7 +90,7 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
         target = &referee_info.GameResult;
         expected_len = LEN_game_result;
         break;
-    case ID_game_robot_survivors:
+    case ID_game_robot_HP:
         target = &referee_info.GameRobotHP;
         expected_len = LEN_game_robot_HP;
         break;
@@ -114,9 +114,9 @@ static void DecodeRefereeFrame(const uint8_t *frame, uint16_t data_len)
         target = &referee_info.GameRobotPos;
         expected_len = LEN_game_robot_pos;
         break;
-    case ID_buff_musk:
-        target = &referee_info.BuffMusk;
-        expected_len = LEN_buff_musk;
+    case ID_buff:
+        target = &referee_info.Buff;
+        expected_len = LEN_buff;
         break;
     case ID_robot_hurt:
         target = &referee_info.RobotHurt;
@@ -417,20 +417,20 @@ uint8_t RefereeSendRadar(const Radar_Cmd_t *cmd)
 uint8_t RefereeSendUI(const referee_id_t *id, uint16_t sub_id, const void *data, uint16_t len)
 {
     uint16_t self = referee_info.referee_id.Robot_ID;
-    if (id->Robot_ID != self || !id->Cilent_ID)
+    if (id->Robot_ID != self || !id->Client_ID)
         return 0;
 
     // 只有雷达能画到其他己方选手端。字符绘制限本机选手端（表 1-32）。
     if (self == RobotID_RRadar || self == RobotID_BRadar)
     {
-        uint16_t robot = id->Cilent_ID - 0x0100;
-        if (sub_id == UI_Data_ID_DrawChar || !SameTeam(self, robot) || ClientID(robot) != id->Cilent_ID)
+        uint16_t robot = id->Client_ID - 0x0100;
+        if (sub_id == UI_Data_ID_DrawChar || !SameTeam(self, robot) || ClientID(robot) != id->Client_ID)
             return 0;
     }
-    else if (id->Cilent_ID != ClientID(self))
+    else if (id->Client_ID != ClientID(self))
         return 0;
 
-    return QueueInteraction(sub_id, self, id->Cilent_ID, data, len);
+    return QueueInteraction(sub_id, self, id->Client_ID, data, len);
 }
 
 uint8_t RefereeSendMap(const ext_map_robot_data_t *map)
