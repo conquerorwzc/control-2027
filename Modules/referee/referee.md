@@ -76,9 +76,7 @@ static uint8_t DrawPower(referee_info_t *info, uint8_t operation, int32_t power_
 
 `0x0310` 和 `0x0311` 走独立链路。调用方提供 300 字节内容和至少 309 字节输出空间给 `RefereePackTerminal`。调用方维护独立序号、发送缓冲区及 50 Hz 上限。`RefereeUnpackTerminal` 接受已收齐的 69 字节帧，校验通过才写入 60 字节内容。两个接口都不注册串口。
 
-## 回放与上板检查
-
-在仓库根目录执行 `python tests/referee/run.py`，需要 Python 3 和本机 GCC。测试复用实际串口回调、CRC、守护任务和 FreeRTOS 消息缓冲区。测试使用模拟 HAL，不替代实机验收。
+## 上板检查
 
 - 核对本板串口归属及 DMA 配置，确认无重复注册。常规链路使用 115200、8N1。
 - 用串口记录检查 0x0201 身份、同队消息回环、UI 重绘顺序、不同命令的帧间隔和 CRC。
