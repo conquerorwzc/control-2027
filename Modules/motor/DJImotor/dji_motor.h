@@ -36,6 +36,7 @@ typedef struct {
   float speed_aps;           // 角速度,单位为:度/秒
   int16_t real_current;      // 实际电流
   uint8_t temperature;       // 温度 Celsius
+  uint8_t c610_error_code;    // C610 反馈帧 DATA[7]
 
   float total_angle;    // 总角度,注意方向
   int32_t total_round;  // 总圈数,注意方向

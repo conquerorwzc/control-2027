@@ -1,4 +1,4 @@
-name: Auto update local master ref
+name: Auto update local branch refs
 
 on:
   push:
@@ -13,7 +13,9 @@ concurrency:
 jobs:
   auto-pull:
     name: Fetch and fast-forward local branch ref
-    if: vars.AUTO_PULL_BRANCH != '' && github.ref_name == vars.AUTO_PULL_BRANCH
+    if: >-
+      github.ref_type == 'branch' && github.event.deleted == false &&
+      (github.ref_name == vars.AUTO_PULL_BRANCH || github.ref_name == vars.AUTO_PULL_EXTRA_BRANCH)
     runs-on: [self-hosted, Windows, auto-pull]
     env:
       TARGET_PATH: ${{ vars.AUTO_PULL_PATH }}
@@ -67,15 +69,19 @@ jobs:
           }
           $remoteSha = ($remoteShaOutput | Select-Object -First 1).Trim()
 
-          $localShaOutput = git -C $target rev-parse --verify $localRef 2>$null
+          $localShaOutput = git -C $target rev-parse --verify --quiet $localRef
           $localRefExitCode = $LASTEXITCODE
-          if ($localRefExitCode -ne 0) {
-            git -C $target update-ref $localRef $remoteSha
+          if ($localRefExitCode -eq 1) {
+            # Create only if another process has not created the branch since the lookup.
+            git -C $target update-ref $localRef $remoteSha ('0' * $remoteSha.Length)
             if ($LASTEXITCODE -ne 0) {
               throw "Unable to create local branch '$env:TARGET_BRANCH'."
             }
             Write-Host "Created $env:TARGET_BRANCH at $remoteSha."
             return
+          }
+          if ($localRefExitCode -ne 0) {
+            throw "Unable to inspect local branch '$env:TARGET_BRANCH'."
           }
           $localSha = ($localShaOutput | Select-Object -First 1).Trim()
 
