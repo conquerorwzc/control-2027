@@ -253,3 +253,11 @@ void ShootTask() {  // 遍历实例去控制，目前只有shoot这个写法，�
 
   // Todo: 反馈数据,目前暂时没有要设定的反馈数据,后续可能增加应用离线监测以及卡弹反馈
 }
+
+/**
+ * @brief 拨盘当前是否已过上一发的不应期
+ *        ShootTask 在不应期内会直接 return, 应用层据此避免这次下发的 load_mode 被吞掉
+ */
+uint8_t ShootLoaderReady(void) {
+  return (DWT_GetTimeline_ms() >= hibernate_time + dead_time) ? 1u : 0u;
+}

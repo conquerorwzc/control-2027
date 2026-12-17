@@ -101,3 +101,8 @@ ShootInstance* ShootInit(Shoot_Init_Config_s* shoot_init_config);
  *
  */
 void ShootTask();
+
+/**
+ * @brief 拨盘当前是否已过上一发的不应期, 此时下发的 load_mode 才会被 ShootTask 接受
+ */
+uint8_t ShootLoaderReady(void);

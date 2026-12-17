@@ -12,17 +12,18 @@
 *          云台: 反馈用 C 板 IMU(绝对角 + 陀螺), 悬停/限位见 robot_config.h;
 *          右摇杆直接累加到目标角上, 目标角第一次由当前 IMU 角初始化, 并夹在软限位里.
 *
-*          左拨杆三档: 下=停火 / 中=单发 / 上=连发
-*          发弹触发: 左摇杆向下拨动(rocker_l1, 单发档一次一发, 连发档按住连续发)
+*          左拨杆三档: 上=全部失能 / 中=只使能云台+拨盘微调 / 下=发弹
+*          发弹触发: 左摇杆向下拨动(rocker_l1); 下档按住连发、点一下一发;
+*                    左摇杆上推 = 退一发
 *
-*          拨盘电机: 达妙 DM-J4310(2EC), 1:1 直连拨盘, CAN1 master 0x00 / slave 0x01,
-*          MIT 力矩模式. 角度/转速/力矩全部是达妙量纲(rad, rad/s, N·m):
-*            3 只摩擦轮仍然走 shoot_standard(3508 + C620), 拨盘由本文件直接驱动.
-*            shoot 里那只 loader_motor 只是占位, load_mode 每帧都被拉回 LOAD_STOP.
+*          拨盘电机: 由 robot_config.h 的 USE_DM_LOADER 选择.
+*            当前 =0: 原 DJI M3508 + C620, 由 shoot_standard 的 load_mode 驱动;
+*            =1: 达妙 DM-J4310 分支仍保留在 BenchLoaderTask 中.
+*            3 只摩擦轮始终走 shoot_standard(3508 + C620).
 *
 *          安全/调试补丁(见文末说明):
 *            1) 上电先全停, 首次收到遥控数据且在线后才放开
-*            2) 拨盘"到位门限": 上一发没走完不放行下一发, 卡弹时目标不再叠加
+*            2) 拨盘发弹按 shoot 自己的不应期节拍, 退弹等 shoot 可接收时再下发
 *            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
 *            5) 云台目标角: pitch 夹在 -31~0°, yaw 夹在 ±60°
@@ -46,16 +47,14 @@
 /* 拨盘(4310)状态 —— 全部用达妙量纲: 角度 rad, 转速 rad/s, 力矩 N·m */
 static DMMotorInstance *loader;      // 拨盘电机实例
 static float loader_target_rad;      // 角度环目标(电机累计角, rad)
-static uint8_t loader_busy;          // 1 = 上一发还没走到位
-static float   loader_start_angle = 0.0f;   /* 触发瞬间的电机总角 */
+static uint8_t loader_busy;          // 1 = 上一发还没走到位(DM 分支用)
+static uint8_t loader_reverse_pending;  // 1 = 退一发/堵转退弹等待 shoot 可接收
 static uint32_t loader_step_ms;      // 上一次增加目标的时间戳(连发节拍 / 调试用)
 
 /* 拨盘手动微调(停火档左摇杆左右)状态 */
 static uint8_t loader_trim_active;    // 1 = 正在接管拨盘角度目标
 static float loader_trim_target_rad;  // 微调目标(rad)
 static uint32_t loader_trim_last_ms;  // 上一次更新时间戳(算目标变化率)
-
-#define LOADER_STEP_DONE_DEG   5000.0f   /* 走满这么多电机角视为这一发完成 */
 
 static RobotInstance *robot;
 
@@ -116,13 +115,12 @@ static uint8_t BenchVisionTargetUsable(void) {
 /**
  * @brief 遥控映射: 云台 + 三只摩擦轮
  *        云台: 右摇杆 -> 目标角累加(IMU 绝对角反馈)
- *        发射: 左拨杆 上=停火, 中=单发, 下=连发
+ *        发射: 左拨杆 上=全部失能, 中=只云台+拨盘微调, 下=发弹
  *
- *        拨盘不在这里下发: 拨盘是达妙 4310, 由 BenchLoaderTask() 直接驱动,
- *        每帧把 shoot 的 load_mode 拉回 LOAD_STOP, 让 shoot_standard 只当摩擦轮控制器用
- *        (它内部那只 3508 loader_motor 是占位, 不能给它发角度目标)。
+ *        拨盘: USE_DM_LOADER=0 时由 shoot_standard 的 load_mode 驱动;
+ *              USE_DM_LOADER=1 时由 BenchLoaderTask() 直接驱动达妙 4310,
+ *              这里把 shoot 的 load_mode 拉回 LOAD_STOP。
  */
-static void BenchMarkShot(void);
 static void RemoteControlSet(void) {
   /* 上电后还没拿到过在线遥控: 一切保持停机, 不累加云台角、不动电机 */
   if (!bench_rc_ready) return;
@@ -208,37 +206,40 @@ static void RemoteControlSet(void) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
   }
 
-  /* ---------------- 拨盘: 每帧先置 LOAD_STOP, 再按档位放行 ----------------
-   * 否则上一帧的单发指令会一直留在命令结构体里, 变成自动连发 */
+  /* ---------------- 拨盘: 下档发弹, 节拍交给 shoot_standard ----------------
+   * 左摇杆按住就持续把 load_mode 保持为 LOAD_BURSTFIRE; 不应期由 shoot.c 自己
+   * 的 hibernate_time/dead_time 控制。不要把命令做成一帧脉冲再用 loader_busy
+   * 等角度: ShootTask 在不应期里会直接 return(shoot_standard/shoot.c:187),
+   * 脉冲被吞掉、拨盘一步没走, loader_busy 就永远等不到 5000° -> 发弹锁死。 */
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
 
   int16_t stick = rc_data[TEMP].rc.rocker_l1;
   uint8_t stick_down = (stick <= -300);   /* 下拨: 原始值 <= -300 触发发弹 */
   uint8_t stick_up   = (stick >= 300);    /* 上推: 原始值 >= +300 退一发 */
 
-  /* 上一发只要走过 LOADER_STEP_DONE_DEG 就算完成, 没走完不放行新触发 */
-  if (loader_busy) {
-    float delta = fabsf(shoot_inst->loader_motor->measure.total_angle - loader_start_angle);
-    if (delta >= LOADER_STEP_DONE_DEG) loader_busy = 0;
-  }
-
   if (switch_is_down(sw_left)) {
-    /* 下档 = 发弹: 左摇杆下拨就走一发, 不区分单发/连发.
-     * 点一下 = 一发; 按住 = 按 shoot.c 的 dead_time 节拍连续发. */
-    if (stick_down && !loader_busy) {
+    if (stick_down) {
       shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-      BenchMarkShot();
+    }
+
+    /* 挂起的退一发/堵转退弹: 等 ShootTask 可接收时再下发 */
+    if (loader_reverse_pending && ShootLoaderReady()) {
+      shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
+      loader_reverse_pending = 0;
+    }
+
+    /* 左摇杆上推 = 退一发(和发弹共用回中锁) */
+    if (stick_up && stick_armed && !loader_reverse_pending) {
+      loader_reverse_pending = 1;
+      stick_armed = 0;
+      if (ShootLoaderReady()) {
+        shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
+        loader_reverse_pending = 0;
+      }
     }
   } else {
-    /* 中档(微调) / 上档 / 无效值: 不驱动拨盘, 并清掉到位阻塞作为人工复位 */
-    loader_busy = 0;
-  }
-
-  /* 左摇杆上推 = 退一发(非停火档), 和单发共用回中锁 */
-  if (switch_is_down(sw_left) && stick_up && stick_armed && !loader_busy) {   /* 下档时上推 = 退一发 */
-    shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
-    BenchMarkShot();
-    stick_armed = 0;
+    /* 中档(微调) / 上档 / 无效值: 不驱动拨盘, 并清掉挂起的退一发作为人工复位 */
+    loader_reverse_pending = 0;
   }
 
   /* 摇杆回中 -> 解锁下一次触发 */
@@ -351,7 +352,7 @@ static void BenchLoaderTask(void) {
 
 /**
  * @brief 急停: 只在遥控器离线时触发
- *        (左拨杆下档已用于"停火", 不再兼作急停)
+ *        (左拨杆下档现在是"发弹"档, 不再兼作急停)
  *        日志只在状态切换时打印, 避免 200Hz 刷屏
  */
 static void EmergencyHandler(void) {
@@ -367,6 +368,7 @@ static void EmergencyHandler(void) {
 #endif
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
     loader_busy = 0;
+    loader_reverse_pending = 0;
     /* 掉线期间可能有人手动掰过云台, 重新上线时用当前 IMU 角重新初始化目标角,
      * 避免恢复到旧目标时突然甩头 */
     gimbal_target_init = 0;
@@ -384,16 +386,7 @@ static void EmergencyHandler(void) {
   }
 }
 
-/**
- * @brief 标记"已放行一发", 记录起始角度, 用于到位门限
- */
-static void BenchMarkShot(void) {
-  if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
-  loader_start_angle = shoot_inst->loader_motor->measure.total_angle;
-  loader_busy = 1;
-}
-
-/* ---------------- 拨盘: 堵转自动退一发 + 停火档角度微调 ---------------- */
+/* ---------------- 拨盘: 堵转自动退一发 + 中档角度微调 ---------------- */
 #define LOADER_TRIM_REDUCTION   100.0f   /* 拨盘减速比 */
 #define LOADER_TRIM_DONE_ERR    200.0f   /* 微调到位判定(电机角, 度) */
 
@@ -409,12 +402,19 @@ static uint8_t  lt_was_up = 0;      /* 上一帧左拨杆是否在停火档 */
 static void LoaderBlockedHandler(void) {
   if (shoot_inst == NULL || shoot_inst->loader_motor == NULL) return;
   PIDInstance *speed_pid = &shoot_inst->loader_motor->motor_controller.speed_PID;
+  if (speed_pid->ERRORHandler.ERRORType != PID_MOTOR_BLOCKED_ERROR) return;
 
-  if (speed_pid->ERRORHandler.ERRORType == PID_MOTOR_BLOCKED_ERROR) {
+  /* 先清标志, 防止 ShootTask 内部(189 行)再触发一次。
+   * 如果此刻在不应期里, 不能把这次退弹直接丢掉, 记成挂起等 shoot 可接收再发。 */
+  speed_pid->ERRORHandler.ERRORType = PID_ERROR_NONE;
+  speed_pid->ERRORHandler.ERRORCount = 0;
+
+  if (!switch_is_down(rc_data[TEMP].rc.switch_left)) return;
+
+  loader_reverse_pending = 1;
+  if (ShootLoaderReady()) {
     shoot_ctrl_cmd->load_mode = LOAD_REVERSE;
-    speed_pid->ERRORHandler.ERRORType = PID_ERROR_NONE;
-    speed_pid->ERRORHandler.ERRORCount = 0;
-    BenchMarkShot();   /* 倒转后重新计一发 */
+    loader_reverse_pending = 0;
   }
 }
 
@@ -530,9 +530,9 @@ void RobotInit() {
    * 初始化后目标 = 当前角度, 上电不会动; 遥控在线之前由 BenchLoaderTask() 卸力。 */
 #if USE_DM_LOADER
   loader = DMMotorInit(&dm_loader_motor_config);
-#endif
   loader_target_rad = loader->measure.total_angle;
   loader_trim_target_rad = loader_target_rad;
+#endif
 
   gimbal_ctrl_cmd = &robot->gimbal->gimbal_ctrl_cmd;
   shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;
@@ -559,6 +559,7 @@ void RobotInit() {
   /* 拨盘微调的计时基准, 避免上电瞬间就触发一次周期重设 */
   loader_trim_last_ms = DWT_GetTimeline_ms();
   loader_step_ms = loader_trim_last_ms;
+
   /* 云台目标角在第一次拿到在线遥控时用 IMU 当前角初始化(见 RemoteControlSet) */
   gimbal_target_init = 0;
 }
