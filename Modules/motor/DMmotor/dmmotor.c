@@ -120,6 +120,8 @@ DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config) {
   memset(motor, 0, sizeof(DMMotorInstance));
   motor->motor_type = config->motor_type;
   motor->motor_settings = config->controller_setting_init_config;
+  // 0 表示默认 1 ms；同总线多台 DM 电机时可用 2 ms 降负载。
+  motor->tx_period_ms = (config->tx_period_ms == 0U) ? 1U : config->tx_period_ms;
 
   PIDInit(&motor->motor_controller.current_PID, &config->controller_param_init_config.current_PID);
   PIDInit(&motor->motor_controller.speed_PID, &config->controller_param_init_config.speed_PID);
@@ -256,7 +258,7 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
         (uint8_t)(((motor_send_mailbox.Kd & 0xF) << 4) | (motor_send_mailbox.torque_des >> 8));
     motor->motor_can_instance->tx_buff[7] = (uint8_t)(motor_send_mailbox.torque_des);
     CANTransmit(motor->motor_can_instance, 1);
-    osDelay(1);
+    osDelay(motor->tx_period_ms);
   }
 }
 

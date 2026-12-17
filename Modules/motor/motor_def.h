@@ -145,6 +145,9 @@ typedef struct
     Motor_Control_Setting_s controller_setting_init_config;
     Motor_Type_e motor_type;
     CAN_Init_Config_s can_init_config;
+    // DM 电机专用：CAN 指令发送/反馈周期，单位 ms。0 表示默认 1 ms（1 kHz）。
+    // 多台 DM 电机共用一条总线时，把非关键轴降到 2 ms（500 Hz）可显著降低负载。
+    uint16_t tx_period_ms;
 } Motor_Init_Config_s;
 
 #endif // !MOTOR_DEF_H

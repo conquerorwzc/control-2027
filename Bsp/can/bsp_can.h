@@ -22,7 +22,9 @@
 #endif
 
 /* can instance typedef, every module registered to CAN should have this variable */
-/* HAL receives &txconf directly. Keep this in-memory object naturally aligned, including in arrays. */
+/* 注意:这里不能加 #pragma pack(1)。H7 的 FDCAN HAL 在 FDCAN_CopyMessageToRAM() 中用 LDRD
+ * 读取 txconf,要求 4 字节对齐;packed 会让静态数组后续元素(如 DJI sender_assignment[1])
+ * 中的 txconf 落在奇数地址,触发 UNALIGNED UsageFault。该结构体不是 CAN 通信报文,无需 packed。 */
 typedef struct _ {
 #ifdef STM32H723xx
   FDCAN_HandleTypeDef *can_handle;  // can句柄
@@ -81,5 +83,12 @@ void CANSetDLC(CANInstance *_instance, uint8_t length);
  * @param _instance* can instance owned by module
  */
 uint8_t CANTransmit(CANInstance *_instance, float timeout);
+
+/**
+ * @brief 检查并恢复处于 bus-off 的 CAN 控制器。
+ *        需在任务上下文周期调用(建议 daemon 任务 100Hz),内部限频。
+ *        H7 的 FDCAN 不会自动恢复 bus-off;F4 的 bxCAN 已开启 ABOM,为空实现。
+ */
+void CANServiceRecover(void);
 
 #endif
