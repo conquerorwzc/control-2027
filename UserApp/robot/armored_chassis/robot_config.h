@@ -27,11 +27,19 @@ static const Chassis_Param_s kChassisParam = {
         },
     .side =
         {
+            // 左右勾取共用堵转判据。转子速度低于 60 °/s 且反馈电流达到 500 计数，持续 40 ms 后停该轴。
             .rate_2006_deg_s = 900.0f,
+            .hook_stall_speed_deg_s = 60.0f,
+            .hook_stall_current = 500.0f,
+            .hook_stall_time_s = 0.04f,
+            // 当前只采信右勾取 C610 的故障码。左勾取仅使用上面的速度、电流和时间判据。
+            .hook_has_error_code = {[RIGHT_2006] = true},
+
+            // 牵引向后搜索时单独限流。20 s 限制整次搜索，80 ms 用于确认连续触挡。
             .rate_3508_deg_s = 2700.0f,
             .home_rate_deg_s = 900.0f,
             .home_output_limit = 1500.0f,
-            .home_timeout_s = 10.0f,
+            .home_timeout_s = 20.0f,
             .contact_speed_deg_s = 60.0f,
             .contact_current = 300.0f,
             .contact_time_s = 0.08f,
@@ -210,7 +218,8 @@ static Chassis_Init_Config_s
                     .controller_param_init_config.speed_PID = {.Kp = 3.0f, .MaxOut = 28.0f},
                 },
 
-            // CAN3 左右牵引；2006 以使能位置记零，3508 各自寻找后挡块。
+            // CAN3 四轴共用 0x200 指令帧，反馈 ID 依次为 0x201 至 0x204。
+            // 勾取位置环输出转子角速度（°/s），速度环输出 C610 电流指令。左侧安装方向相反，输出与反馈同时反向。
             .side[LEFT_2006] =
                 {
                     .motor_type = M2006,
@@ -225,7 +234,7 @@ static Chassis_Init_Config_s
                             .feedback_reverse_flag = FEEDBACK_DIRECTION_REVERSE,
                         },
                     .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f, .MaxOut = 108000.0f},
-                    .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
+                    .controller_param_init_config.speed_PID = {.Kp = 0.5f, .MaxOut = 10000.0f},
                 },
             .side[RIGHT_2006] =
                 {
@@ -239,8 +248,9 @@ static Chassis_Init_Config_s
                             .speed_feedback_source = MOTOR_FEED,
                         },
                     .controller_param_init_config.angle_PID = {.Kp = 10.0f, .Ki = 1.0f, .MaxOut = 108000.0f},
-                    .controller_param_init_config.speed_PID = {.Kp = 2.0f, .MaxOut = 10000.0f},
+                    .controller_param_init_config.speed_PID = {.Kp = 0.5f, .MaxOut = 10000.0f},
                 },
+            // 两台牵引独立找后挡块。下方速度环 MaxOut 用于正常运行，搜索期间由 home_output_limit 限制。
             .side[LEFT_3508] =
                 {
                     .motor_type = M3508,

@@ -18,7 +18,7 @@ void ChassisInit(ChassisInstance *chassis, Chassis_Init_Config_s *config)
         DJIMotorStop(chassis->guide.motor[i]);
     }
 
-    // 沿用台架的注册次序。Ozone 的牵引数组仍按 2006 在前、3508 在后排列。
+    // 台架先注册牵引、再注册勾取。按 axis 保存驱动返回的指针，保证 SideIndex 与配置和反馈一一对应。
     const SideIndex order[SIDE_COUNT] = {LEFT_3508, RIGHT_3508, LEFT_2006, RIGHT_2006};
     for (unsigned i = 0; i < SIDE_COUNT; ++i)
     {
@@ -29,6 +29,7 @@ void ChassisInit(ChassisInstance *chassis, Chassis_Init_Config_s *config)
     for (unsigned i = 0; i < CORNER_COUNT; ++i)
     {
         chassis->lift.motor[i] = DMMotorInit(&config->lift[i]);
+        // 四台抬升共用车型配置的发送间隔，在创建各自的 DM 发送任务前覆盖驱动默认值。
         chassis->lift.motor[i]->tx_period_ms = config->lift_tx_period_ms;
         DMMotorStop(chassis->lift.motor[i]);
     }
@@ -313,12 +314,12 @@ static bool GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
 }
 
 /**
- * @brief 逐轴处理侧边牵引的取零、后挡块搜索和正常位置闭环。
+ * @brief 逐轴处理勾取堵转失能、牵引回零和正常位置闭环。
  * @param[in,out] chassis 持有四轴各自的零位、目标及回零计时。
- * @param[in] enabled 当前档位是否允许牵引输出。
+ * @param[in] enabled 中档和上档均允许闭环。中档杆量为零，仍需检测勾取堵转和牵引触挡。
  * @param[in] stick_2006 两台 M2006 的归一化横向指令。
  * @param[in] stick_3508 两台 M3508 的归一化竖向指令。
- * @note 零杆量会保持已记零轴的目标；尚未记零的 3508 在有效使能期间仍会寻找挡块。
+ * @note M2006 首次使能时原地记零，堵转后单轴锁定。M3508 向后找挡块，触挡后以此为零位。
  */
 static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, float stick_3508)
 {
@@ -333,18 +334,43 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
         DJIMotorInstance *motor = side->motor[i];
         const bool is_3508 = motor->motor_type == M3508;
 
+        // 锁定时已调用 DJIMotorStop。跳过本轴的重新使能流程，其余轴继续独立运行。
+        if (side->hook_stalled[i])
+        {
+            continue;
+        }
+
         // 在线且收过完整反馈帧后，才可用该轴反馈记零或闭环控制。
         if (!enabled || !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
         {
-            // 失能或反馈中断时清除未完成的搜索计时，下次允许输出时从当前位置重新开始。
+            // 未确认的堵转或触挡计时不能跨越失能和反馈中断。
+            side->contact_s[i] = 0.0f;
             if (is_3508 && !side->zero_recorded[i])
             {
                 side->home_elapsed_s[i] = 0.0f;
-                side->contact_s[i] = 0.0f;
             }
 
             DJIMotorStop(motor);
             continue;
+        }
+
+        if (!is_3508)
+        {
+            // 勾取在两个方向都可能顶住机构。用反馈幅值判定，回杆后保持位置时也继续计时。
+            // dt 是本次 SideTask 的间隔，连续时间按控制周期累计，任一条件不满足即清零。
+            const bool stalled = fabsf(motor->measure.speed_aps) < param->hook_stall_speed_deg_s &&
+                                 fabsf((float)motor->measure.real_current) >= param->hook_stall_current;
+            side->contact_s[i] = stalled ? side->contact_s[i] + dt : 0.0f;
+
+            // 支持故障码的 C610 上报 6 时可能已自行切断电流，直接锁定该轴，无需等电流判据成立。
+            if (side->contact_s[i] >= param->hook_stall_time_s ||
+                (param->hook_has_error_code[i] && motor->measure.c610_error_code == 6u))
+            {
+                // 驱动组帧时将本轴电流置零。PID 保留停机前的值，调试时同时观察 stop_flag。
+                DJIMotorStop(motor);
+                side->hook_stalled[i] = true;
+                continue;
+            }
         }
 
         PIDInstance *angle_pid = &motor->motor_controller.angle_PID;
@@ -352,7 +378,7 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
 
         if (motor->stop_flag == MOTOR_STOP)
         {
-            // 重新允许输出前清除两级 PID 的历史状态。
+            // 重新使能时清除两级 PID 的历史状态。已记零的轴保留零位和停机前的相对目标。
             PIDClear(angle_pid);
             PIDClear(speed_pid);
 
@@ -368,6 +394,7 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
         // 进入这里的只有尚未找到后挡块的 3508。
         if (!side->zero_recorded[i])
         {
+            // 超时后保留累计时间，避免下一周期自动重试。失能或反馈中断后才允许重新搜索。
             if (side->home_elapsed_s[i] >= param->home_timeout_s)
             {
                 DJIMotorStop(motor);
@@ -420,6 +447,7 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
             side->offset_deg[i] = 0.0f;
         }
 
+        // 位置环以多圈角为参考。杆量为零时仍须计算两级 PID，才能保持上次的相对目标。
         DJIMotorSetPIDRef(motor, side->zero_deg[i] + side->offset_deg[i]);
         DJIMotorEnable(motor);
     }
@@ -586,7 +614,7 @@ void ChassisTask(ChassisInstance *chassis)
         LiftTask(chassis, true, cmd.mode == CHASSIS_TRACTION, cmd.lift);
         GuideTask(chassis, true, cmd.guide);
     }
-    // 台阶只接管麦轮、抬升和引导。中档的牵引杆量为零，仍要运行取零或位置保持。
+    // 台阶只接管麦轮、抬升和引导。勾取和牵引仍需保持位置、检测堵转或完成回零。
     SideTask(chassis, true, cmd.side_2006, cmd.side_3508);
     for (unsigned i = 0; i < CORNER_COUNT; ++i)
         DJIMotorEnable(chassis->wheel[i]);
