@@ -19,10 +19,12 @@
 #include "buzzer.h"
 #include "daemon.h"
 #include "motor_task.h"
+#include "referee.h"
 #include "robot.h"
 // module
 #include "dmmotor.h"
 // bsp
+#include "bsp_can.h"
 #include "bsp_init.h"
 
 osThreadId motorTaskHandle;
@@ -63,8 +65,8 @@ __attribute__((noreturn)) void StartMOTORTASK(void const *argument) {
     motor_start = DWT_GetTimeline_ms();
     MotorControlTask();
     motor_dt = DWT_GetTimeline_ms() - motor_start;
-    if (motor_dt > 2) LOGERROR("[freeRTOS] MOTOR Task is being DELAY! dt = [%f]", &motor_dt);
-    osDelay(2);
+    if (motor_dt > 1) LOGERROR("[freeRTOS] MOTOR Task is being DELAY! dt = [%f]", &motor_dt);
+    osDelay(1);
   }
 }
 
@@ -77,6 +79,7 @@ __attribute__((noreturn)) void StartDAEMONTASK(void const *argument) {
     // 100Hz
     daemon_start = DWT_GetTimeline_ms();
     DaemonTask();
+    CANServiceRecover();  // 100Hz 检查 bus-off,恢复 FDCAN
     BuzzerTask();
     daemon_dt = DWT_GetTimeline_ms() - daemon_start;
     if (daemon_dt > 10) LOGERROR("[freeRTOS] Daemon Task is being DELAY! dt = [%f]", &daemon_dt);
@@ -94,6 +97,7 @@ __attribute__((noreturn)) void StartROBOTTASK(void const *argument) {
   for (;;) {
     robot_start = DWT_GetTimeline_ms();
     RobotTask();
+    RefereeTxTask();
     robot_dt = DWT_GetTimeline_ms() - robot_start;
     if (robot_dt > 1) LOGERROR("[freeRTOS] ROBOT core Task is being DELAY! dt = [%f]", &robot_dt);
     osDelay(1);

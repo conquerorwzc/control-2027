@@ -3,6 +3,42 @@
 #include "dji_motor.h"
 #include "dmmotor.h"
 
+// 拨弹盘前馈标定开关。一次只开一个，采集完成后全部注释。
+//   SLOW      ：慢速连发 1001 ms/齿（约 0.52 rad/s），低增益速度环；
+//               分段 FF（低载 1.5、落座区 4.2 N*m）、退弹关闭；采集相位（单发侧）和单发曲线形状。
+//   SINGLE_FF ：复用旧单发标定宏；单发 1000 ms/齿，推进段固定前馈 1.2 N*m，
+//               退弹和连发前馈保持；标定单发曲线。
+//   BURST     ：连发 50 ms/齿（20 Hz）；FF=0、退弹关闭；采集连发曲线和相位（连发侧）。
+// SLOW/BURST 标定期间不要注释已打开的开关；否则退弹会重新启用，打到弹链末端时反转 18° 打断采集。
+// #define SHOOT_LOADER_CALIB_SLOW
+// #define SHOOT_LOADER_CALIB_SINGLE_FF
+// #define SHOOT_LOADER_CALIB_BURST
+
+#if (defined(SHOOT_LOADER_CALIB_SLOW) + defined(SHOOT_LOADER_CALIB_SINGLE_FF) + defined(SHOOT_LOADER_CALIB_BURST)) > 1
+#error "SHOOT_LOADER_CALIB_SLOW / SINGLE_FF / BURST 只能定义一个"
+#endif
+
+// SLOW/BURST：编译期关闭退弹；SLOW 用固定前馈越过落座区，BURST 前馈为 0。
+#if defined(SHOOT_LOADER_CALIB_SLOW) || defined(SHOOT_LOADER_CALIB_BURST)
+#define SHOOT_LOADER_CALIB_JAM_OFF
+#endif
+
+// 标定注入量：每个标定宏只保留自己那一项，避免三份常量同时可见。
+// SLOW 的分段前馈直接写在 LoaderFeedforward 里，不再单列常量。
+// 注意：I_PRELOAD 是积分预置，不是前馈。
+
+#ifdef SHOOT_LOADER_CALIB_SINGLE_FF
+// SINGLE_FF：单发推进段固定前馈。固定值接近实测低载段力矩：
+// 既能越过低力矩蠕动区，又低于 1.5 N*m 退弹阈值，避免前馈本身触发退弹。
+// 总力矩直接读 measure.torque；final_output 已含此值，分析时不要重复叠加。
+#define SHOOT_LOADER_CALIB_SINGLE_FF_NM 1.2f
+#endif
+
+#ifdef SHOOT_LOADER_CALIB_BURST
+// BURST 标定期间预置连发积分，缩短建立时间；只影响均值收敛，不影响纹波形状。
+#define SHOOT_LOADER_CALIB_I_PRELOAD 2.9f
+#endif
+
 typedef enum
 {
     SHOOT_OFF = 0,
@@ -23,11 +59,11 @@ typedef enum
 // 机器人层只填写命令；摩擦轮为转子侧 °/s，拨弹盘为 rad。
 typedef struct
 {
-    Shoot_Mode_e shoot_mode;
-    Friction_Mode_e friction_mode;
-    float friction_speed;
-    Load_Mode_e load_mode;
-    uint32_t load_period_ms; // 单发逐颗调度周期；连发换算为速度；拨弹时须为正值，单位 ms。
+    Shoot_Mode_e shoot_mode;        //发射组件的总使能命令
+    Friction_Mode_e friction_mode;  //摩擦轮的独立开关，shoot_mode同时打开才能运行
+    float friction_speed;           //摩擦电机的目标转速，单位是转子侧 °/s。
+    Load_Mode_e load_mode;          //拨弹盘的工作模式，分为停止、位置步进和连续转动。
+    uint32_t load_period_ms;        //单发逐颗调度周期；连发换算为速度；拨弹时须为正值，单位 ms。
 } Shoot_Ctrl_Cmd_s;
 
 typedef struct

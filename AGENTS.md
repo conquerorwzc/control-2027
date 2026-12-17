@@ -82,4 +82,4 @@ cmake --build build/release
 
 PR 描述包含 **修改内容**（改了什么及原因）、**影响范围**（机器人、模块或硬件）、**验证情况**（构建目标、编译警告及实机测试）。明确列出未执行的检查。合并前核对差异、冲突、必要检查和阻塞审查意见。
 
-[分层审查](.github/workflows/assign-layer-reviewers.yml) 按仓库内非草稿 PR 的改动路径分配标签和审查人。[后台同步](.github/workflows/auto-pull.yml) 仅在推送分支匹配 `AUTO_PULL_BRANCH` 或 `AUTO_PULL_EXTRA_BRANCH` 时更新同名本地分支引用，不会把 `dev` 合入当前分支。[固件构建](.github/workflows/build.yml) 检查两个底盘配置，其他目标仍须单独验证。配置见 [CI 说明](.github/CI_SETUP.md)。
+[分层审查](.github/workflows/assign-layer-reviewers.yml) 在非草稿 PR 的[信号任务](.github/workflows/pr-review-signal.yml)成功后，由默认分支工作流按改动路径分配标签和审查人。[后台同步](.github/workflows/auto-pull.yml) 仅在推送分支匹配 `AUTO_PULL_BRANCH` 或 `AUTO_PULL_EXTRA_BRANCH` 时更新同名本地分支引用，不会把 `dev` 合入当前分支。[固件构建](.github/workflows/build.yml) 检查两个底盘配置，其他目标仍须单独验证。配置见 [CI 说明](.github/CI_SETUP.md)。

@@ -129,8 +129,9 @@ DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config) {
   DMMotorInstance* motor = (DMMotorInstance*)malloc(sizeof(DMMotorInstance));
   memset(motor, 0, sizeof(DMMotorInstance));
   motor->motor_type = config->motor_type;
-  motor->tx_period_ms = 1;
   motor->motor_settings = config->controller_setting_init_config;
+  // 0 表示默认 1 ms；同总线多台 DM 电机时可用 2 ms 降负载。
+  motor->tx_period_ms = (config->tx_period_ms == 0U) ? 1U : config->tx_period_ms;
 
   PIDInit(&motor->motor_controller.current_PID, &config->controller_param_init_config.current_PID);
   PIDInit(&motor->motor_controller.speed_PID, &config->controller_param_init_config.speed_PID);

@@ -2,79 +2,51 @@
 
 <p align='right'>neozng1@hnu.edu.cn</p>
 
-> TODO: 增加发送队列以解决短时间内调用`USARTSend()`发生丢包的问题,目前仅支持DMA。还需要提供阻塞和IT模式以供选择，参考bspiic和spi进行实现。
-> 可以直接在发送函数的参数列表添加发送模式选择,或增加instance成员变量,并提供设置模式接口,两者各有优劣
+[头文件](bsp_usart.h) 定义了注册参数、串口实例和发送接口。[实现文件](bsp_usart.c) 处理 DMA、空闲中断和 HAL 回调。
 
-## 使用说明
+## 注册和接收
 
-若你需要构建新的基于串口的module，首先需要拥有一个`usart_instance`的指针用于操作串口对象。
-
-需要在串口实例下设定接收的数据包的长度，实例对应的串口硬件（通过`UART_HandleTypeDef`指定，如`&huart1`），解析接收数据对应的回调函数这三个参数。然后，调用`USARTRegister()`并传入配置好的`usart_instance`指针即可。
-
-若要发送数据，调用`USARTSend()`。注意buffsize务必小于你创建的buff的大小，否则造成指针越界后果未知。
-
-串口硬件收到数据时，会将其存入`usart_instance.recv_buff[]`中，当收到完整一包数据，会调用设定的回调函数`module_callback`（即你注册时提供的解析函数）。在此函数中，你可以通过`usart_instance.recv_buff[]`访问串口收到的数据。
-
-## 代码结构
-
-.h文件内包括了外部接口和类型定义,以及模块对应的宏。c文件内为私有函数和外部接口的定义。
-
-## 类型定义
+每个模块保存 `USARTRegister()` 返回的 `USARTInstance *`。用 `USART_Init_Config_s` 指定 UART 句柄、接收容量和回调。一个 UART 只能注册一次，当前 `DEVICE_USART_CNT` 为 3。
 
 ```c
-#define DEVICE_USART_CNT 3     // C板至多分配3个串口
-#define USART_RXBUFF_LIMIT 128 // if your protocol needs bigger buff, modify here
+static USARTInstance *port;
 
-typedef void (*usart_module_callback)();
-
-/* usart_instance struct,each app would have one instance */
-typedef struct
+static void OnReceive(void)
 {
-    uint8_t recv_buff[USART_RXBUFF_LIMIT]; // 预先定义的最大buff大小,如果太小请修改USART_RXBUFF_LIMIT
-    uint8_t recv_buff_size;                // 模块接收一包数据的大小
-    UART_HandleTypeDef *usart_handle;      // 实例对应的usart_handle
-    usart_module_callback module_callback; // 解析收到的数据的回调函数
-} usart_instance;
+    // ParseBytes 必须在回调结束前消费或复制这些数据。
+    if (port != NULL)
+        ParseBytes(port->recv_buff, port->recv_len);
+}
+
+void RegisterPort(UART_HandleTypeDef *uart)
+{
+    USART_Init_Config_s config = {
+        .usart_handle = uart,
+        .recv_buff_size = 128,
+        .module_callback = OnReceive,
+    };
+    port = USARTRegister(&config);
+}
 ```
 
-- `DEVICE_USART_CNT`是开发板上可用的串口数量。
+- `recv_buff` 的物理容量是 256 字节。注册参数 `recv_buff_size` 是 `uint8_t`，最大可填 255。
+- `USARTServiceInit()` 开启 DMA 接收并关闭半传输中断。空闲中断或 DMA 收满时，`HAL_UARTEx_RxEventCallback()` 在调用模块回调前将本次有效字节数写入 `recv_len`。
+- 一次回调可能只收到部分帧，也可能含有多帧。回调返回后 BSP 清空本次数据并重新开启接收。模块自行保存残包，例如 [裁判系统的 JudgeReadData](../../Modules/referee/referee.c)。
+- `HAL_UART_ErrorCallback()` 按 UART 句柄查找实例并重启接收。
 
-- `USART_RXBUFF_LIMIT`是串口单次接收的数据长度上限，暂时设为128，如果需要更大的buffer容量，修改该值。
-
-- `usart_module_callback()`是模块提供给串口接收中断回调函数使用的协议解析函数指针。对于每个需要串口的模块，需要定义一个这样的函数用于解包数据。
-
-- 每定义一个`usart_instance`，就代表一个串口的**实例**（对象）。一个串口实例内有接收buffer，单个数据包的大小，该串口对应的`HAL handle`（代表其使用的串口硬件具体是哪一个）以及用于解包数据的回调函数。
-
-
-## 外部接口
+## 发送
 
 ```c
-void USARTRegister(usart_instance *_instance);
-void USARTSend(usart_instance *_instance, uint8_t *send_buf, uint16_t send_size);
+HAL_StatusTypeDef USARTSend(USARTInstance *instance, uint8_t *buf, uint16_t size, USART_TRANSFER_MODE mode);
+uint8_t USARTIsReady(USARTInstance *instance);
 ```
 
-- `USARTRegister`是用于初始化串口对象的接口，module层的模块对象（也应当为一个结构体）内要包含一个`usart_instance`。
+`size` 以字节为单位，不能超过有效数据长度。BSP 直接返回 HAL 的调用结果，不自行排队。
 
-  **在调用该函数之前，需要先对其成员变量`*usart_handle`,`module_callback()`以及`recv_buff_size`进行赋值。**
+| 模式 | HAL_OK 的含义 |
+| --- | --- |
+| `USART_TRANSFER_BLOCKING` | 阻塞发送完成，超时参数为 100 ms |
+| `USART_TRANSFER_IT` | 中断发送已启动 |
+| `USART_TRANSFER_DMA` | DMA 发送已启动 |
 
-- `USARTSend()`是通过模块通过其拥有的串口对象发送数据的接口，调用时传入的参数为串口实例指针，发送缓存以及此次要发送的数据长度（8-bit\*n)。
-
-## 私有函数和变量
-
-在.c文件内设为static的函数和变量
-
-```c
-static usart_instance *instance[DEVICE_USART_CNT];
-```
-
-这是bsp层管理所有串口实例的入口。
-
-```c
-static void USARTServiceInit(usart_instance *_instance)
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
-```
-
-- `USARTServiceInit()`会被`USARTRegister()`调用，开启接收中断
-
-- `HAL_UARTEx_RxEventCallback()`和`HAL_UART_ErrorCallback()`都是对HAL的回调函数的重定义（原本的callback是`__week`修饰的弱定义），前者在发生**IDLE中断**或**单次DMA传输中断**后会被调用（说明收到了完整的一包数据），随后在里面根据中断来源，调用拥有产生了该中断的模块的协议解析函数进行数据解包；后者在串口传输出错的时候会被调用，重新开启接收。
+`USARTIsReady()` 只查询当前发送状态。使用 IT 或 DMA 时，确认就绪后再写共享发送缓冲区，实际是否启动以 `USARTSend()` 的返回值为准。`HAL_BUSY` 时本次数据没有提交，模块自行决定保留或丢弃。异步发送完成前，不得修改、释放或复用发送缓冲区。

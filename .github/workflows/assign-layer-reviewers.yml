@@ -1,22 +1,26 @@
 name: Assign layer reviewers
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [PR review signal]
+    types: [completed]
 
-permissions:
-  contents: read
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   assign-reviewers:
-    name: Detect changed layers and request reviews
-    runs-on: ubuntu-latest
     if: >-
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/pr-review-signal.yml' &&
+      github.event.workflow_run.repository.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: review-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     env:
       BSP_REVIEWERS: ${{ vars.BSP_REVIEWERS }}
       BSP_TEAM_REVIEWERS: ${{ vars.BSP_TEAM_REVIEWERS }}
@@ -31,133 +35,118 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const pull_number = context.payload.pull_request.number;
-            const author = context.payload.pull_request.user.login.toLowerCase();
+            // Trust GitHub's run metadata only. Never load PR code, artifacts or caches.
+            const {owner, repo} = context.repo;
+            const run = context.payload.workflow_run;
+            if (!run.head_repository?.id || !run.head_branch || !run.head_sha) return;
+            const matchesRun = pr =>
+              pr.head.repo?.id === run.head_repository.id &&
+              pr.head.ref === run.head_branch && pr.head.sha === run.head_sha &&
+              pr.base.repo.id === context.payload.repository.id;
 
-            const files = await github.paginate(
-              github.rest.pulls.listFiles,
-              { owner, repo, pull_number, per_page: 100 }
-            );
+            // Fork runs can have an empty pull_requests array.
+            let candidates = run.pull_requests || [];
+            if (!candidates.length) {
+              const open = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', per_page: 100,
+              });
+              candidates = open.filter(matchesRun);
+            }
+            if (candidates.length !== 1 || !Number.isSafeInteger(candidates[0].number)) {
+              core.notice('Cannot identify a unique PR for this run. Skipping assignment.');
+              return;
+            }
+            const pull_number = candidates[0].number;
+            const params = {owner, repo, pull_number};
+            const current = async () => {
+              const {data: pr} = await github.rest.pulls.get(params);
+              return pr.state === 'open' && !pr.draft && matchesRun(pr) ? pr : null;
+            };
+            const pr = await current();
+            if (!pr) return;
 
-            const managedLayers = [
-              {
-                name: 'bsp',
-                label: 'area:bsp',
-                color: '1D76DB',
-                matches: (path) => path.toLowerCase().startsWith('bsp/'),
-                users: process.env.BSP_REVIEWERS,
-                teams: process.env.BSP_TEAM_REVIEWERS,
-              },
-              {
-                name: 'modules',
-                label: 'area:modules',
-                color: '5319E7',
-                matches: (path) => path.toLowerCase().startsWith('modules/'),
-                users: process.env.MODULES_REVIEWERS,
-                teams: process.env.MODULES_TEAM_REVIEWERS,
-              },
-              {
-                name: 'userapp',
-                label: 'area:userapp',
-                color: '0E8A16',
-                matches: (path) => path.toLowerCase().startsWith('userapp/'),
-                users: process.env.USERAPP_REVIEWERS,
-                teams: process.env.USERAPP_TEAM_REVIEWERS,
-              },
-            ];
-
+            const files = await github.paginate(github.rest.pulls.listFiles, {...params, per_page: 100});
+            if (files.length !== pr.changed_files) {
+              core.setFailed('Incomplete PR file list. Leaving labels and requests unchanged.');
+              return;
+            }
             const layers = [
-              ...managedLayers,
-              {
-                name: 'other',
-                label: 'area:other',
-                color: 'FBCA04',
-                matches: (path) => !managedLayers.some((layer) => layer.matches(path)),
-                users: process.env.OTHER_REVIEWERS,
-                teams: process.env.OTHER_TEAM_REVIEWERS,
-              },
+              ['bsp', '1D76DB'],
+              ['modules', '5319E7'],
+              ['userapp', '0E8A16'],
+              ['other', 'FBCA04'],
             ];
+            const changed = new Set(files.map(({filename}) => {
+              const dir = filename.split('/')[0].toLowerCase();
+              return filename.includes('/') && layers.some(([name]) => dir === name) ? dir : 'other';
+            }));
 
-            const parseList = (value) => (value || '')
-              .split(',')
-              .map((item) => item.trim())
-              .filter(Boolean);
-
-            const changedLayers = layers.filter((layer) =>
-              files.some((file) => layer.matches(file.filename))
-            );
-
-            for (const layer of changedLayers) {
-              try {
-                await github.rest.issues.getLabel({ owner, repo, name: layer.label });
-              } catch (error) {
-                if (error.status !== 404) throw error;
-                await github.rest.issues.createLabel({
-                  owner,
-                  repo,
-                  name: layer.label,
-                  color: layer.color,
-                  description: `Changes in the ${layer.name} layer`,
-                });
+            const configured = key => (process.env[key] || '').toLowerCase()
+              .split(',').map(value => value.trim()).filter(Boolean);
+            const desired = new Set();
+            const managed = new Set();
+            for (const [name] of layers) {
+              const prefix = name.toUpperCase();
+              const users = configured(prefix + '_REVIEWERS');
+              const teams = configured(prefix + '_TEAM_REVIEWERS').map(slug => 'team/' + slug);
+              for (const id of [...users, ...teams]) {
+                managed.add(id);
+                if (changed.has(name)) desired.add(id);
               }
             }
+            desired.delete(pr.user.login.toLowerCase());
 
-            const changedLabelNames = new Set(
-              changedLayers.map((layer) => layer.label)
-            );
-            for (const layer of layers.filter((item) => !changedLabelNames.has(item.label))) {
-              try {
-                await github.rest.issues.removeLabel({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  name: layer.label,
-                });
-              } catch (error) {
-                if (error.status !== 404) throw error;
+            const issue = {owner, repo, issue_number: pull_number};
+            const pendingFor = pr => [
+              ...(pr.requested_reviewers || []).map(user => user.login.toLowerCase()),
+              ...(pr.requested_teams || []).map(team => 'team/' + team.slug.toLowerCase()),
+            ];
+            const timeline = await github.paginate(github.rest.issues.listEventsForTimeline,
+              {...issue, per_page: 100});
+            const requestedBy = new Map();
+            const reviewed = new Set();
+            for (const event of timeline) {
+              if (event.event === 'reviewed' && event.user && event.state !== 'dismissed') {
+                reviewed.add(event.user.login.toLowerCase());
+              }
+              if (event.event !== 'review_requested') continue;
+              const id = event.requested_reviewer?.login || (event.requested_team && 'team/' + event.requested_team.slug);
+              if (id) requestedBy.set(id.toLowerCase(), event.actor?.login);
+            }
+            // Keep manual requests, unrelated reviewers and submitted reviews.
+            // Recheck before writing if a push or retarget happened during pagination.
+            const latest = await current();
+            if (!latest || latest.base.sha !== pr.base.sha || latest.base.ref !== pr.base.ref) return;
+            const pending = pendingFor(latest);
+            const remove = pending.filter(id => managed.has(id) && !desired.has(id) &&
+              requestedBy.get(id) === 'github-actions[bot]');
+            const add = [...desired].filter(id => !pending.includes(id) && !reviewed.has(id));
+            const request = ids => ({
+              ...params,
+              reviewers: ids.filter(id => !id.startsWith('team/')),
+              team_reviewers: ids.filter(id => id.startsWith('team/')).map(id => id.slice(5)),
+            });
+
+            const labels = new Set(latest.labels.map(label => label.name));
+            const missing = [];
+            for (const [name, color] of layers) {
+              const label = 'area:' + name;
+              if (labels.has(label) && !changed.has(name)) {
+                await github.rest.issues.removeLabel({...issue, name: label});
+              }
+              if (!labels.has(label) && changed.has(name)) {
+                try {
+                  await github.rest.issues.getLabel({owner, repo, name: label});
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                  await github.rest.issues.createLabel({owner, repo, name: label, color});
+                }
+                missing.push(label);
               }
             }
-
-            if (changedLayers.length === 0) {
-              core.notice('No changed files were classified.');
-              return;
-            }
-
-            await github.rest.issues.addLabels({
-              owner,
-              repo,
-              issue_number: pull_number,
-              labels: changedLayers.map((layer) => layer.label),
-            });
-
-            const reviewers = [...new Set(
-              changedLayers.flatMap((layer) => parseList(layer.users))
-            )].filter((login) => login.toLowerCase() !== author);
-
-            const team_reviewers = [...new Set(
-              changedLayers.flatMap((layer) => parseList(layer.teams))
-            )];
-
-            core.summary
-              .addHeading('Changed code layers')
-              .addList(changedLayers.map((layer) => layer.name))
-              .addHeading('Requested reviewers')
-              .addRaw(reviewers.join(', ') || 'No individual reviewers configured')
-              .addHeading('Requested teams')
-              .addRaw(team_reviewers.join(', ') || 'No team reviewers configured');
-            await core.summary.write();
-
-            if (reviewers.length === 0 && team_reviewers.length === 0) {
-              core.warning('No reviewers remain after excluding the PR author.');
-              return;
-            }
-
-            await github.rest.pulls.requestReviewers({
-              owner,
-              repo,
-              pull_number,
-              reviewers,
-              team_reviewers,
-            });
+            if (missing.length) await github.rest.issues.addLabels({...issue, labels: missing});
+            if (add.length) await github.rest.pulls.requestReviewers(request(add));
+            if (remove.length) await github.rest.pulls.removeRequestedReviewers(request(remove));
+            await core.summary.addHeading('PR #' + pull_number)
+              .addList([...changed]).addRaw('Requested: ' + (add.join(', ') || 'none'))
+              .addBreak().addRaw('Removed: ' + (remove.join(', ') || 'none')).write();

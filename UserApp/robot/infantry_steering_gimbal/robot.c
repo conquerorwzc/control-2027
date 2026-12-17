@@ -1,427 +1,560 @@
 #include "robot.h"
 
-#include "components/gimbal/gimbal_steering_infantry/gimbal.h"
+#include <math.h>
+
+#include "bsp_dwt.h"
+#include "board_protocol.h"
+#include "daemon.h"
 #include "general_def.h"
-#include "master_process.h"
 #include "robot_config.h"
 #include "user_lib.h"
+#include "vofa.h"
 
-static RobotInstance *robot;
-Int16ToBytes transmit_data;
 
-/* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
-static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
-static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
-static Shoot_Ctrl_Cmd_s *shoot_ctrl_cmd;
-Vision_Receive_s* vision_recv_data;
-static RC_ctrl_t *rc_data;
-static RC_ctrl_t *rc_data_last;  // 遥控器数据,初始化时返回
+static RobotInstance robot_instance;
+static RobotInstance *robot = &robot_instance;
 
-CANCommInstance* can_comm_instance = NULL;
+CANCommInstance *can_comm_instance = NULL;
+// 角度高速报文（大 Yaw 角 + 小 Yaw 偏角），500 Hz 独立发送。
+CANCommInstance *angle_comm_instance = NULL;
+// 底盘 -> 云台 的反向报文，CANCommGet() 拿到后一直有效。
+static const ChassisToGimbal_s *chassis_rx = NULL;
+static Int16ToBytes transmit_data;
+// 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
+static Vision_Receive_s *vision_recv_data = NULL;
 
-/* Intermediate variables calculated by private functions */
-static float trigger_time = 0;  // 触发时间
-static float x_speed_time=0;  //x方向加速触发时间
-static float y_speed_time=0;  //y方向加速触发时间
-static float vx_initial;   //x轴输入控制量
-static float vy_initial;   //y轴输入控制量
-static float angle;
-// static  DJIMotorInstance* debug_motor;
-
-/**
- * @brief 根据gimbal app传回的当前电机角度计算和零位的误差
- *        单圈绝对角度的范围是0~360,说明文档中有图示
- *
- */
-uint8_t has_non_zero_data(const Vision_Receive_s* data) {
-  // 空指针检查
-  if (data == NULL) {
-    return 0;  // 或根据需求返回错误码
-  }
-
-  // 简化逻辑：只要任意字段非零，返回1；否则返回0
-  return (data->gimbal_receive.pitch != 0) ||
-         (data->gimbal_receive.yaw != 0) ||
-         (data->shoot_receive.fire_flag != 0);
+/* 视觉目标是否有效：任一字段非零即认为有目标。
+ * 上位机丢目标时应主动发全零帧——recv_data 在帧之间保持旧值，模块里没有超时清零。 */
+static uint8_t HasVisionTarget(const Vision_Receive_s *data)
+{
+    if (data == NULL)
+        return 0;
+    return (data->gimbal_receive.pitch != 0) || (data->gimbal_receive.yaw != 0) ||
+           (data->shoot_receive.fire_flag != 0);
 }
-static void CalcOffsetAngle() {
-  angle = (uint16_t)robot->gimbal->yaw_motor->measure.angle_single_round;
-  float delta =YAW_ALIGN_ANGLE - angle;
-  chassis_ctrl_cmd->offset_angle = delta;
 
-  if (chassis_ctrl_cmd->offset_angle > 180.0f) {
-    chassis_ctrl_cmd->offset_angle -= 360.0f;
-  } else if (chassis_ctrl_cmd->offset_angle <= -180.0f) {
-    chassis_ctrl_cmd->offset_angle += 360.0f;
-  }
+// 左拨杆短按单发、长按连发：沿用 gimbal_test 等旧机器人的 trigger_time 思路，阈值 0.5 s。
+// shoot_dm_single 收到 LOAD_STOP 会立即停机，所以松手后继续保持单发命令 800 ms，
+// 保证这一颗推完；保持时间小于单发周期 1000 ms，不会自动补第二颗。
+static const float kLoaderBurstHoldMs = 500.0f;
+static const float kLoaderSingleHoldMs = 800.0f;
+static float loader_up_start_ms;
+static float loader_single_hold_until_ms;
+static uint8_t loader_left_up_last;
+
+// 失能/急停后清除计时，重新按上时视为新的短按。
+static void ResetLoaderTrigger(float now_ms)
+{
+    loader_left_up_last = 0;
+    loader_up_start_ms = now_ms;
+    loader_single_hold_until_ms = now_ms;
 }
-/**
- * @brief 控制输入为遥控器(调试时)的模式和控制量设置
- *
- */
-static void RemoteControlSet() {
-  // 右[中]，云台
-  if (switch_is_mid(rc_data[TEMP].rc.switch_right))
-  {
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    if (abs(rc_data[TEMP].rc.dial) > 20) {
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-    } else
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
-  }
-  // 右[上]，超电，保持底盘跟随云台
-  else if (switch_is_up(rc_data[TEMP].rc.switch_right)) {
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    if (abs(rc_data[TEMP].rc.dial) > 20) {
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-    } else
-      chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
-  }
-  // 左[中],云台启动，摩擦轮启动，拨弹盘启动，准备射击
-  if (switch_is_mid(rc_data[TEMP].rc.switch_left)) {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    // 待添加,视觉会发来和目标的误差,同样将其转化为total angle的增量进行控制
-    // ...
-  }
-  else if (switch_is_up(rc_data[TEMP].rc.switch_left))  // 开火，发射，根据时间判断单发或者连发
-  {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_ON;
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-    shoot_ctrl_cmd->friction_mode = FRICTION_ON;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    if (switch_is_mid(rc_data_last[TEMP].rc.switch_left)) {
-      trigger_time = DWT_GetTimeline_s();
+
+// 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
+// DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
+static float Delta_Yaw(const GimbalInstance *gimbal_ins)
+{
+    const float small_yaw_rad = gimbal_ins->small_yaw_motor->measure.total_angle;
+    const float center_rad = gimbal_ins->big_yaw_virtual_imu.config.small_yaw_center_rad;
+    return (small_yaw_rad - center_rad) * RAD_2_DEGREE;
+}
+
+/* ---- 大 Pitch 折叠流程 ----
+ * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。大小 Pitch 同时动作：
+ *   竖 -> 平：① 小 Pitch -> 让位角 与 大 Pitch 折下 同时开始
+ *              ② 大 Pitch 到位后，小 Pitch -> 0
+ *   平 -> 竖：① 小 Pitch -> 让位角 与 大 Pitch 抬起 同时开始
+ *              ② 小 Pitch -> 0
+ * kFoldBigDelayMs 可给大 Pitch 加一点延迟（默认 0 = 完全同时）。
+ * 折叠期间 pitch_hold_active = 1，禁止 HoldPitchTargetLevel() 把目标改成 0。
+ * 大 Pitch 超时未到位则结束流程、保持当前姿态。 */
+typedef enum {
+    FOLD_IDLE = 0,     // 稳定姿态，由 fold_pose 记录
+    FOLD_DOWN,         // 竖->平：大 Pitch 折下 + 小 Pitch 同时到让位角
+    FOLD_DOWN_LOWER,   // 竖->平：小 Pitch 回 0
+    FOLD_UP,           // 平->竖：大 Pitch 抬起 + 小 Pitch 同时到让位角
+    FOLD_UP_LOWER,     // 平->竖：小 Pitch 回 0
+} FoldState_e;
+
+static FoldState_e fold_state = FOLD_IDLE;
+static Gimbal_Big_Pitch_Pose_e fold_pose = GIMBAL_BIG_PITCH_VERTICAL;  // 当前稳定姿态
+static float fold_stage_start_ms;
+// 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
+// 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
+static uint8_t aim_small_settled;
+
+static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
+static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
+static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
+static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
+static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让位动作的延迟，0 = 完全同时
+static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
+static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
+
+// 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
+static uint8_t SmallPitchReady(void)
+{
+    const GimbalInstance *gimbal = robot->gimbal;
+    const INS_t *imu = gimbal->gimbal_IMU_data;
+    const DMMotorInstance *motor = gimbal->small_pitch_motor;
+    if (imu == NULL || !imu->init || motor == NULL || !DaemonIsOnline(motor->daemon) ||
+        !(motor->dt > 0.0f) || gimbal->small_pitch_hard_fault != AXIS_LIMIT_OK)
+        return 0;
+    return 1;
+}
+
+// 枪口 IMU 俯仰接近 target_deg，且基本静止。
+static uint8_t SmallPitchNearDeg(float target_deg)
+{
+    if (!SmallPitchReady())
+        return 0;
+    const INS_t *imu = robot->gimbal->gimbal_IMU_data;
+    return fabsf(imu->PitchTotalAngle - target_deg) <= kSmallPitchLevelTolDeg &&
+           fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
+}
+
+// 大 Pitch 实测接近给定编码器目标。
+static uint8_t BigPitchNearTarget(float target)
+{
+    const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
+    if (motor == NULL || !(motor->dt > 0.0f))
+        return 0;
+    return fabsf(motor->measure.total_angle - target) <= kFoldBigTolRad;
+}
+
+// 折叠过程中大 Pitch 走位置环：竖直目标是 UP_ANGLE，水平目标是 DOWN_ANGLE。
+// 竖直折叠必须用它判断到位；BigPitchNear(VERTICAL) 判断的是纯力矩靠位 STOP_ANGLE，
+// 位置环停在 UP_ANGLE 时与 STOP_ANGLE 相差超过容差，会导致折上永远超时。
+static uint8_t BigPitchFoldNear(Gimbal_Big_Pitch_Pose_e pose)
+{
+    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE);
+}
+
+// 稳定态到位判断：竖直用纯力矩靠位，水平用 DOWN_ANGLE。
+static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
+{
+    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? BIG_PITCH_STOP_ANGLE : DOWN_ANGLE);
+}
+
+// 失能期间大 Pitch 零力矩，姿态可能已经被重力或手动改变；用实测重新同步折叠状态机的
+// “当前稳定姿态”。否则重新使能后 fold_pose 过期，中档会误判“已经竖直”而跳过让位动作。
+static void SyncFoldPoseFromMeasurement(void)
+{
+    const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
+    if (motor == NULL || !(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return;
+    const float mid_rad = 0.5f * (UP_ANGLE + DOWN_ANGLE);
+    fold_pose = motor->measure.total_angle < mid_rad ? GIMBAL_BIG_PITCH_VERTICAL
+                                                     : GIMBAL_BIG_PITCH_HORIZONTAL;
+}
+
+// 失能态统一复位：停止折叠流程，并用实测姿态重同步 fold_pose。
+static void ResetFoldWhenDisabled(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    fold_state = FOLD_IDLE;
+    gimbal_cmd->pitch_hold_active = 0;
+    aim_small_settled = 0;  // 失能后重新使能，自瞄要重新等小 Pitch 到位
+    SyncFoldPoseFromMeasurement();
+}
+
+// 当前折叠序列要去的姿态（只在折叠中使用）。
+static Gimbal_Big_Pitch_Pose_e FoldHeadingPose(void)
+{
+    return (fold_state == FOLD_DOWN || fold_state == FOLD_DOWN_LOWER) ? GIMBAL_BIG_PITCH_HORIZONTAL
+                                                                     : GIMBAL_BIG_PITCH_VERTICAL;
+}
+
+// 每周期调用：want 是拨杆要求的姿态。IDLE 且与 fold_pose 不一致时启动同时折叠。
+static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e want)
+{
+    const float now_ms = DWT_GetTimeline_ms();
+
+    if (fold_state == FOLD_IDLE) {
+        if (want != fold_pose) {
+            fold_state = (want == GIMBAL_BIG_PITCH_HORIZONTAL) ? FOLD_DOWN : FOLD_UP;
+            fold_stage_start_ms = now_ms;
+        } else {
+            gimbal_cmd->big_pitch_pose = fold_pose;
+            gimbal_cmd->pitch_hold_active = 0;
+            return;
+        }
+    } else if (want != FoldHeadingPose() && (fold_state == FOLD_DOWN || fold_state == FOLD_UP)) {
+        // 折叠途中拨回：取消，回到原姿态。
+        fold_state = FOLD_IDLE;
+        gimbal_cmd->big_pitch_pose = fold_pose;
+        gimbal_cmd->pitch = 0.0f;
+        gimbal_cmd->pitch_hold_active = 0;
+        return;
     }
-    if (DWT_GetTimeline_s() - trigger_time > 1.0f) {
-      shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-    } else {
-      shoot_ctrl_cmd->load_mode = LOAD_1_BULLET;
+
+    gimbal_cmd->pitch_hold_active = 1;
+    gimbal_cmd->burst_feedforward_enabled = 0;  // 折叠期间取消连发前馈，避免把小 Pitch 顶开
+
+    switch (fold_state) {
+    case FOLD_DOWN:
+    case FOLD_UP: {
+        // 小 Pitch 立即抬到让位角；大 Pitch 在延迟后开始折，两者基本同时。
+        gimbal_cmd->pitch = kFoldLiftDeg;
+        const uint8_t big_delay_ok = (now_ms - fold_stage_start_ms) >= (float)kFoldBigDelayMs;
+        gimbal_cmd->big_pitch_pose = big_delay_ok ? FoldHeadingPose() : fold_pose;
+
+        if (big_delay_ok && BigPitchFoldNear(FoldHeadingPose())) {
+            fold_pose = FoldHeadingPose();
+            fold_state = (fold_state == FOLD_DOWN) ? FOLD_DOWN_LOWER : FOLD_UP_LOWER;
+            fold_stage_start_ms = now_ms;
+        } else if ((now_ms - fold_stage_start_ms) > (float)kFoldBigTimeoutMs) {
+            // 大 Pitch 没到位：结束流程，保持当前姿态。
+            fold_state = FOLD_IDLE;
+            gimbal_cmd->pitch_hold_active = 0;
+        }
+        break;
     }
-  }
-  // 云台使能,或视觉未识别到目标,纯遥控器拨杆控制
-  if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_ON) {  // 按照摇杆的输出大小进行角度增量,增益系数需调整
-    gimbal_ctrl_cmd->yaw += -0.0016f * (float)rc_data[TEMP].rc.rocker_r_;
-    gimbal_ctrl_cmd->pitch -= 0.0006f * (float)rc_data[TEMP].rc.rocker_r1;
-  }
 
-  // 云台PITCH轴软件限位 todo:没在云台有点不好
-  if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
-  } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
-  }
+    case FOLD_DOWN_LOWER:
+    case FOLD_UP_LOWER:
+        gimbal_cmd->big_pitch_pose = FoldHeadingPose();
+        gimbal_cmd->pitch = 0.0f;
+        if (SmallPitchNearDeg(0.0f) || (now_ms - fold_stage_start_ms) > (float)kFoldLowerTimeoutMs) {
+            fold_state = FOLD_IDLE;
+            gimbal_cmd->pitch = 0.0f;
+            gimbal_cmd->pitch_hold_active = 0;
+        }
+        break;
 
-  // 底盘参数,系数需要调整
-  chassis_ctrl_cmd->vx = 60.0f * (float)rc_data[TEMP].rc.rocker_l_;  // l_水平方向
-  chassis_ctrl_cmd->vy = 60.0f * (float)rc_data[TEMP].rc.rocker_l1;  // l1竖直方向
-  if (chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE) {
-    chassis_ctrl_cmd->wz =
-        5.0f * (float)rc_data[TEMP].rc.dial;  // 小陀螺模式下的旋转分量，如果是跟随，则在底盘任务中计算旋转分量
-  }
-  if (chassis_ctrl_cmd->chassis_mode == CHASSIS_FOLLOW) {
-    chassis_ctrl_cmd->wz =(15.0f) *(float)rc_data[TEMP].rc.rocker_r_;  // 主动跟随量，todo：但是感觉一个变量拆成两段写好像有点抽象，这里有一段，chassis还有另一段
-  }
-
-  // 射频控制,固定每秒1发,后续可以根据左侧拨轮的值大小切换射频,
-  shoot_ctrl_cmd->shoot_rate = 8;
-
-  *rc_data_last = *rc_data;
-}
-
-static void MouseKeySet() {
-  vy_initial += (float)((rc_data[TEMP].key[KEY_PRESS].w) - rc_data[TEMP].key[KEY_PRESS].s) *
-                (float)chassis_ctrl_cmd->chassis_speed_buff;
-  vx_initial += (float)(rc_data[TEMP].key[KEY_PRESS].a - rc_data[TEMP].key[KEY_PRESS].d) *
-                (float)-chassis_ctrl_cmd->chassis_speed_buff;
-  // 缓加速
-  if (abs(vx_initial)<=10000) {
-    x_speed_time=DWT_GetTimeline_s();
-    chassis_ctrl_cmd->vx=vx_initial;
-  }//速度绝对值在10000以下输出控制量=输入控制量
-  if (vx_initial > 10000&&chassis_ctrl_cmd->vx<= 60.0f * (float)rc_data[TEMP].rc.rocker_l_ ) {
-    chassis_ctrl_cmd->vx=10000+(DWT_GetTimeline_s()-x_speed_time)*10000;
-  }
-  if (vx_initial < -10000&&chassis_ctrl_cmd->vx>= 60.0f * (float)rc_data[TEMP].rc.rocker_l_) {
-    chassis_ctrl_cmd->vx=-10000-(DWT_GetTimeline_s()-x_speed_time)*10000;
-  }//速度绝对值在10000以上输出控制量=10000+10000t(s)
-  if (abs(vy_initial)<=10000) {
-    y_speed_time=DWT_GetTimeline_s();
-    chassis_ctrl_cmd->vy=vy_initial;
-  }//速度绝对值在10000以下输出控制量=输入控制量
-  if (vy_initial > 10000&&chassis_ctrl_cmd->vy<= 60.0f * (float)rc_data[TEMP].rc.rocker_l1 ) {
-    chassis_ctrl_cmd->vy=10000+(DWT_GetTimeline_s()-y_speed_time)*10000;
-  }
-  if (vy_initial < -10000&&chassis_ctrl_cmd->vy>= 60.0f * (float)rc_data[TEMP].rc.rocker_l1) {
-    chassis_ctrl_cmd->vy=-10000-(DWT_GetTimeline_s()-y_speed_time)*10000;
-  }//速度绝对值在10000以上输出控制量=10000+10000t(s)
-
-if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_ON)
-  {
-    gimbal_ctrl_cmd->yaw += (float)rc_data[TEMP].mouse.x * 0.007f;  // 横向灵敏度调节
-    gimbal_ctrl_cmd->pitch -= (float)rc_data[TEMP].mouse.y * 0.003f; // 纵向灵敏度调节 (负号反转Y轴)
-  }
-  switch (rc_data[TEMP].key_count[KEY_PRESS][Key_Z] % 3)  // Z键设置弹速
-  {
-    case 0:
-      shoot_ctrl_cmd->bullet_speed = 15;
-      break;
-    case 1:
-      shoot_ctrl_cmd->bullet_speed = 18;
-      break;
     default:
-      shoot_ctrl_cmd->bullet_speed = 30;
-      break;
-  }
-  switch (rc_data[TEMP].mouse.press_r % 2) {  //右键进入自瞄预备模式
-  case 1:
-      if (has_non_zero_data(vision_recv_data)==1){
-        gimbal_ctrl_cmd->gimbal_mode=GIMBAL_VISION;    // 右键自瞄开启
-        gimbal_ctrl_cmd->yaw=vision_recv_data->gimbal_receive.yaw;
-        gimbal_ctrl_cmd->pitch=vision_recv_data->gimbal_receive.pitch;
-        //shoot_ctrl_cmd->load_mode=vision_recv_data->shoot_receive.fire_flag;
-      }
-      else
-        gimbal_ctrl_cmd->gimbal_mode=GIMBAL_ON;      //人工操控模式
-      break;
-  default:
-      break;
-  }
-  switch (rc_data[TEMP].mouse.press_l % 2)        // 左键发射
-  {
-  case 0:
-      if (!switch_is_down(rc_data[TEMP].rc.switch_left))
-      {
-        shoot_ctrl_cmd->load_mode=LOAD_STOP;
-        trigger_time = DWT_GetTimeline_s();
-      }
-      break;
-  default:
-    switch (rc_data[TEMP].key_count[KEY_PRESS][Key_E] % 2)  // E键设置发射模式
+        break;
+    }
+}
+
+static void RemoteControlSet(void)
+{
+    Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
+    Shoot_Ctrl_Cmd_s *shoot_cmd = &robot->shoot->shoot_ctrl_cmd;
+    const float now_ms = DWT_GetTimeline_ms();
+    *shoot_cmd = (Shoot_Ctrl_Cmd_s){0};
+
+    robot->robot_mode = ROBOT_POWER_OFF;
+    gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+    gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
+    gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；稳定状态会切硬 PID
+    // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
+    gimbal_cmd->yaw_vel_ff = 0.0f;
+    gimbal_cmd->pitch_vel_ff = 0.0f;
+    gimbal_cmd->yaw_acc_ff = 0.0f;
+    gimbal_cmd->pitch_acc_ff = 0.0f;
+    VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
+    if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
-      case 0:                                              //单发+长按连发
-        if (shoot_ctrl_cmd->friction_mode==FRICTION_ON)   //需预先开启摩擦轮，F键
+        ResetLoaderTrigger(now_ms);
+        ResetFoldWhenDisabled(gimbal_cmd);
+        return;
+    }
+
+    uint8_t left = robot->rc_data[TEMP].rc.switch_left;
+    uint8_t right = robot->rc_data[TEMP].rc.switch_right;
+    if (switch_is_off(left) || switch_is_off(right))
+    {
+        ResetLoaderTrigger(now_ms);
+        ResetFoldWhenDisabled(gimbal_cmd);
+        return;
+    }
+
+
+    // 左中只开摩擦轮；左上短按（<0.5 s）单发，长按（>=0.5 s）连发。
+    // 拨轮不再参与发射模式，只由 BoardCommSend() 下发给底盘选跟随/小陀螺。
+    if (switch_is_mid(left) || switch_is_up(left))
+    {
+        shoot_cmd->shoot_mode = SHOOT_ON;
+        shoot_cmd->friction_mode = FRICTION_ON;
+        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
+        robot->robot_mode = ROBOT_POWER_ON;
+    }
+
+    const uint8_t left_up = switch_is_up(left);
+    if (left_up && !loader_left_up_last)
+    {
+        loader_up_start_ms = now_ms;
+        loader_single_hold_until_ms = now_ms + kLoaderSingleHoldMs;
+    }
+    loader_left_up_last = left_up;
+
+    if (left_up)
+    {
+        if (now_ms - loader_up_start_ms < kLoaderBurstHoldMs)
         {
-            shoot_ctrl_cmd->load_mode=LOAD_1_BULLET;
-          if (DWT_GetTimeline_s() - trigger_time > 1.0f)  //长按检测，1秒
-          {
-            shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-          }
-          break;
-          default:                                         //连发
-          if (shoot_ctrl_cmd->friction_mode==FRICTION_ON)
-          shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
-          break;
+            shoot_cmd->load_mode = LOAD_1_BULLET;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        }
+        else
+        {
+            shoot_cmd->load_mode = LOAD_BURSTFIRE;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+            // 已进入连发：松手后不再补单发，避免超过 0.5 s 的按住再松开时多打一发。
+            loader_single_hold_until_ms = now_ms;
         }
     }
-      break;
-  }
+    else if (now_ms < loader_single_hold_until_ms)
+    {
+        // 短按后已回中/回下：继续下发单发命令，把这一颗推完。
+        shoot_cmd->shoot_mode = SHOOT_ON;
+        shoot_cmd->friction_mode = FRICTION_ON;
+        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
+        shoot_cmd->load_mode = LOAD_1_BULLET;
+        shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        robot->robot_mode = ROBOT_POWER_ON;
+    }
 
-  switch (rc_data[TEMP].key_count[KEY_PRESS][Key_C] % 4)  // C键设置底盘速度
-  {
-    case 0:
-      chassis_ctrl_cmd->chassis_speed_buff = 10000;
-      break;
-    case 1:
-      chassis_ctrl_cmd->chassis_speed_buff = 20000;
-      break;
-    case 2:
-      chassis_ctrl_cmd->chassis_speed_buff = 40000;
-      break;
-    default:
-      chassis_ctrl_cmd->chassis_speed_buff = 80000;
-      break;
-  }
-  // switch (rc_data[TEMP].key_count[KEY_PRESS][Key_Q]%2) //新增Q自旋开启
-  // {
-  //   case 0:
-  //     chassis_ctrl_cmd-> chassis_mode = CHASSIS_FOLLOW ;
-  //     chassis_ctrl_cmd->wz+=(float)rc_data[TEMP].mouse.x * 30.0f; //主动跟随量
-  //     break;
-  //   default:
-  //     chassis_ctrl_cmd-> chassis_mode = CHASSIS_ROTATE ;
-  //     break;
-  // }
+    // 右中垂直、右上水平；两档均使能云台，右下 = 整车急停（发射也一起关）。
+    if (!(switch_is_mid(right) || switch_is_up(right)))
+    {
+        // 发射相关的写操作在前面的左拨杆分支里做过，这里必须显式覆盖回全关，
+        // 否则 左[中]/左[上] + 右[下] 会出现"车停着、摩擦轮还在转/拨盘还在打"。
+        shoot_cmd->shoot_mode = SHOOT_OFF;
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        shoot_cmd->load_mode = LOAD_STOP;
+        ResetLoaderTrigger(now_ms);
+        ResetFoldWhenDisabled(gimbal_cmd);
+        return;
+    }
 
-  switch (rc_data[TEMP].key[KEY_PRESS].shift)  // 待添加 按shift允许超功率 消耗缓冲能量
-  {
-    case 1:
-
-      break;
-
-    default:
-
-      break;
-  }
-  shoot_ctrl_cmd->shoot_rate = 8;// 射频控制,固定每秒1发,后续可以根据左侧拨轮的值大小切换射频,
-  if (gimbal_ctrl_cmd->pitch > PITCH_MAX_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MAX_ANGLE;
-  } else if (gimbal_ctrl_cmd->pitch < PITCH_MIN_ANGLE) {
-    gimbal_ctrl_cmd->pitch = PITCH_MIN_ANGLE;
-  }
-}
-/**
- * @brief  紧急停止,包括遥控器左上侧拨轮打满/重要模块离线/双板通信失效等
- *         停止的阈值'300'待修改成合适的值,或改为开关控制.
- *
- * @todo   后续修改为遥控器离线则电机停止(关闭遥控器急停),通过给遥控器模块添加daemon实现
- *
- */
-static void EmergencyHandler() {
-  // 两switch都在下断电
-  if ((switch_is_down(rc_data[TEMP].rc.switch_right) && switch_is_down(rc_data[TEMP].rc.switch_left))||switch_is_off(rc_data[TEMP].rc.switch_left)||switch_is_off(rc_data[TEMP].rc.switch_right))  // 全部失能
-  {
     robot->robot_mode = ROBOT_POWER_ON;
-    gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
-    chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-    shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
-    shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    for (int i=0;i<16;i++)
-      rc_data[TEMP].key_count[KEY_PRESS][i]=0;  //复位    注意：更改键位的时候要对这里以及下面的复位进行大改。
-    LOGERROR("[CMD] emergency stop!");
-  } else {
-    LOGINFO("[CMD] reinstate, robot ready");
-  }
-  if (switch_is_down(rc_data[TEMP].rc.switch_right)||switch_is_off(rc_data[TEMP].rc.switch_right))  // 底盘失能
-  {
-    chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
-  }
-  else
-  {
-    gimbal_ctrl_cmd->gimbal_mode=GIMBAL_ON;
-  }
-  if (switch_is_down(rc_data[TEMP].rc.switch_left)||switch_is_off(rc_data[TEMP].rc.switch_left))  // 发射失能
-  {
-    shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
-    shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-    shoot_ctrl_cmd->load_mode = LOAD_STOP;
-  }
-  else {
-    shoot_ctrl_cmd->shoot_mode= SHOOT_ON;
-    if (gimbal_ctrl_cmd->gimbal_mode!=GIMBAL_VISION)  //增加自瞄状态的优先级
-      gimbal_ctrl_cmd->gimbal_mode = GIMBAL_ON;
-  }
-  // 遥控器右侧开关为[上],恢复正常运行
+    gimbal_cmd->gimbal_mode = GIMBAL_ON;
+
+    // 视觉目标状态：任一字段非零即认为有目标。
+    const uint8_t has_target = HasVisionTarget(vision_recv_data);
+
+    // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
+    gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
+
+    if (switch_is_up(right))
+    {
+        // 右上水平档：先关摩擦轮，避免还在转的轮子蹭到底盘；折叠期间取消连发前馈，
+        // 否则会把让位中的小 Pitch 顶开。三步折叠由 UpdateFold() 维护。
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        gimbal_cmd->burst_feedforward_enabled = 0;
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_HORIZONTAL);
+    }
+    else
+    {
+        // 右中垂直档：三步折叠回竖直；折叠完成后俯仰摇杆才生效。
+        // 云台连发前馈跟随拨弹盘实际模式，短按单发时不叠加大幅前馈。
+        gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
+
+        // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
+        // 平放档（右上）与折叠过程中都不跟踪：平放时 HoldPitchTargetLevel() 会把 pitch 钉 0，
+        // 折叠期间 pitch 由状态机接管。
+        const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+
+        // ---- 自瞄放行：大 Pitch 实测竖直 + 小 Pitch 回平视到位 ----
+        // 大 Pitch 到位用实测（BigPitchNear，±kFoldBigTolRad）而不是只看 fold_pose：
+        //   - 折上超时后 fold_state 也会回 IDLE，只有实测竖直才说明真的到位；
+        //   - 上电时 fold_pose 初值是 VERTICAL，实测可避免大 Pitch 还在水平就放行。
+        // 小 Pitch 到位只在“进入自瞄前”要求（用锁存）：跟踪开始后它会被视觉目标带着走，
+        // 不能每周期都要求它在 0°；折叠/水平档/失能时 fold_ready 为假，锁存清零重新等。
+        const uint8_t big_pitch_vertical = fold_ready && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL);
+        if (!fold_ready)
+            aim_small_settled = 0;
+        else if (SmallPitchNearDeg(0.0f))
+            aim_small_settled = 1;
+        const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
+
+        if (has_target && aim_ready)
+        {
+            // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
+            // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360
+            // 的回绕值会让大 Yaw 反向跨圈。
+            const float cur_yaw = gimbal_cmd->yaw;
+            gimbal_cmd->yaw = cur_yaw + wrap180(vision_recv_data->gimbal_receive.yaw - cur_yaw);
+            gimbal_cmd->pitch = vision_recv_data->gimbal_receive.pitch;
+            gimbal_cmd->yaw_vel_ff = VISION_VEL_FF_YAW * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
+            gimbal_cmd->pitch_vel_ff = VISION_VEL_FF_PITCH * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
+            gimbal_cmd->yaw_acc_ff = VISION_ACC_FF_YAW * vision_recv_data->gimbal_acc.yaw_acc;
+            gimbal_cmd->pitch_acc_ff = VISION_ACC_FF_PITCH * vision_recv_data->gimbal_acc.pitch_acc;
+            VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
+            gimbal_cmd->gimbal_mode = GIMBAL_VISION;
+
+            // 视觉开火：左[上] 武装时 fire_flag 直接触发连发；其余情况保留左拨杆选出的手动节拍。
+            if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
+            {
+                shoot_cmd->load_mode = LOAD_BURSTFIRE;
+                shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+                gimbal_cmd->burst_feedforward_enabled = 1;
+            }
+        }
+        else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+        {
+            gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+        }
+    }
+
+    // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直、连发和水平稳定状态都用硬 PID。
+    // 大 Pitch 在竖直/连发期间由云台内部切到纯力矩顶限位（两个状态共用一套逻辑）；
+    // 若实测超出竖直/连发位置死区，云台会锁存强制切回软 PID（这里的 0 不再生效）。
+    gimbal_cmd->pitch_soft_pid = gimbal_cmd->pitch_hold_active ? 1 : 0;
 }
 
-// void Steering_CANCommSend(CANCommInstance *can_comm_instance, RC_ctrl_t *rc_data)
-// {
-//   static Int16ToBytes transmit_data;
-//
-//   if (can_comm_instance == NULL || rc_data == NULL)
-//   {
-//     return;
-//   }
-//
-//   transmit_data.value = rc_data->rc.rocker_l_;
-//   can_comm_instance->can_ins->tx_buff[0] = transmit_data.bytes[0];
-//   can_comm_instance->can_ins->tx_buff[1] = transmit_data.bytes[1];
-//
-//   transmit_data.value = rc_data->rc.rocker_l1;
-//   can_comm_instance->can_ins->tx_buff[2] = transmit_data.bytes[0];
-//   can_comm_instance->can_ins->tx_buff[3] = transmit_data.bytes[1];
-//
-//   transmit_data.value = rc_data->rc.rocker_r_;
-//   can_comm_instance->can_ins->tx_buff[4] = transmit_data.bytes[0];
-//   can_comm_instance->can_ins->tx_buff[5] = transmit_data.bytes[1];
+/**
+ * @brief 双板通信发送：与 infantry_steering_chassis 底盘板约定的 24 字节布局。
+ *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
+ */
+static void BoardCommSend(void)
+{
+    // RobotTask 约 1kHz，这里按 BOARD_COMM_PERIOD_MS 门控到约 100Hz；
+    // 24B 载荷每帧拆 4 个 CAN 帧，降频后 CAN 负载从约 44% 降到约 4.4%。
+    static float last_ms = -BOARD_COMM_PERIOD_MS;
+    float now_ms = DWT_GetTimeline_ms();
+    if (now_ms - last_ms < BOARD_COMM_PERIOD_MS)
+        return;
+    last_ms = now_ms;
 
-  // transmit_data.value = rc_data->rc.rocker_r1;
-  // can_comm_instance->can_ins->tx_buff[6] = transmit_data.bytes[0];
-  // can_comm_instance->can_ins->tx_buff[7] = transmit_data.bytes[1];
-  //
-  // transmit_data.value = rc_data->rc.dial;
-  // can_comm_instance->can_ins->tx_buff[8] = transmit_data.bytes[0];
-  // can_comm_instance->can_ins->tx_buff[9] = transmit_data.bytes[1];
+    if (can_comm_instance == NULL || robot->rc_data == NULL || robot->gimbal == NULL)
+        return;
 
-  // can_comm_instance->can_ins->tx_buff[10] = rc_data->rc.switch_left;
-//   can_comm_instance->can_ins->tx_buff[6] = rc_data->rc.switch_right;
-//
-//   CANCommSend(can_comm_instance, can_comm_instance->can_ins->tx_buff);
-// }
+    RC_ctrl_t *rc = &robot->rc_data[TEMP];
 
-void RobotInit() {
-  robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
+    transmit_data.value = (int16_t)rc->rc.rocker_l_;
+    board_can_comm_data.tx_buff[0] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[1] = transmit_data.bytes[1];
 
-#ifdef STM32F407xx
-  robot->rc_data = RemoteControlInit(&huart3);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
-#elifdef STM32H723XX
-  robot->rc_data = RemoteControlInit(&huart5);  // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
-#endif
+    transmit_data.value = (int16_t)rc->rc.rocker_l1;
+    board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
 
-  rc_data_last = (RC_ctrl_t *)zmalloc(sizeof(RC_ctrl_t));
-  *rc_data_last = *robot->rc_data;  // 记录上一次遥控器的状态
+    // 右摇杆只驱动云台 yaw，不再给底盘下发 wz：原实现是
+    //   transmit_data.value = (int16_t)rc->rc.rocker_r_;
+    // 这里显式写 0，而不是靠缓冲区初始值，避免以后有人复用 tx_buff 时出问题。
+    transmit_data.value = 0;
+    board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];
 
-  // robot->referee_data = RefereeInit(&huart6);  // 裁判系统初始化
+    transmit_data.value = (int16_t)rc->rc.dial;
+    board_can_comm_data.tx_buff[6] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[7] = transmit_data.bytes[1];
 
-  // robot->super_cap = SuperCapInit(&super_cap_config);
+    // 四轴没有 yaw_motor（GM6020 单圈）字段，改用大 Yaw 累计角并归一化到 0~360°。
+    float yaw_deg = 0.0f;
+    if (robot->gimbal->big_yaw_motor != NULL)
+    {
+        yaw_deg = robot->gimbal->big_yaw_motor->measure.total_angle * RAD_2_DEGREE;
+        yaw_deg = fmodf(yaw_deg, 360.0f);
+        if (yaw_deg < 0.0f)
+            yaw_deg += 360.0f;
+    }
+    transmit_data.value = (int16_t)yaw_deg;
+    board_can_comm_data.tx_buff[8] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[9] = transmit_data.bytes[1];
 
-#if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
-  robot->gimbal = GimbalInit(&gimbal_init_config);
-  robot->shoot = ShootInit(&shoot_init_config);
-#endif
-#if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
-  robot->chassis = ChassisInit(&chassis_init_config);
-#endif
+    board_can_comm_data.tx_buff[10] = rc->rc.switch_right;
 
-  // 初始化控制命令指针
-  chassis_ctrl_cmd = &robot->chassis->chassis_ctrl_cmd;
-  chassis_ctrl_cmd->max_power = 80;  // 随便给一个初始功率，后面应该要从裁判系统获取
-  gimbal_ctrl_cmd = &robot->gimbal->gimbal_ctrl_cmd;
-  shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;
-  rc_data = robot->rc_data;
-  vision_recv_data=VisionInit(&gimbal_init_config.imu_init_config);
-  can_comm_instance = CANCommInit(&comm_config);
+    // 云台头部 Yaw 角速度（rad/s → 0.01 rad/s），供底盘跟随环做前馈。
+    float yaw_rate_100 = robot->gimbal->gimbal_IMU_data->Gyro[2] * 100.0f;
+    yaw_rate_100 = fmaxf(-32767.0f, fminf(32767.0f, yaw_rate_100));
+    transmit_data.value = (int16_t)yaw_rate_100;
+    board_can_comm_data.tx_buff[12] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[13] = transmit_data.bytes[1];
+
+    // 小 Yaw 相对中位的偏角 δ（0.1°）。底盘把 [8..9] 的大 Yaw 角加上它，才是"头部相对底盘"
+    // 的真实朝向：只跟大 Yaw 时，小 Yaw 偏出去的那一段底盘看不见；大 Yaw 被限位或堵转冻住时
+    // 底盘更是完全没有输入（历史上 Kp 就是因此被挂 0 的）。
+    // 小 Yaw 离线时保持 0，让底盘退回"只跟大 Yaw"的旧行为。
+    float small_yaw_delta_x10 = 0.0f;
+    if (robot->gimbal->small_yaw_motor != NULL &&
+        DaemonIsOnline(robot->gimbal->small_yaw_motor->daemon)) {
+        small_yaw_delta_x10 = Delta_Yaw(robot->gimbal) * 10.0f;
+        small_yaw_delta_x10 = fmaxf(-32767.0f, fminf(32767.0f, small_yaw_delta_x10));
+    }
+    transmit_data.value = (int16_t)small_yaw_delta_x10;
+    board_can_comm_data.tx_buff[14] = transmit_data.bytes[0];
+    board_can_comm_data.tx_buff[15] = transmit_data.bytes[1];
+
+    // [16] 原锁大 Yaw 标志，现为保留字节，固定填 0。
+    board_can_comm_data.tx_buff[16] = 0;
+
+    CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
 }
 
-/* 机器人核心控制任务,200Hz频率运行(必须高于视觉发送频率) */
-void RobotCMDTask() {
-  // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
-  CalcOffsetAngle();
-  RemoteControlSet();
-  // MouseKeySet();
-  EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+/**
+ * @brief 角度高速报文：只发"大 Yaw 关节角 + 小 Yaw 偏角"，500 Hz（BOARD_ANGLE_PERIOD_MS）。
+ *
+ * 底盘算 offset_angle 只依赖这两个量，单独走一帧 4 字节的报文可以把延时从
+ * 主报文的 10 ms 压到 2 ms；主报文仍按原周期发送，高速报文掉线时底盘退回用主报文。
+ * 角度统一用 0.1° 量化（主报文是 1°），顺带把量化噪声也降下来。
+ */
+static void AngleBoardCommSend(void)
+{
+    static float last_ms = -BOARD_ANGLE_PERIOD_MS;
+    if (angle_comm_instance == NULL || robot->gimbal == NULL)
+        return;
+
+    const float now_ms = DWT_GetTimeline_ms();
+    if (now_ms - last_ms < BOARD_ANGLE_PERIOD_MS)
+        return;
+    last_ms = now_ms;
+
+    float yaw_deg = 0.0f;
+    if (robot->gimbal->big_yaw_motor != NULL)
+    {
+        yaw_deg = robot->gimbal->big_yaw_motor->measure.total_angle * RAD_2_DEGREE;
+        yaw_deg = fmodf(yaw_deg, 360.0f);
+        if (yaw_deg < 0.0f)
+            yaw_deg += 360.0f;
+    }
+
+    float delta_x10 = 0.0f;
+    if (robot->gimbal->small_yaw_motor != NULL &&
+        DaemonIsOnline(robot->gimbal->small_yaw_motor->daemon))
+    {
+        delta_x10 = Delta_Yaw(robot->gimbal) * 10.0f;
+        delta_x10 = fmaxf(-32767.0f, fminf(32767.0f, delta_x10));
+    }
+
+    GimbalAngleFast_s fast;
+    fast.gimbal_yaw_angle_x10 = (uint16_t)(yaw_deg * 10.0f + 0.5f);
+    fast.small_yaw_delta_x10 = (int16_t)delta_x10;
+    CANCommSend(angle_comm_instance, (uint8_t *)&fast);
 }
 
-void RobotTask() {
-#if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
-  VisionSend();
-  RobotCMDTask();
-  GimbalTask();
-  ShootTask();
-  //Steering_CANCommSend(can_comm_instance, rc_data);
-  transmit_data.value = rc_data->rc.rocker_l_;
-  board_can_comm_data.tx_buff[0] = transmit_data.bytes[0];
-  board_can_comm_data.tx_buff[1] = transmit_data.bytes[1];
+void RobotInit(void)
+{
+    robot->robot_mode = ROBOT_POWER_OFF;
+    robot->rc_data = RemoteControlInit(&huart3);
+    robot->gimbal = GimbalInit(&gimbal_init_config);
+    robot->shoot = ShootInit(&shoot_init_config);
+    // 视觉通信走 USB(CDC)；INS_Init 内部有幂等保护，与 GimbalInit 共用同一个 IMU 实例。
+    robot->vision_recv_data = VisionInit(&gimbal_init_config.imu_init_config);
+    vision_recv_data = robot->vision_recv_data;
+    can_comm_instance = CANCommInit(&comm_config);
+    angle_comm_instance = CANCommInit(&angle_comm_config);
+    // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
+    chassis_rx = (const ChassisToGimbal_s *)CANCommGet(can_comm_instance);
+    VofaInit();
+}
 
-  transmit_data.value = rc_data->rc.rocker_l1;
-  board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
-  board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
+void RobotCMDTask(void)
+{
+    // 底盘自转速度先落到指令里，GimbalTask 每周期都要用它算速度前馈；
+    // 底盘离线时指针为空或数据为 0，前馈自然是 0。
+    if (chassis_rx != NULL && CANCommIsOnline(can_comm_instance))
+        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = (float)chassis_rx->chassis_yaw_rate;
+    else
+        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = 0.0f;
 
-  transmit_data.value = rc_data->rc.rocker_r_;
-  board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
-  board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];
+    RemoteControlSet();
+}
 
-  transmit_data.value = rc_data->rc.dial;
-  board_can_comm_data.tx_buff[6] = transmit_data.bytes[0];
-  board_can_comm_data.tx_buff[7] = transmit_data.bytes[1];
+void RobotTask(void)
+{
+    VisionSend();  // 每周期把姿态/弹速发给视觉，视觉据此算目标绝对角
+    RobotCMDTask();
+    GimbalTask();
+    ShootTask();
+    BoardCommSend();
+    AngleBoardCommSend();
+    VofaTick();
+}
 
-  transmit_data.value = (int16_t)robot->gimbal->yaw_motor->measure.angle_single_round;
-  board_can_comm_data.tx_buff[8] = transmit_data.bytes[0];
-  board_can_comm_data.tx_buff[9] = transmit_data.bytes[1];
-
-  board_can_comm_data.tx_buff[10] = rc_data->rc.switch_right;
-
-  CANCommSend(can_comm_instance, board_can_comm_data.tx_buff);
-
-#endif
-
-#if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
-  ChassisTask();
-#endif
-
-  // 正确的赋值方式 - 直接赋值指针值
-  // robot->shoot->friction_motor[1];
+RobotInstance *RobotGet(void)
+{
+    return robot;
 }

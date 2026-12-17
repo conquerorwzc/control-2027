@@ -1,14 +1,19 @@
 # CI 配置说明
 
-本仓库包含三个 GitHub Actions 工作流：
+本仓库的 GitHub Actions 工作流分工如下。
 
 - `build.yml` 在 GitHub 托管的 Windows 环境交叉编译两套 Debug 配置。
-- `assign-layer-reviewers.yml`：仓库内非草稿 PR 按 `Bsp/`、`Modules/`、`UserApp/` 及其他路径分类，添加标签并按配置请求审查。
+- `pr-review-signal.yml` 接收 PR 事件，不申请令牌权限。
+- `assign-layer-reviewers.yml` 在默认分支上根据改动路径更新标签和审查请求。
 - `auto-pull.yml`：指定分支发生 push 后，由 Windows 自托管 Runner 在后台获取远程提交，并仅将对应本地分支引用安全地快进。
 
 ## 1. 配置审查人
 
-使用 `pull_request` 事件，仅调用 GitHub API，不检出 PR 代码。草稿、来自 fork 的 PR 和 Dependabot PR 跳过自动分配。
+先在默认分支部署分配工作流。非草稿 PR 的 `PR review signal` 成功后，GitHub 通过 `workflow_run` 启动默认分支上的 `Assign layer reviewers`。后者只申请 `pull-requests: write`，用 GitHub API 核对来源仓库、分支、提交和 PR 状态，再读取文件清单。两步均不检出代码，不下载构建产物或缓存。
+
+Fork 和 Dependabot PR 也可参与。外部贡献者可能需要维护者批准首次运行。事件未关联 PR 时，只处理能按来源和提交唯一匹配的开放 PR。合并冲突期间 GitHub 不触发 `pull_request`，解决冲突并推送后再分配。若信号缺失或无法唯一匹配，请手动分配。
+
+只维护下表配置的审查人和四个 `area:` 标签。仅在时间线显示最近一次邀请来自 `github-actions[bot]` 时撤回不再适用的待审请求。保留人工邀请和已提交的评审。多个流程共用该机器人账号时，请避免让其他流程管理同一批审查人。
 
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 中添加以下仓库变量。多人或多个团队使用英文逗号分隔；未使用的变量可以留空。
 

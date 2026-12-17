@@ -1,196 +1,81 @@
-# referee
+# 裁判系统通信
 
-## referee运行流程
+对应 RoboMaster 2027 通信协议 V1.0.0。协议字段和长度在 [referee_protocol.h](referee_protocol.h)，对外接口在 [referee.h](referee.h)，图形操作在 [referee_UI.h](referee_UI.h)。
 
-首先在chassis的初始化中调用裁判系统初始化函数，将要绘制的uidata的指针传递给接口，接口会返回裁判系统的反馈数据指针。然后，在refereeUItask里进行UI初始化，确定ui发送的目标并绘制初始化UI。完成后，uitask会以10hz的频率按顺序更新UI。
+## 接入顺序
 
-## 如何绘制你的自定义UI？以绘制超级电容能量条为例
+1. 在 `RobotInit()` 中把本板实际分配的 UART 传给 `RefereeInit()`，保存返回的 `referee_info_t *`。同一串口只注册一次。`GetReferee()` 只返回这份数据的地址，不启动串口。
+2. 收到有效的 `0x0201` 后，模块更新 `referee_id.Robot_ID` 和 `referee_id.Client_ID`。没有对应选手端时该值为 0。
+3. 在 `RobotTask()` 里按事件提交消息。[机器人任务](../../UserApp/os_task.c) 在每次 `RobotTask()` 返回后调用一次 `RefereeTxTask()`，每轮最多启动一帧 DMA。无需新建任务，勿从中断或多个任务同时提交。
 
-UI的绘制包含初始化和TASK两个部分，初始化部分在`MyUIInit`函数中，TASK部分在`MyUIRefresh`函数中。
+目前 `sentry_omni_chassis` 只调用 `GetReferee()`，未占用物理串口。雷达也没有单独的应用目标。库里有接口不代表某个车型会主动发包。
 
-### 初始化部分
+## 谁负责哪一段
 
-初始化部分的UI主要有两个目的：静态UI的绘制、为动态UI的绘制做准备。
+| 函数 | 职责 |
+| --- | --- |
+| `JudgeReadData` | 把回调给出的 `recv_len` 字节接在半包后面。坏帧向后找一个字节，完整帧前进整帧长度，未收齐就留到下次 |
+| `DecodeRefereeFrame` | 用 `switch` 选目标字段和 `LEN_*`。长度、子命令和收件人符合约定后，复制内容 |
+| `QueueInteraction` | 将 6 字节交互头和内容复制到变长队列，调用者可立即复用原变量 |
+| `TrySend` | 检查发送间隔并组帧。DMA 启动成功才推进序号并重新计时。`HAL_BUSY` 时保留待发帧，其他启动错误丢弃当前帧 |
 
-分析超级电容能量条功能可知，此UI包含如下：
-Power：xxx Power为静态不变的，冒号后的xxx为变化的量。
-方框以及方框内的能量条：方框为静态不变的，能量条为变化的量。（参考游戏血条）
+整帧通过 CRC 校验后刷新 `Daemon`，用于判断串口链路是否在线。掉线时清除发送身份和残包，旧反馈仍可供查看。换车或掉线后，机器人任务会丢弃尚未交给 DMA 的旧消息。
 
-因而，静态UI的绘制包含如下：
-绘制字符“Power:”、绘制矩形方框。
-为动态UI的准备如下：
-绘制矩形方框内的初始能量条、绘制Power的初始值。
+`0x0303` 首包或 12 字节内容变化时，`map_revision` 加一。来源也在比较范围内。协议没有独立点击序号，同一来源连续点击完全相同的内容时无法区分新点击和重发。
 
-### 绘制字符“Power:”
+## 发送约定
 
-设置绘制用结构体，此处使用数组是因为需要绘制多个字符。本次绘制的字符为“Power:”，只是用到了第6个，即xxx[5]：
+命名为 `RefereeSend*` 的提交接口及三个 UI 刷新接口，返回 1 表示模块已复制内容，返回 0 表示未接收。返回 1 后仍要等待 DMA 和裁判系统处理。持续状态只在变化时提交，避免在每毫秒的循环里堆积旧消息。
 
-```c
-static String_Data_t UI_State_sta[6];  // 静态
-```
+| 外层命令 | 内容 | 最短间隔 | 已有待发数据时 |
+| --- | --- | --- | --- |
+| `0x0301` | UI、队内消息、比赛服务器请求 | 34 ms，共享 30 Hz | 按提交顺序发送。2560 字节静态消息缓冲区满时返回 0 |
+| `0x0305` | `RefereeSendMap`，雷达小地图，cm | 200 ms | 仅保留最新位置，保留位由模块清零 |
+| `0x0307` | `RefereeSendPath`，路径显示，dm | 1000 ms | 仅保留最新路径。应用负责确认本车具备哨兵或半自动身份 |
+| `0x0308` | `RefereeSendText`，己方选手端消息 | 334 ms | 不覆盖。参数传选手端 ID 和 UTF-16 码元个数，最多 15 个 |
 
-字符格式以及内容设置：
+四类共用一个串口和帧序号。某一类在等间隔时，其他类可以发送。DMA 未结束时不会改写正在发送的帧。`RefereeInteractionIdle()` 表示之前提交的交互消息都已交给 DMA，可开始下一批绘图。
 
-```c
-UICharDraw(&UI_State_sta[5], "ss5", UI_Graph_ADD, 7, UI_Color_Green, 18, 2, 620, 230, "Power:");
+### 队内消息
 
-//各参数意义如下，函数定义中有详细注释：
-        string String_Data类型变量指针，用于存放字符串数据
-        stringname[3]   字符串名称，用于标识更改
-        String_Operate   字符串操作，初始化时一般使用"UI_Graph_ADD"
-        String_Layer    图层0-9
-        String_Color    字符串颜色
-        String_Size     字号
-        String_Width    字符串线宽
-        Start_x、Start_y    开始坐标
-        *stringdata    字符串数据
-
-//设置完毕后，使用“Char_ReFresh”发送即可：
-UICharRefresh(&referee_recv_info->referee_id, UI_State_sta[5]);
-```
-
-### 绘制能量框
-
-定义一个图形类结构体，用于绘制能量框：
+`0x0301 / 0x0200` 的收发双方共同约定 `Communicate_Data_LEN`，当前为 5 字节。下面的例子在红方机器人上向己方 4 号发送一次状态，发送者 ID 由裁判系统提供。
 
 ```c
-static Graph_Data_t UI_energy_line[3]; // 电容能量条
+robot_interactive_data_t message = {.data = {1, 2, 3, 4, 5}};
+if (status_changed && RefereeSendTeam(4, &message))
+    status_changed = 0;
 ```
 
-能量框参数设置以及发送函数：
+接收端查看 `info->ReceiveData.datahead.sender_ID` 和 `info->ReceiveData.Data.data`。其他子命令、错误长度、跨队或收件人不符的消息不会覆盖这份数据。
+
+### UI 绘制示例
+
+先在选手端建立图形，再用同一个三字节名称修改。以显示功率为例，`UIFloatDraw` 使用放大 1000 倍的整数。调用方在函数返回 1 后再清除更新请求。
 
 ```c
-UIRectangleDraw(&UI_energy_line[0],"ss6", UI_Graph_ADD, 7, UI_Color_Green,20, 720, 220, 820, 240)
-UIRefresh(&referee_recv_info->referee_id, 1,UI_energy_line[0]);
-```
-
-### 绘制power的初始值
-
-```c
-UIFloatDraw(&UI_Energy[1], "sd5", UI_Graph_ADD, 8, UI_Color_Green, 18, 2, 2, 750, 230, 24000);
-```
-
-### 绘制能量条的初始值
-
-```c
-UILineDraw(&UI_Energy[2], "sd6", UI_Graph_ADD, 8, UI_Color_Pink, 30, 720, 160, 1020, 160);
-```
-
-将两个图形打包发送
-
-```
-UIRefresh(&referee_recv_info->referee_id, 2, UI_Energy[1], UI_Energy[2]);
-```
-
-## TASK部分
-
-task中UI处于动态变化，此时需要检测所画的UI是否发生变化，若发生变化，则刷新对应UI。
-
-### 添加变化检测
-
-绘制功率部分UI，我们需要的是`Chassis_Power_Data_s`中的数据，我们定义`Chassis_Power_Data_s Chassis_Power_Data;`和`Chassis_Power_Data_s Chassis_last_Power_Data;`分别存储此次和上次的对应数据，本次和上次对应检测变化的需求。
-
-```c
-typedef struct
+static uint8_t DrawPower(referee_info_t *info, uint8_t operation, int32_t power_mw)
 {
- Referee_Interactive_Flag_t Referee_Interactive_Flag;
- // 为UI绘制以及交互数据所用
- chassis_mode_e chassis_mode;    // 底盘模式
- gimbal_mode_e gimbal_mode;     // 云台模式
- shoot_mode_e shoot_mode;     // 发射模式设置
- friction_mode_e friction_mode;    // 摩擦轮关闭
- lid_mode_e lid_mode;      // 弹舱盖打开
- Chassis_Power_Data_s Chassis_Power_Data; // 功率控制
-
- // 上一次的模式，用于flag判断
- chassis_mode_e chassis_last_mode; 
- gimbal_mode_e gimbal_last_mode;  
- shoot_mode_e shoot_last_mode;  
- friction_mode_e friction_last_mode; 
- lid_mode_e lid_last_mode;   
- Chassis_Power_Data_s Chassis_last_Power_Data;
-
-} Referee_Interactive_info_t;
-```
-
-添加功率变化标志位，`uint32_t Power_flag : 1;`，1为检测到变化，0为未检测到变换
-
-```
-typedef struct
-{
- uint32_t chassis_flag : 1;
- uint32_t gimbal_flag : 1;
- uint32_t shoot_flag : 1;
- uint32_t lid_flag : 1;
- uint32_t friction_flag : 1;
- uint32_t Power_flag : 1;
-} Referee_Interactive_Flag_t;
-```
-
-在变化检测函数中增加对应判断,由于voltage和能量条的变化对应同一个参数`Chassis_last_Power_Data.chassis_power_mx`的变化，所以只需要一个参数即可：
-
-```
-static void UIChangeCheck(Referee_Interactive_info_t *_Interactive_data)
-{
-    if (_Interactive_data->chassis_mode != _Interactive_data->chassis_last_mode)
-    ......
-    ......
-    if (_Interactive_data->lid_mode != _Interactive_data->lid_last_mode)
-    {
-        _Interactive_data->Referee_Interactive_Flag.lid_flag = 1;
-        _Interactive_data->lid_last_mode = _Interactive_data->lid_mode;
-    }
-
-	if (_Interactive_data->Chassis_Power_Data.chassis_power_mx != _Interactive_data->Chassis_last_Power_Data.chassis_power_mx)
-    {
-        _Interactive_data->Referee_Interactive_Flag.Power_flag = 1;
-        _Interactive_data->Chassis_last_Power_Data.chassis_power_mx = _Interactive_data->Chassis_Power_Data.chassis_power_mx;
-    }
+    Graph_Data_t value = {0};
+    UIFloatDraw(&value, "pwr", operation, 8, UI_Color_Green, 18, 2, 2, 750, 230, power_mw);
+    return UIGraphRefresh(&info->referee_id, 1, value);
 }
 ```
 
-### 根据功率的变化绘制UI
+第一次传 `UI_Graph_ADD`，之后传 `UI_Graph_Change`。`UIGraphRefresh` 按值接收 1、2、5 或 7 个图形。文字用 `UICharDraw` 填充，再用 `UICharRefresh` 提交，单条文字最多 30 字节。全量重绘前等 `RefereeInteractionIdle()`，不在任务里循环等待。
 
-在绘制变化的UI时，由于初始化时已经使用`UI_Graph_ADD`操作添加了UI，所以在绘制时，需要使用`UI_Graph_Change`操作，以便于刷新UI。
+### 比赛服务器请求
 
-同时，完成UI刷新后，需要将对应的flag置0，以便于下次检测变化
+- 哨兵反馈的基础姿态和强化标志分开存放。`RefereeSentryMode(&info->SentryInfo)` 返回合成后的姿态编号。`RefereeSentrySeconds` 返回指定姿态的剩余秒数。
+- `RefereeSendSentry` 仅接受 7 / 107 号。支持姿态、复活、补血点兑换允许发弹量、远程兑换允许发弹量与血量、能量机关激活。`projectile_amount` 按本局累计兑换量填写（0～2047）。`projectile_req_cnt` 与 `hp_req_cnt` 是独立的远程请求计数（0～15），每次新请求仅加 1。
+- `RefereeSendRadar` 仅接受 9 / 109 号。两个局内计数由应用分别维护，坐标单位为 mm。密钥操作只支持无操作和更新己方密钥，后者传 6 个 ASCII 字母或数字。
+- 两类请求的收件人均为服务器 `0x8080`。应用按本局事件维护累计值，开局从零开始。相同请求重试沿用原计数，发送层不会自动加一或自动发起请求。
 
-```
-if (_Interactive_data->Referee_Interactive_Flag.Power_flag == 1)
-{
- UIFloatDraw(&UI_Energy[1], "sd5", UI_Graph_Change, 8, UI_Color_Green, 18, 2, 2, 750, 230, _Interactive_data->Chassis_Power_Data.chassis_power_mx * 1000);
- UILineDraw(&UI_Energy[2], "sd6", UI_Graph_Change, 8, UI_Color_Pink, 30, 720, 160, (uint32_t)750 + _Interactive_data->Chassis_Power_Data.chassis_power_mx * 30, 160);
- UIRefresh(&referee_recv_info->referee_id, 2, UI_Energy[1], UI_Energy[2]);
- _Interactive_data->Referee_Interactive_Flag.Power_flag = 0;
-}
-```
+## 图传终端
 
----
+`0x0310` 和 `0x0311` 走独立链路。调用方提供 300 字节内容和至少 309 字节输出空间给 `RefereePackTerminal`。调用方维护独立序号、发送缓冲区及 50 Hz 上限。`RefereeUnpackTerminal` 接受已收齐的 69 字节帧，校验通过才写入 60 字节内容。两个接口都不注册串口。
 
-若需要进行多机交互，可增加此函数：
+## 上板检查
 
-```c
-void CommBetweenRobotSend(referee_id_t *_id, robot_interactive_data_t *_data)
-{
- Communicate_SendData_t SendData;
- uint8_t temp_datalength = Interactive_Data_LEN_Head + Communicate_Data_LEN; // 计算交互数据长度  6+n,n为交互数据长度
-
- SendData.FrameHeader.SOF = REFEREE_SOF;
- SendData.FrameHeader.DataLength = temp_datalength;
- SendData.FrameHeader.Seq = UI_Seq;
- SendData.FrameHeader.CRC8 = Get_CRC8_Check_Sum((uint8_t *)&SendData, LEN_CRC8, 0xFF);
-
- SendData.CmdID = ID_student_interactive;
-
- SendData.datahead.data_cmd_id = Communicate_Data_ID;
- SendData.datahead.sender_ID = _id->Robot_ID;
- SendData.datahead.receiver_ID = _id->Receiver_Robot_ID;
-
- SendData.Data = *_data;
-
- SendData.frametail = Get_CRC16_Check_Sum((uint8_t *)&SendData, LEN_HEADER + LEN_CMDID + temp_datalength, 0xFFFF);
-
- RefereeSend((uint8_t *)&SendData, LEN_HEADER + LEN_CMDID + temp_datalength + LEN_TAIL); // 发送
- UI_Seq++;                    // 包序号+1
-}
-```
+- 核对本板串口归属及 DMA 配置，确认无重复注册。常规链路使用 115200、8N1。
+- 用串口记录检查 0x0201 身份、同队消息回环、UI 重绘顺序、不同命令的帧间隔和 CRC。
+- 断开再恢复链路，检查旧半包和旧的待发消息不会混入新会话。实际 DMA 完成时序、任务栈余量、选手端显示和服务器反馈需上板确认。
