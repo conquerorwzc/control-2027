@@ -58,6 +58,12 @@ void OSTaskInit() {
   __enable_irq();
 }
 __attribute__((noreturn)) void StartMOTORTASK(void const *argument) {
+#ifdef ROBOT_TYPE_wheel_legged_rl
+  // 轮速环每 2 ms 更新一次，避免重复发送占用髋关节共用的 CAN 总线。
+  const uint32_t kMotorPeriodMs = 2U;
+#else
+  const uint32_t kMotorPeriodMs = 1U;
+#endif
   static float motor_dt;
   static float motor_start;
   LOGINFO("[freeRTOS] MOTOR Task Start");
@@ -65,8 +71,8 @@ __attribute__((noreturn)) void StartMOTORTASK(void const *argument) {
     motor_start = DWT_GetTimeline_ms();
     MotorControlTask();
     motor_dt = DWT_GetTimeline_ms() - motor_start;
-    if (motor_dt > 1) LOGERROR("[freeRTOS] MOTOR Task is being DELAY! dt = [%f]", &motor_dt);
-    osDelay(1);
+    if (motor_dt > kMotorPeriodMs) LOGERROR("[freeRTOS] MOTOR Task is being DELAY! dt = [%f]", &motor_dt);
+    osDelay(kMotorPeriodMs);
   }
 }
 
