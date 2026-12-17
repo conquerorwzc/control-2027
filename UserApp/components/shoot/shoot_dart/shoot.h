@@ -405,6 +405,13 @@ typedef struct {
   uint32_t fire_dwell_ms;  // 发射时释放角额外保持时间 (ms)
 } DartServo_t;
 
+/* 同步带位置移动类型: 决定共模速度前馈用哪种规划 */
+typedef enum {
+  BELT_MOVE_NORMAL = 0,  // 普通移动: 正常梯形规划
+  BELT_MOVE_HOME,        // 回撤到释放位: 末段提前减速 + 低速爬行
+  BELT_MOVE_CHARGE,      // 储能方向拉拽: 经过咬合区时限速
+} Dart_Belt_Move_e;
+
 /* 校准流程(同步带 + 丝杆) */
 typedef struct {
   Dart_Cali_Step_e step;  // 当前子步骤
@@ -449,6 +456,15 @@ typedef struct {
   uint32_t log_period_ms;      // 调试档状态日志周期 (ms)
 } DartDebug_t;
 
+/* 外部接管控制(自动装填时序用): Task 直接按这里的字段驱动同步带/扳机, 丝杆保持射力位置 */
+typedef struct {
+  bool enabled;               // true=外部接管中, shoot 内部状态机不驱动执行器
+  float belt_target_deg;      // 同步带位置目标 (相对零点, deg)
+  float belt_speed_dps;       // 同步带限速 (deg/s)
+  Dart_Belt_Move_e belt_move; // 同步带移动类型
+  float trigger_deg;          // 扳机舵机目标角 (deg)
+} DartExtControl_t;
+
 /* ================= 发射机构实例 ================= */
 
 typedef struct {
@@ -462,6 +478,7 @@ typedef struct {
   DartCharge_t charge;  // 储能流程
   DartFire_t fire;      // 发射流程
   DartDebug_t debug;    // 调试档点动
+  DartExtControl_t ext;  // 自动装填外部接管控制
 
   // 整体状态机与任务
   Dart_State_e state;      // 当前状态
@@ -495,3 +512,25 @@ void ShootDartSetDebug(ShootDartInstance* inst, bool enable, float belt_speed_dp
 
 /** @brief 周期任务, 由 RobotTask 以 ~1kHz 调用 */
 void ShootDartTask(ShootDartInstance* inst);
+
+/* ================= 外部接管接口(自动装填时序使用) ================= */
+/** @brief 进入/退出外部接管(仅 IDLE 且已校准可进入); 进入后清 pending 命令 */
+void ShootDartExtTakeover(ShootDartInstance* inst, bool enable);
+
+/** @brief 设置外部同步带位置目标/限速/移动类型 */
+void ShootDartExtSetBelt(ShootDartInstance* inst, float pos_deg, float speed_dps, Dart_Belt_Move_e move);
+
+/** @brief 设置外部扳机目标: true=卡位角, false=释放角 */
+void ShootDartExtSetTrigger(ShootDartInstance* inst, bool catch_angle);
+
+/** @brief 外部接管中: 同步带是否到达指定位置(容差 tol_deg) */
+bool ShootDartExtBeltReached(const ShootDartInstance* inst, float pos_deg, float tol_deg);
+
+/** @brief 外部接管中: 丝杆是否到达当前射力位置 */
+bool ShootDartExtScrewReached(const ShootDartInstance* inst);
+
+/** @brief 外部接管结束: ready=true 进入 READY(可发射), false 回 IDLE */
+void ShootDartExtFinish(ShootDartInstance* inst, bool ready);
+
+/** @brief 外部接管故障: 退出接管并进入 shoot FAULT(保持当前位置) */
+void ShootDartExtFault(ShootDartInstance* inst);

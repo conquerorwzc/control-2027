@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include "dart_autoload.h"
 #include "gimbal.h"
 #include "loader.h"
 #include "remote_control.h"
@@ -33,6 +34,7 @@ typedef struct {
   GimbalDart_Init_Config_s gimbal;  // 发射架 yaw
   ShootDart_Init_Config_s shoot;    // 同步带 + 扳机丝杆 + 扳机舵机
   LoaderDart_Init_Config_s loader;  // 装填机构: 剪叉升降 + 储存轨道挡块
+  DartAutoLoad_Init_Config_s auto_load;  // 自动装填/储能时序参数
 
   /* ---- 遥控器与输入映射(机器人层自有) ---- */
   UART_HandleTypeDef* rc_uart;    // DR16 串口: F407 huart3 / H7 huart5
@@ -49,7 +51,8 @@ typedef struct {
   ShootDartInstance* shoot;    // 发射机构: 同步带/扳机丝杆/扳机舵机(DART_LOADER_ONLY 时为 NULL)
   GimbalDartInstance* gimbal;  // 云台: 发射架 yaw(DART_LOADER_ONLY 时为 NULL)
   LoaderDartInstance* loader;  // 装填机构: 3x PWM 舵机
-  RC_ctrl_t* rc_data;          // DR16 遥控器(DART_LOADER_ONLY 时为 NULL)
+  DartAutoInstance* auto_load; // 自动装填/储能时序状态机(DART_LOADER_ONLY 时为 NULL)
+  RC_ctrl_t* rc_data;          // DR16 遥控器
   Robot_Mode_e robot_mode;
 } RobotInstance;
 

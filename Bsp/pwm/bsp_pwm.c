@@ -53,6 +53,17 @@ static uint32_t PWMCompareValue(uint32_t counts, uint16_t duty_permille) {
   return (uint32_t)((uint64_t)counts * duty_permille / 1000);
 }
 
+/* 浮点占空比 -> 比较值: 保留计数器 1 count 分辨率, 不量化到千分比。
+ * 50Hz 舵机(20ms, 1MHz 计数)下 1‰ = 20us ≈ 2.7°, 直接换算 1 count = 1us ≈ 0.135°。 */
+static uint32_t PWMCompareFromRatio(uint32_t counts, float dutyratio) {
+  if (dutyratio <= 0.0f) return 0;
+  if (dutyratio >= 1.0f) return counts >= PWM_MAX_COUNTS ? counts - 1 : counts;
+  uint32_t compare = (uint32_t)((float)counts * dutyratio + 0.5f);
+  if (compare > counts) compare = counts;
+  if (compare == counts && counts >= PWM_MAX_COUNTS) compare = counts - 1;
+  return compare;
+}
+
 /* ---------------- 基础校验 ---------------- */
 
 /* 只支持 CH1~CH4; 同时用 HAL 宏确认该 TIM 确实有对应比较通道 */
@@ -145,9 +156,7 @@ static void PWMApplySharedTiming(PWMInstance *source, uint32_t prescaler, uint32
     PWMInstance *instance = &slots[index].instance;
     if (!slots[index].used || instance == source) continue;
     if (instance->htim->Instance != source->htim->Instance) continue;
-    uint16_t duty_permille = (uint16_t)(instance->dutyratio * 1000.0f + 0.5f);
-    if (duty_permille > 1000) duty_permille = 1000;
-    __HAL_TIM_SET_COMPARE(instance->htim, instance->channel, PWMCompareValue(counts, duty_permille));
+    __HAL_TIM_SET_COMPARE(instance->htim, instance->channel, PWMCompareFromRatio(counts, instance->dutyratio));
     instance->prescaler = prescaler;
     instance->auto_reload = auto_reload;
     instance->period = (float)((double)counts * (prescaler + 1) / instance->tclk);
@@ -360,8 +369,7 @@ void PWMSetDutyRatio(PWMInstance *pwm, float dutyratio) {
   PWMInstance *instance = PWMFind(pwm);
   if (instance != NULL && !instance->latched) {
     uint32_t counts = instance->auto_reload + 1;
-    uint16_t duty = (uint16_t)(dutyratio * 1000.0f + 0.5f);
-    uint32_t compare = PWMCompareValue(counts, duty);
+    uint32_t compare = PWMCompareFromRatio(counts, dutyratio);
     __HAL_TIM_SET_COMPARE(instance->htim, instance->channel, compare);
     instance->dutyratio = dutyratio;
   }
@@ -378,8 +386,7 @@ void PWMSetPeriod(PWMInstance *pwm, float period) {
     double exact_counts = counter_hz > 0 ? (double)period * counter_hz : 0.0;
     if (exact_counts >= 2.0 && exact_counts <= (double)PWM_MAX_COUNTS) {
       uint32_t counts = (uint32_t)(exact_counts + 0.5);
-      uint16_t duty = (uint16_t)(instance->dutyratio * 1000.0f + 0.5f);
-      uint32_t compare = PWMCompareValue(counts, duty);
+      uint32_t compare = PWMCompareFromRatio(counts, instance->dutyratio);
       PWMWriteTiming(instance, instance->prescaler, counts - 1, compare, 0);
       instance->period = period;
       PWMApplySharedTiming(instance, instance->prescaler, counts - 1);

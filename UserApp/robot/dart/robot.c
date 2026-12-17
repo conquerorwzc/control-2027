@@ -27,15 +27,11 @@
 
 static RobotInstance* robot = NULL;
 static LoaderDartInstance* loader = NULL;
-/* 调试用装填舵机 1 的目标角(deg): 调试器直接改写 x, 下一周期 RobotTask 就会生效。
- * volatile 防止编译器把"只读变量"优化成常量; 调完请删掉这段调试代码,
- * 让装填舵机回到 LoaderDartInit() 的装配对位角(robot_config.h 的 loader.pwm.init_deg)默认角。 */
-float x = 0.0f;
-float y = 0.0f;
+static RC_ctrl_t* rc_data = NULL;
+static DartAutoInstance* auto_load = NULL;
 #if !DART_LOADER_ONLY
 static ShootDartInstance* shoot = NULL;
 static GimbalDartInstance* gimbal = NULL;
-static RC_ctrl_t* rc_data = NULL;
 static bool rc_was_online = true;         // 用于失联/恢复边沿提示
 static bool was_debug_mode = false;       // 用于进入调试档边沿提示
 static uint8_t sw_left_last = RC_SW_OFF;  // 左开关上一帧(任务侧边沿检测)
@@ -43,12 +39,13 @@ static uint8_t sw_left_last = RC_SW_OFF;  // 左开关上一帧(任务侧边沿�
  * 任务侧读到的 TEMP==LAST, 用它做开关边沿检测永远不触发(踩过: 一键储能无声无息) */
 #endif
 
-#if !DART_LOADER_ONLY
 /* 摇杆/拨轮归一化 [-1, 1], 带死区 */
 static float StickToNorm(int16_t stick) {
   if (fabsf((float)stick) <= (float)dart_robot_init_config.rc_deadzone) return 0.0f;
   return (float)stick / (float)dart_robot_init_config.rc_stick_full;
 }
+
+#if !DART_LOADER_ONLY
 
 /* 使能/失能与急停: 右开关下档或遥控器离线即全部停机
  * 调试档(右开关上)使能时不自动校准: 上电即可在 IDLE 点动验方向,
@@ -65,6 +62,7 @@ static void SafetyUpdate(void) {
   bool debug = switch_is_up(sw_right);
   bool enable = online && sw_valid && !switch_is_down(sw_right);
   ShootDartSetEnable(shoot, enable, !debug);
+  DartAutoSetEnabled(auto_load, enable && !debug);
   // 故障(FAULT)时 yaw 断力矩(无弹簧负载), 用状态门控使能:
   // 这样故障期间不会被本函数反复重新使能, 只有离开 FAULT(重新校准)后 yaw 才自动恢复
   GimbalDartSetEnable(gimbal, enable && shoot->state != DART_STATE_FAULT);
@@ -118,25 +116,68 @@ static void RCCommandUpdate(void) {
   }
 
   // 左开关命令(任务侧边沿检测):
-  //   进中档(下->中/上->中) = 储能(故障/未校准时为重新校准);
-  //   下->上快速扫过中档   = 同样按储能处理(防快速拨动漏触发);
-  //   中->上               = 发射(两段式: 必须经过中档才允许发射, 防误发)
+  //   回到中档(下->中 / 上->中) = 触发储能; 第二发及以后同时由自动状态机执行装填
+  //   中->上                     = 发射(两段式: 必须经过中档才允许发射, 防误发)
+  //   调试档(右开关上)下不触发自动装填/发射
   uint8_t sw = rc->rc.switch_left;
   uint8_t sw_last = sw_left_last;
   sw_left_last = sw;
-  if (sw != sw_last && !switch_is_off(sw) && !switch_is_off(sw_last)) {
-    if (switch_is_mid(sw) || (switch_is_up(sw) && switch_is_down(sw_last))) {
-      if (shoot->state == DART_STATE_FAULT || !shoot->is_calibrated) {
+  if (!debug && sw != sw_last && !switch_is_off(sw) && !switch_is_off(sw_last)) {
+    if (switch_is_mid(sw)) {
+      if (shoot->state == DART_STATE_FAULT) {
         ShootDartSetCommand(shoot, DART_CMD_CALIBRATE);
+        DartAutoReset(auto_load);
+      } else if (!shoot->is_calibrated) {
+        if (shoot->state == DART_STATE_IDLE) ShootDartSetCommand(shoot, DART_CMD_CALIBRATE);
       } else {
-        ShootDartSetCommand(shoot, DART_CMD_CHARGE);
+        DartAutoCommandLoad(auto_load);
       }
     } else if (switch_is_up(sw) && switch_is_mid(sw_last)) {
-      ShootDartSetCommand(shoot, DART_CMD_FIRE);
+      DartAutoCommandFire(auto_load);
     }
   }
 }
 #endif /* !DART_LOADER_ONLY */
+
+#if DART_LOADER_ONLY
+/* loader-only 测试模式周期任务:
+ *   右开关中档 = 自动装填状态机(只控制剪叉/挡块; 左开关回中档触发装填, 左中->上模拟发射清弹位)
+ *   右开关上/下档或离线 = 安全保持(剪叉冻结 + 挡块回锁) */
+static bool loader_only_auto_prev = false;
+static uint8_t loader_only_sw_left_last = RC_SW_OFF;
+static void LoaderOnlyTask(void) {
+  RC_ctrl_t* rc = (rc_data != NULL) ? &rc_data[TEMP] : NULL;
+  bool online = (rc_data != NULL) && (RemoteControlIsOnline() == 1);
+  uint8_t sw_right = online ? rc->rc.switch_right : RC_SW_OFF;
+  bool auto_enable = online && switch_is_mid(sw_right);
+
+  if (auto_enable && !loader_only_auto_prev) DartAutoReset(auto_load);  // 每次进入自动测试复位弹位与状态
+  loader_only_auto_prev = auto_enable;
+  DartAutoSetEnabled(auto_load, auto_enable);
+
+  if (!online) {
+    LoaderDartSetSafeHold(loader);
+    loader_only_sw_left_last = RC_SW_OFF;
+  } else {
+    uint8_t sw = rc->rc.switch_left;
+    if (auto_enable) {
+      if (sw != loader_only_sw_left_last && !switch_is_off(sw) && !switch_is_off(loader_only_sw_left_last)) {
+        if (switch_is_mid(sw)) {
+          DartAutoCommandLoad(auto_load);
+        } else if (switch_is_up(sw) && switch_is_mid(loader_only_sw_left_last)) {
+          DartAutoCommandFire(auto_load);
+        }
+      }
+    } else {
+      LoaderDartSetSafeHold(loader);
+    }
+    loader_only_sw_left_last = sw;
+  }
+
+  DartAutoTask(auto_load);
+  LoaderDartTask(loader);
+}
+#endif /* DART_LOADER_ONLY */
 
 /* 配置自洽性检查: 浮点参数无法用编译期断言(_Static_assert 只吃整型常量表达式),
  * 因此上电时统一检查一次: 配置写错立刻报错, 而不是让机构带着错参数乱动。 */
@@ -163,6 +204,12 @@ static void CheckConfig(void) {
     LOGERROR("[dart] config: lift delta_max_deg must be >= 0");
     ok = false;
   }
+  if (!(c->auto_load.load_hook_release_deg > 0.0f) ||
+      !(c->auto_load.load_pull_deg > c->auto_load.load_hook_release_deg) ||
+      !(c->auto_load.load_pull_deg > c->shoot.belt_cali.backoff_deg)) {
+    LOGERROR("[dart] config: auto_load load/hook positions invalid");
+    ok = false;
+  }
   if (!(c->loader.pwm.angle_max_deg > c->loader.pwm.angle_min_deg) ||
       !(c->shoot.servo.angle_max_deg > c->shoot.servo.angle_min_deg)) {
     LOGERROR("[dart] config: servo angle range invalid");
@@ -179,17 +226,16 @@ void RobotInit(void) {
   CheckConfig();
   robot = (RobotInstance*)zmalloc(sizeof(RobotInstance));
   robot->robot_mode = ROBOT_POWER_ON;
-  // 调试变量的初值取自配置(文件级静态初始化不能用非常量表达式, 故在此赋值)
-  x = dart_robot_init_config.loader.pwm.init_deg;
-  y = x;
 
 #if DART_LOADER_ONLY
-  // 装配阶段: 只初始化装填舵机(上电即输出 loader.pwm.init_deg);
-  // 同步带/丝杆/扳机舵机/yaw 一律不注册, 上电不会自动校准、电机不出力矩
+  // 装配/标定阶段: 只初始化装填舵机 + 遥控器(只接收遥控数据, 其他电机不注册)
+  rc_data = RemoteControlInit(dart_robot_init_config.rc_uart);
+  robot->rc_data = rc_data;
   loader = LoaderDartInit(&dart_robot_init_config.loader);
   robot->loader = loader;
-  LOGINFO("[dart] loader-only mode: 3 loading servos at %d deg, other mechanisms disabled",
-          (int)dart_robot_init_config.loader.pwm.init_deg);
+  auto_load = DartAutoInit(&dart_robot_init_config.auto_load, NULL, loader);
+  robot->auto_load = auto_load;
+  LOGINFO("[dart] loader-only mode: right switch MID=auto load test, other=hold");
 #else
   rc_data = RemoteControlInit(dart_robot_init_config.rc_uart);
   robot->rc_data = rc_data;
@@ -197,9 +243,11 @@ void RobotInit(void) {
   gimbal = GimbalDartInit(&dart_robot_init_config.gimbal);
   shoot = ShootDartInit(&dart_robot_init_config.shoot);
   loader = LoaderDartInit(&dart_robot_init_config.loader);
+  auto_load = DartAutoInit(&dart_robot_init_config.auto_load, shoot, loader);
   robot->gimbal = gimbal;
   robot->shoot = shoot;
   robot->loader = loader;
+  robot->auto_load = auto_load;
 
   LOGINFO("[dart] robot init done");
 #endif /* DART_LOADER_ONLY */
@@ -208,24 +256,19 @@ void RobotInit(void) {
 void RobotTask(void) {
   if (robot == NULL) return;
 
-#if DART_LOADER_DEBUG_JOG
-  // 调试用: 调试器改 x/y 后, 下一周期把剪叉两舵机拉到该角度(内部会钳到 0~270°)。
-  // @warning 这是"手动接管": 会冻结镜像升降斜坡, 两侧角度互相独立 -> 平台可能倾斜。
-  //          标定镜像关系时应成对设置 x = 135 + d、y = 135 - d; 标定完把 DART_LOADER_DEBUG_JOG 改成 0。
-  LoaderDartSetAngle(loader, DART_LOADER_SERVO_1, x);
-  LoaderDartSetAngle(loader, DART_LOADER_SERVO_2, y);
-#endif
-  LoaderDartTask(loader);  // 推进镜像升降/挡块斜坡与到位判定(手动接管的那一路不会被覆盖)
 #if DART_LOADER_ONLY
-  // 装填舵机开环保持: 上电姿态由 LoaderDartInit() 输出, 周期任务只推进斜坡与到位计时(见上面)。
+  if (loader == NULL || auto_load == NULL) return;
+  LoaderOnlyTask();  // 右开关中档=自动装填测试(仅剪叉/挡块), 上档=摇杆标定, 下档/离线=保持
 #else
-  if (shoot == NULL || gimbal == NULL || rc_data == NULL || loader == NULL) return;
+  if (shoot == NULL || gimbal == NULL || rc_data == NULL || loader == NULL || auto_load == NULL) return;
 
   DartBuzzerService();  // 校准 BGM 分段补队(组曲长, 须周期调用)
   SafetyUpdate();       // 失能/急停优先于一切控制
   if (shoot->enabled) RCCommandUpdate();
 
-  ShootDartTask(shoot);
+  DartAutoTask(auto_load);  // 自动装填/储能状态机: 先下发外部接管/loader 目标
+  ShootDartTask(shoot);     // 执行 shoot 内部状态机或外部接管控制
+  LoaderDartTask(loader);   // 推进镜像升降/挡块斜坡与到位判定
   // 故障保持时 shoot 不断同步带/丝杆力矩(见 EnterFault 注释), 但 yaw 无弹簧负载 -> 断力矩
   if (shoot->state == DART_STATE_FAULT) {
     GimbalDartStop(gimbal);
