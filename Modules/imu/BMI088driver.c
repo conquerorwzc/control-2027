@@ -9,7 +9,8 @@
 
 #pragma message "this is a legacy support. test the new BMI088 module as soon as possible."
 
-float BMI088_ACCEL_SEN = BMI088_ACCEL_6G_SEN;
+// 量程必须与下方 BMI088_Accel_Init_Table 的 ACC_RANGE 档位一致,否则读数会差 2^n 倍
+float BMI088_ACCEL_SEN = BMI088_ACCEL_24G_SEN;
 float BMI088_GYRO_SEN = BMI088_GYRO_2000_SEN;
 
 static uint8_t res = 0;
@@ -76,7 +77,7 @@ static uint8_t BMI088_Accel_Init_Table[BMI088_WRITE_ACCEL_REG_NUM][3] = {
     {BMI088_ACC_PWR_CTRL, BMI088_ACC_ENABLE_ACC_ON, BMI088_ACC_PWR_CTRL_ERROR},
     {BMI088_ACC_PWR_CONF, BMI088_ACC_PWR_ACTIVE_MODE, BMI088_ACC_PWR_CONF_ERROR},
     {BMI088_ACC_CONF, BMI088_ACC_NORMAL | BMI088_ACC_800_HZ | BMI088_ACC_CONF_MUST_Set, BMI088_ACC_CONF_ERROR},
-    {BMI088_ACC_RANGE, BMI088_ACC_RANGE_6G, BMI088_ACC_RANGE_ERROR},
+    {BMI088_ACC_RANGE, BMI088_ACC_RANGE_24G, BMI088_ACC_RANGE_ERROR},
     {BMI088_INT1_IO_CTRL, BMI088_ACC_INT1_IO_ENABLE | BMI088_ACC_INT1_GPIO_PP | BMI088_ACC_INT1_GPIO_LOW,
      BMI088_INT1_IO_CTRL_ERROR},
     {BMI088_INT_MAP_DATA, BMI088_ACC_INT1_DRDY_INTERRUPT, BMI088_INT_MAP_DATA_ERROR}
@@ -320,7 +321,7 @@ uint8_t bmi088_gyro_init(void) {
   return BMI088_NO_ERROR;
 }
 
-void BMI088_Read(IMU_Data_t *bmi088) {
+uint8_t BMI088_Read(IMU_Data_t *bmi088) {
   static uint8_t buf[8] = {0};
   static int16_t bmi088_raw_temp;
 
@@ -334,7 +335,8 @@ void BMI088_Read(IMU_Data_t *bmi088) {
   bmi088->Accel[2] = bmi088_raw_temp * BMI088_ACCEL_SEN * bmi088->AccelScale;
 
   BMI088_gyro_read_muli_reg(BMI088_GYRO_CHIP_ID, buf, 8);
-  if (buf[0] == BMI088_GYRO_CHIP_ID_VALUE) {
+  const uint8_t gyro_valid = buf[0] == BMI088_GYRO_CHIP_ID_VALUE;
+  if (gyro_valid) {
     if (caliOffset) {
       bmi088_raw_temp = (int16_t)((buf[3]) << 8) | buf[2];
       bmi088->Gyro[0] = bmi088_raw_temp * BMI088_GYRO_SEN - bmi088->GyroOffset[0];
@@ -360,6 +362,7 @@ void BMI088_Read(IMU_Data_t *bmi088) {
   }
 
   bmi088->Temperature = bmi088_raw_temp * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
+  return gyro_valid;
 }
 
 #if defined(BMI088_USE_SPI)

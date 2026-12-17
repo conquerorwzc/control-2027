@@ -1,0 +1,78 @@
+name: Firmware build
+
+on:
+  pull_request:
+    branches: [dev, master]
+  push:
+    branches: [dev, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Debug (${{ matrix.mcu }})
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mcu: stm32-f4
+            define: STM32F407xx
+            robot: sentry_omni_chassis
+          - mcu: stm32-h7
+            define: STM32H723xx
+            robot: infantry_wheel_legged_sjtu
+            board: CHASSIS_BOARD
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Arm GNU Toolchain 14.3.Rel1
+        run: |
+          $name = 'arm-gnu-toolchain-14.3.rel1-mingw-w64-i686-arm-none-eabi'
+          $archive = "$env:RUNNER_TEMP\$name.zip"
+          curl.exe --fail --location --retry 3 -o $archive "https://developer.arm.com/-/media/Files/downloads/gnu/14.3.rel1/binrel/$name.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive).Hash -ne '836ebe51fd71b6542dd7884c8fb2011192464b16c28e4b38fddc9350daba5ee8') {
+            throw 'Arm toolchain SHA-256 mismatch'
+          }
+          $tools = New-Item -Type Directory -Path "$env:RUNNER_TEMP\arm"
+          tar.exe -xf $archive -C $tools.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $gcc = @(Get-ChildItem $tools.FullName -Recurse -File -Filter arm-none-eabi-gcc.exe)
+          if ($gcc.Count -ne 1) { throw 'Expected exactly one Arm GCC executable' }
+          $gcc[0].DirectoryName >> $env:GITHUB_PATH
+
+      - name: Ensure Ninja is available
+        run: |
+          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja --yes --no-progress
+          }
+
+      - name: Configure Debug
+        run: |
+          arm-none-eabi-gcc --version
+          $options = @('-DROBOT_TYPE=${{ matrix.robot }}')
+          if ('${{ matrix.board }}') { $options += '-DBOARD_TYPE=${{ matrix.board }}' }
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Quiet -Path build/compile_commands.json -SimpleMatch '-D${{ matrix.define }}')) {
+            throw 'Expected ${{ matrix.mcu }} compiler definition missing'
+          }
+
+      - name: Compile and link
+        run: cmake --build build --parallel 4
+
+      - name: Verify output files
+        run: |
+          foreach ($ext in 'elf', 'hex', 'bin') {
+            $file = Get-Item "build/control-2026.$ext"
+            if (!$file.Length) { throw "Empty output file $file" }
+          }

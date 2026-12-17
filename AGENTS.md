@@ -4,7 +4,7 @@
 
 ## 先确认编译目标
 
-- 从根目录 [CMakeLists.txt](CMakeLists.txt) 确认唯一启用的 `ROBOT_TYPE`。它由文件直接赋值，仅传 `-DROBOT_TYPE` 无法覆盖。保留用户选定的目标，不提交临时切换。
+- 先查构建目录中缓存的 `-DROBOT_TYPE`，未指定时采用根目录 [CMakeLists.txt](CMakeLists.txt) 中唯一启用的默认目标。不同目标用不同的构建目录。保留用户选定的目标，不提交临时切换。
 - 根配置默认使用 `stm32-f4`。先读 `UserApp/robot/<type>/robot.cmake`，它可以按 `BOARD_TYPE` 改选 `stm32-h7`。核对配置输出中的 `Robot type`、`MCU type` 和 `Hardware/<MCU_TYPE>/<MCU_TYPE>.cmake` 选用的链接脚本。
 - 板型宏 `ONE_BOARD`、`CHASSIS_BOARD`、`GIMBAL_BOARD` 只能启用一个。检查 `robot_config.h` 和 CMake 编译定义，避免重复配置。条件编译以实际目标为准，核对 `compile_commands.json` 中的 `STM32F407xx`、`STM32H723xx` 等宏，别假定自动定义了 `ROBOT_TYPE_<name>`。
 
@@ -82,4 +82,4 @@ cmake --build build/release
 
 PR 描述包含 **修改内容**（改了什么及原因）、**影响范围**（机器人、模块或硬件）、**验证情况**（构建目标、编译警告及实机测试）。明确列出未执行的检查。合并前核对差异、冲突、必要检查和阻塞审查意见。
 
-[分层审查](.github/workflows/assign-layer-reviewers.yml) 按非草稿 PR 的改动路径分配标签和审查人。[后台同步](.github/workflows/auto-pull.yml) 只更新 `AUTO_PULL_BRANCH` 指定的本地分支引用，不会把 `dev` 合入当前分支。两项工作流均不编译固件，配置见 [CI 说明](.github/CI_SETUP.md)。
+[分层审查](.github/workflows/assign-layer-reviewers.yml) 在非草稿 PR 的[信号任务](.github/workflows/pr-review-signal.yml)成功后，由默认分支工作流按改动路径分配标签和审查人。[后台同步](.github/workflows/auto-pull.yml) 仅在推送分支匹配 `AUTO_PULL_BRANCH` 或 `AUTO_PULL_EXTRA_BRANCH` 时更新同名本地分支引用，不会把 `dev` 合入当前分支。[固件构建](.github/workflows/build.yml) 检查两个底盘配置，其他目标仍须单独验证。配置见 [CI 说明](.github/CI_SETUP.md)。

@@ -11,7 +11,6 @@
 #include "super_cap_HKUST.h"
 
 static SuperCapInstance *super_cap_instance = NULL; // 可以由app保存此指针
-DaemonInstance *supercap_daemon_instance; // daemon实例，用于监测通信状态
 
 
 /**
@@ -19,17 +18,21 @@ DaemonInstance *supercap_daemon_instance; // daemon实例，用于监测通信�
  *
  * @param instance 超级电容实例指针
  */
-static void SuperCapOfflineCallback()
+static void SuperCapOfflineCallback(void *owner)
 {
+    (void)owner;
     LOGWARNING("[supercap] supercap offline, restart communication.");
     // 可以在这里添加离线处理逻辑，例如禁用超电输出等
 }
 
 static void DecodeSuperCap(CANInstance *_instance)
 {
+    if (_instance->rx_len != sizeof(super_cap_instance->cap_msg)) {
+        return;
+    }
     memcpy(&super_cap_instance->cap_msg, _instance->rx_buff, sizeof(super_cap_instance->cap_msg));
-    // 重载daemon，表示正常接收到数据
-    DaemonReload(supercap_daemon_instance);
+    super_cap_instance->has_feedback = 1U;
+    DaemonReload(super_cap_instance->daemon);
 }
 
 SuperCapInstance *SuperCapInit(SuperCap_Init_Config_s *supercap_config)
@@ -37,15 +40,15 @@ SuperCapInstance *SuperCapInit(SuperCap_Init_Config_s *supercap_config)
     super_cap_instance = (SuperCapInstance *)malloc(sizeof(SuperCapInstance));
     memset(super_cap_instance, 0, sizeof(SuperCapInstance));
 
-    supercap_config->can_config.can_module_callback = DecodeSuperCap;
-    super_cap_instance->can_instance = CANRegister(&supercap_config->can_config);
-
     Daemon_Init_Config_s daemon_config= {
-      .callback = SuperCapOfflineCallback, // 离线时调用的回调函数,会重启串口接收
+      .callback = SuperCapOfflineCallback,
       .owner_id = NULL,
       .reload_count = 5, // 50ms
-    };; // daemon配置
-    supercap_daemon_instance = DaemonRegister(&daemon_config);
+    };
+    super_cap_instance->daemon = DaemonRegister(&daemon_config);
+
+    supercap_config->can_config.can_module_callback = DecodeSuperCap;
+    super_cap_instance->can_instance = CANRegister(&supercap_config->can_config);
 
     return super_cap_instance;
 }

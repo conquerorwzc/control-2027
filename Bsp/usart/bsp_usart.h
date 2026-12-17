@@ -25,6 +25,7 @@ typedef struct
 {
     _Alignas(32) uint8_t recv_buff[USART_RXBUFF_LIMIT]; // 预先定义的最大buff大小,如果太小请修改USART_RXBUFF_LIMIT
     uint8_t recv_buff_size;                // 模块接收一包数据的大小
+    uint16_t recv_len;                     // 本次回调中 recv_buff 的有效字节数
     UART_HandleTypeDef *usart_handle;      // 实例对应的usart_handle
     usart_module_callback module_callback; // 解析收到的数据的回调函数
 } USARTInstance;
@@ -53,22 +54,14 @@ void USARTServiceInit(USARTInstance *_instance);
 
 
 /**
- * @brief 通过调用该函数可以发送一帧数据,需要传入一个usart实例,发送buff以及这一帧的长度
- * @note 在短时间内连续调用此接口,若采用IT/DMA会导致上一次的发送未完成而新的发送取消.
- * @note 若希望连续使用DMA/IT进行发送,请配合USARTIsReady()使用,或自行为你的module实现一个发送队列和任务.
- * @todo 是否考虑为USARTInstance增加发送队列以进行连续发送?
- * 
- * @param _instance 串口实例
- * @param send_buf 待发送数据的buffer
- * @param send_size how many bytes to send
+ * @brief 以阻塞、中断或 DMA 方式发送 send_size 字节。
+ * @return 返回 HAL 发送状态，模式无效时返回 HAL_ERROR。
+ * @note IT/DMA 返回 HAL_OK 仅表示发送已启动，发送完成前须保持 send_buf 有效且内容不变。
  */
-void USARTSend(USARTInstance *_instance, uint8_t *send_buf, uint16_t send_size,USART_TRANSFER_MODE mode);
+HAL_StatusTypeDef USARTSend(USARTInstance *_instance, uint8_t *send_buf, uint16_t send_size, USART_TRANSFER_MODE mode);
 
 /**
- * @brief 判断串口是否准备好,用于连续或异步的IT/DMA发送
- *
- * @param _instance 要判断的串口实例
- * @return uint8_t ready 1, busy 0
+ * @brief 查询串口当前的发送状态，就绪返回 1，否则返回 0。
  */
 uint8_t USARTIsReady(USARTInstance *_instance);
 

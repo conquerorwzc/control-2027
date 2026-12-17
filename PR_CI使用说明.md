@@ -7,8 +7,9 @@
 | 功能 | 触发方式 | 作用 |
 | --- | --- | --- |
 | Pull Request | 将开发分支推送到 GitHub 后创建 PR | 集中展示变更、讨论、审查和合并代码 |
-| 分层审查 CI | PR 创建、更新、重新打开或转为 Ready for review | 根据修改目录添加标签，并邀请对应审查人 |
-| 后台同步本地分支 | `AUTO_PULL_BRANCH` 指定的分支发生 push | 自托管 Runner 创建或快进对应的本地分支引用 |
+| 固件构建 | 向 `dev` 或 `master` 提 PR、更新 PR 或推送到这两个分支 | 交叉编译 F4 和 H7 底盘 |
+| 分层审查 CI | 非草稿 PR 的信号任务成功后 | 根据修改目录添加标签，并邀请对应审查人 |
+| 后台同步本地分支 | `master` 或 `dev` 收到推送 | 自托管 Runner 创建或快进对应的本地分支引用 |
 | Codex AI 审查 | 在 PR 中评论 `@codex review`，或开启自动审查 | 检查代码并在 PR 中给出审查意见 |
 | Codex AI 修改 | 在 PR 中通过 `@codex` 描述修改任务 | 修复审查问题或合并冲突，并将提交推送回 PR 分支 |
 
@@ -114,11 +115,11 @@ gh pr create --base dev --head <开发分支名> --fill
 
 尚未完成的 PR 应创建为 Draft，准备接受审查后再点击 **Ready for review**。
 
-## 4. PR 分层审查 CI
+## 4. PR 构建与分层审查
 
-[分层审查工作流](.github/workflows/assign-layer-reviewers.yml) 负责分配标签和审查人。它与后台同步工作流均不编译固件，构建结果需单独验证。
+[分层审查工作流](.github/workflows/assign-layer-reviewers.yml) 负责分配标签和审查人。[固件构建](.github/workflows/build.yml) 单独检查两套 Debug 配置，覆盖范围和本地复现命令见 [CI 说明](.github/CI_SETUP.md#3-自动编译)。
 
-非 Draft PR 创建、更新、重新打开或转为 Ready for review 时，CI 会根据改动路径自动处理：
+非草稿 PR 创建、更新、重新打开或转为 Ready for review 时会触发 [PR 信号](.github/workflows/pr-review-signal.yml)。信号成功后，分层审查工作流按以下路径处理。同样适用于 fork 和 Dependabot PR。
 
 | 改动路径 | 自动标签 | 审查人配置 |
 | --- | --- | --- |
@@ -129,7 +130,7 @@ gh pr create --base dev --head <开发分支名> --fill
 
 一个 PR 涉及多个区域时，工作流会添加相应的多个标签，并按配置邀请审查人。PR 作者不会被邀请审查自己的 PR。
 
-在 PR 的 **Checks** 页面或仓库的 [Actions 页面](https://github.com/conquerorwzc/control-2027/actions)可以查看运行结果。
+PR 的 **Checks** 显示信号任务，实际分配结果请在仓库 [Actions](https://github.com/conquerorwzc/control-2027/actions) 中查看。
 
 > 审查人名单由仓库管理员通过 Actions Variables 配置。管理员设置方法见 `.github/CI_SETUP.md`。
 
@@ -220,9 +221,9 @@ gh pr merge <PR编号> --merge
 
 ## 8. 后台同步本地分支
 
-[后台同步工作流](.github/workflows/auto-pull.yml) 的目标由 `AUTO_PULL_BRANCH` 独立指定。PR 的目标分支不会改变这个配置。
+[后台同步工作流](.github/workflows/auto-pull.yml) 用 `AUTO_PULL_BRANCH` 和可选的 `AUTO_PULL_EXTRA_BRANCH` 分别指定一个分支。仓库使用 `master` 和 `dev`。每次只同步收到推送的分支，PR 的目标分支不会改变这个配置。
 
-变量为空时跳过。目标分支发生 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 执行以下操作。
+未匹配任何配置的分支会跳过。目标分支发生 push 时，带有 `auto-pull` 标签的 Windows 自托管 Runner 执行以下操作。
 
 1. 检查目标目录和 `origin` 是否属于本仓库；
 2. 获取远程目标分支；
@@ -246,16 +247,16 @@ git switch <开发分支名>
 git merge origin/dev
 ```
 
-管理员关于自托管 Runner、`AUTO_PULL_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
+管理员关于自托管 Runner、`AUTO_PULL_BRANCH`、`AUTO_PULL_EXTRA_BRANCH` 和 `AUTO_PULL_PATH` 的配置方法见 `.github/CI_SETUP.md`。
 
 ## 9. 常见问题
 
 ### PR 没有自动添加标签或审查人
 
-1. 确认 PR 不是 Draft；
-2. 打开 PR 的 **Checks** 或仓库 **Actions** 查看 `Assign layer reviewers`；
-3. 确认仓库 Actions Variables 已配置对应审查人；
-4. 修改 PR 后重新 push，或关闭并重新打开 PR。
+1. 确认 PR 已转为正式审查。合并冲突期间不会触发信号，解决冲突并推送后再检查。
+2. 检查 `PR review signal` 是否成功，外部 PR 可能在等待运行批准。
+3. 在仓库 **Actions** 查看默认分支的 `Assign layer reviewers`，并确认已配置审查人。
+4. 若无法唯一匹配 PR，手动添加标签和审查人。
 
 ### `@codex review` 没有反应
 
@@ -267,9 +268,9 @@ git merge origin/dev
 
 ### 后台同步失败
 
-1. 打开 Actions 中的 `Auto update local master ref` 日志；
+1. 在 Actions 中按分支查找 `auto-pull.yml` 的运行记录。
 2. 确认自托管 Runner 在线并具有 `Windows` 和 `auto-pull` 标签；
-3. 确认 `AUTO_PULL_PATH`、`AUTO_PULL_BRANCH` 及目标仓库的 `origin` 地址正确。仓库更名后需核对地址中的仓库名。
+3. 确认 `AUTO_PULL_PATH`、`AUTO_PULL_BRANCH`、`AUTO_PULL_EXTRA_BRANCH` 及目标仓库的 `origin` 地址正确。仓库更名后需核对地址中的仓库名。
 4. 确认没有 worktree 正在检出目标分支。
 5. 如果本地目标分支已分叉，人工确认并处理本地提交，不要强制覆盖。
 
