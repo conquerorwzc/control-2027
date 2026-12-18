@@ -4,8 +4,6 @@
 #include "bsp_log.h"
 #include "general_def.h"
 
-// TODO: FDCAN should be downward compatible with CAN, interface & init function should be modified
-
 static uint8_t idx = 0;  // register idx,是该文件的全局电机索引,在注册时使用
 /* DJI电机的实例,此处仅保存指针,内存的分配将通过电机实例初始化时通过malloc()进行 */
 static DJIMotorInstance* dji_motor_instance[DJI_MOTOR_CNT] = {NULL};  // 会在control任务中遍历该指针数组进行pid计算
@@ -295,7 +293,6 @@ static void MotorSenderGrouping(DJIMotorInstance* motor, CAN_Init_Config_s* conf
 #endif
 
 /**
- * @todo  是否可以简化多圈角度的计算？
  * @brief 根据返回的can_instance对反馈报文进行解析
  *
  * @param _instance 收到数据的instance,通过遍历与所有电机进行对比以选择正确的实例

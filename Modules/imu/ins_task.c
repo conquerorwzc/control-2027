@@ -233,7 +233,7 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   // 创建INS任务
   osThreadDef(instask, StartINSTASK, osPriorityAboveNormal, 0, 1024);
   insTaskHandle = osThreadCreate(osThread(instask), NULL);
-  return &INS;  // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
+  return &INS;
 }
 
 /* 注意以1kHz的频率运行此任务 */
