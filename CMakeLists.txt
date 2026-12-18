@@ -36,7 +36,8 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 #set(ROBOT_TYPE "sentry_gimbal")
 # 云台板（F4）：infantry_steering_gimbal；底盘板（H7）：infantry_steering_chassis，二选一。
 #set(ROBOT_TYPE "infantry_steering_chassis")
-set(ROBOT_TYPE "infantry_steering_gimbal")
+# set(ROBOT_TYPE "infantry_steering_gimbal")
+set(ROBOT_TYPE "sentry_tunnel_chassis")
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")
@@ -97,7 +98,8 @@ if (ROBOT_TYPE STREQUAL "infantry_wheel_legged_sjtu" OR ROBOT_TYPE STREQUAL "inf
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/VT13/VT13.c")
 elseif (ROBOT_TYPE STREQUAL "infantry_mecanum" OR
         ROBOT_TYPE STREQUAL "sentry_omni_chassis" OR
-        ROBOT_TYPE STREQUAL "sentry_omni_gimbal")
+        ROBOT_TYPE STREQUAL "sentry_omni_gimbal" OR
+        ROBOT_TYPE STREQUAL "sentry_tunnel_chassis")
     list(APPEND BASE_SOURCES "${CMAKE_SOURCE_DIR}/Modules/remote/new_RC_VT13.c")
 endif ()
 
