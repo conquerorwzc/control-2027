@@ -257,7 +257,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .big_yaw_motor_config =
         {
 
-            .motor_type = J4310,
+            .motor_type = J4310M,
             .can_init_config =
                 {
                     .can_handle = &hcan1,
