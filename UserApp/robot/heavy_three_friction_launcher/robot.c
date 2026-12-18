@@ -39,7 +39,7 @@
 #include "remote_control.h"
 #include "controller.h"  // ErrorType_e / PID_MOTOR_BLOCKED_ERROR
 #include "dmmotor.h"     // 拨盘: 达妙 DM-J4310
-#include "master_process.h"
+#include "bench_vision.h"
 
 #include <math.h>
 #include <string.h>
@@ -65,6 +65,7 @@ static ShootInstance *shoot_inst;//云台，三摩擦，拨盘，发射指令
 static RC_ctrl_t command_rc;  // 本轮任务共用同一帧拨杆和摇杆值
 static uint8_t feed_armed;    // 切档或断联后，先回中才允许下拉
 static uint8_t feed_requested;
+static uint8_t vision_mode;
 
 /* 左摇杆回中锁: 1=允许触发, 0=已触发过一次, 回中后解锁 */
 static uint8_t stick_armed = 1;
@@ -143,9 +144,9 @@ static void RemoteControlSet(void) {
   const uint8_t sw_right = command_rc.rc.switch_right;
   const uint8_t auto_fire = switch_is_up(sw_right);
   const uint8_t aim_requested = !switch_is_up(sw_left) && (switch_is_mid(sw_right) || auto_fire);
-  VisionSetMode(aim_requested);
+  vision_mode = aim_requested;
   Vision_Receive_s vision;
-  const uint8_t fresh = aim_requested && VisionReadFrame(&vision);
+  const uint8_t fresh = aim_requested && BenchVisionReadFrame(&vision);
   const uint8_t tracking = fresh && BenchVisionTargetUsable(&vision);
   if (tracking) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_VISION;
@@ -370,7 +371,7 @@ static void EmergencyHandler(void) {
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
     shoot_ctrl_cmd->load_mode = LOAD_STOP;
-    VisionSetMode(0);
+    vision_mode = 0;
     feed_armed = 0;
     feed_requested = 0;
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
@@ -524,12 +525,10 @@ void RobotInit() {
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
 
-  /* 视觉模块会返回同一个 INS 单例；这里只初始化 USB VCP 和协议收发。 */
+  /* 台架单独注册 USB 接收回调，发送时直接使用云台已初始化的 IMU。 */
   robot->vision_recv_data =
-      VisionInit(&gimbal_init_config.imu_init_config);
-  VisionSetRefereeData(shoot_init_config.shoot_param.target_speed,
-                       BENCH_VISION_ROBOT_ID);
-  VisionSetMode(0);
+      BenchVisionInit(shoot_init_config.shoot_param.target_speed, BENCH_VISION_ROBOT_ID);
+  vision_mode = 0;
 
   /* ---------------- 拨盘: 达妙 DM-J4310 ----------------
    * 注册在这里, os_task.c 里紧接着 RobotInit() 调用的 DMMotorTaskInit() 才会给它建发送任务。
@@ -588,7 +587,7 @@ static void RobotCMDTask(void) {
 
 void RobotTask() {
   RobotCMDTask();
-  VisionSend();
+  BenchVisionSend(robot->gimbal->gimbal_IMU_data, vision_mode);
   GimbalTask();          // 云台: yaw + pitch(达妙, 由 gimbal 直接驱动)
   ShootTask();           // 三只摩擦轮和 DJI 拨盘
 

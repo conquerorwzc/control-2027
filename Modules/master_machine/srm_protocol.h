@@ -15,8 +15,8 @@ typedef struct
   short size_list[32]; ///< 数据包大小
 } Message;
 
-/* 解码一帧 SRM 数据，长度包含两字节长度头。返回本帧的 ID 位图，错误返回 0。 */
-uint32_t SrmDecodeFrame(const uint8_t *data, uint16_t len, const Message *receive);
+/*接收数据处理*/
+uint16_t get_srm_protocol_info(uint8_t *rx_buf, Message *receive);
 
 
 // 发送打包函数声明

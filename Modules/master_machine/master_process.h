@@ -5,7 +5,7 @@
 #include "ins_task.h"
 #include "seasky_protocol.h"
 
-#define VISION_RECV_SIZE 38u // ID 1~4 齐全时的长度，只有 ID 1、2 时为 18 字节
+#define VISION_RECV_SIZE 38u // 当前为固定值,38字节
 #define VISION_SEND_SIZE 36u
 
 #pragma pack(1)
@@ -132,9 +132,6 @@ typedef struct
  * @note 裁判系统数据通过VisionSetRefereeData()独立更新。
  */
 Vision_Receive_s *VisionInit(IMU_Init_Config_s *imu_init_config);
-
-/* 获取同一帧的视觉数据。没有角度或已超时返回 0，未携带 ID 2 时 fire_flag 为 0。 */
-uint8_t VisionReadFrame(Vision_Receive_s *frame);
 
 // /**
 //  * @brief 发送视觉数据
