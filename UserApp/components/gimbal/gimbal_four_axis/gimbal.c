@@ -1207,6 +1207,10 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     gimbal->gravity_feedforward.config = gimbal_init_config->gravity_config;
     gimbal->pitch_feedforward.burst_config = gimbal_init_config->burst_config;
+    gimbal->vision_feedforward.vel_ff_yaw = gimbal_init_config->vision_ff_config.vel_ff_yaw;
+    gimbal->vision_feedforward.vel_ff_pitch = gimbal_init_config->vision_ff_config.vel_ff_pitch;
+    gimbal->vision_feedforward.acc_ff_yaw = gimbal_init_config->vision_ff_config.acc_ff_yaw;
+    gimbal->vision_feedforward.acc_ff_pitch = gimbal_init_config->vision_ff_config.acc_ff_pitch;
 #if GRAVITY_CALIB_ENABLE
     gimbal->gravity_calib_config = gimbal_init_config->gravity_calib_config;
 #endif

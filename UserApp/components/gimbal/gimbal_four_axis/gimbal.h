@@ -249,6 +249,20 @@ typedef struct {
 } PitchFeedforwardInstance;
 
 typedef struct {
+    float vel_ff_yaw;    // 视觉角速度前馈增益（Yaw）
+    float vel_ff_pitch;  // 视觉角速度前馈增益（Pitch）
+    float acc_ff_yaw;    // 视觉角加速度前馈增益（Yaw）
+    float acc_ff_pitch;  // 视觉角加速度前馈增益（Pitch）
+} VisionFeedforward_Init_Config_s;
+
+typedef struct {
+    volatile float vel_ff_yaw;
+    volatile float vel_ff_pitch;
+    volatile float acc_ff_yaw;
+    volatile float acc_ff_pitch;
+} VisionFeedforwardInstance;
+
+typedef struct {
     float speed_rad_s;      // 速度 PID 目标前馈
     float total_torque_nm;  // 视觉加速度前馈；驱动的 current_feedforward 读它
 } BigYawFeedforwardInstance;
@@ -298,6 +312,7 @@ typedef struct {
     BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
+    VisionFeedforward_Init_Config_s vision_ff_config;  // 视觉速度/加速度前馈增益
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
     // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
     // 竖直、连发和水平稳定状态使用硬 PID。enable = 0 时始终用上面 motor_config 里的 PID。
@@ -322,6 +337,7 @@ typedef struct {
     GravityFeedforwardInstance gravity_feedforward;
     PitchFeedforwardInstance pitch_feedforward;
     BigYawFeedforwardInstance big_yaw_feedforward;
+    VisionFeedforwardInstance vision_feedforward;  // 视觉前馈增益，Ozone 可在线修改
     SmallPitchFeedbackInstance small_pitch_feedback;
     // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。
     AxisLimit_Config_s small_yaw_limit;
