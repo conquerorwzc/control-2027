@@ -33,22 +33,13 @@ typedef enum
     SIDE_COUNT  // 勾取与牵引的总轴数，作为数组长度和循环上界。
 } SideIndex;
 
-/** 右拨杆选择的手动模式。一级台阶只能从升降／引导模式触发。 */
+/** 右拨杆选择的手动模式。 */
 typedef enum
 {
-    CHASSIS_OFF,        // 遥控离线或右拨杆未在上／中档，各组停止输出并退出台阶流程。
-    CHASSIS_LIFT_GUIDE, // 右拨杆中档。右摇杆控制抬升和引导，允许触发一级台阶。
+    CHASSIS_OFF,        // 遥控离线或右拨杆未在上／中档，各组停止输出。
+    CHASSIS_LIFT_GUIDE, // 右拨杆中档。右摇杆控制抬升和引导。
     CHASSIS_TRACTION    // 右拨杆上档。右摇杆横向控制勾取、纵向控制牵引，已回零的抬升冻结轨迹，引导保持目标。
 } ChassisMode;
-
-/** 一级台阶阶段，由底盘根据实测位移、引导角误差和推进计时更新。 */
-typedef enum
-{
-    STEP_IDLE,    // 空闲。抬升已回零时可接受一次新的上台阶请求。
-    STEP_EXTEND,  // 伸出齿条，麦轮目标为零，等待前后两组各自到位。
-    STEP_ADVANCE, // 保持抬升伸出，按同一时间基准推进引导斜坡和麦轮速度曲线。
-    STEP_RETRACT  // 麦轮目标为零，引导保持结束目标，齿条收至零位后结束。
-} StepStage;
 
 #define CHASSIS_CMD_TOPIC "armored_chassis_cmd"
 
@@ -56,7 +47,6 @@ typedef enum
 typedef struct
 {
     ChassisMode mode;           // 本周期有效的手动档位或失能状态。
-    bool start_step;            // 左拨杆有效上拨时置位一个周期。
     float forward, left, dial;  // 归一化的车体平移和转向输入
     float lift, guide;          // 手动升降、引导
     float side_2006, side_3508; // 勾取、牵引的归一化杆量。回中时停止累加目标角，已记零的轴继续保持位置。
@@ -91,20 +81,6 @@ typedef struct
         contact_time_s; // 触挡需同时满足低转速和高反馈电流，连续时间以 s 计。
 } SideParam;
 
-/** 一级台阶麦轮速度曲线的一个采样点。相邻点之间作线性插值。 */
-typedef struct
-{
-    float time_s, speed_deg_s; // 距引导启动的秒数、四个麦轮共用的目标转子角速度（°/s）。
-} WheelSpeedPoint;
-
-/** 一级台阶的实测曲线、引导行程和机构到位容差。 */
-typedef struct
-{
-    WheelSpeedPoint wheel_curve[5]; // 时间原点为引导开始运动
-    float guide_move_deg, guide_time_s, guide_tolerance_deg,
-        lift_tolerance_mm; // 引导相对行程（转子 °）、斜坡时长（s）、单侧引导容差（°）、单根齿条容差（mm）。
-} StepParam;
-
 /** 机构在运行期间使用的只读参数，由车型配置提供。 */
 typedef struct
 {
@@ -112,7 +88,6 @@ typedef struct
     float guide_rate_deg_s;                           // 手动引导满杆时增加目标角的速率（转子 °/s）。
     LiftParam lift;
     SideParam side;
-    StepParam step;
 } Chassis_Param_s;
 
 /** 底盘注册所需配置。电机驱动会在注册时回填 CAN 回调和实例指针。 */
@@ -160,25 +135,16 @@ typedef struct
     uint32_t last_tick;                    // 四轴共用的上次 DWT 时间戳。
 } SideState;
 
-/** 一次上台阶动作跨周期保留的阶段、计时和引导起点。 */
-typedef struct
-{
-    StepStage stage;
-    float advance_s, guide_start_deg; // 推进阶段累计时间（s）、启动台阶动作时的引导目标偏移（°）。
-    uint32_t last_tick;               // DWT 上次读数，供本机构单独计算相邻调用的时间差。
-} StepState;
-
 /** 底盘组件实例。robot.chassis 是在 Ozone 查看四组执行机构状态的入口。 */
 typedef struct
 {
     const Chassis_Param_s *param;
     Subscriber_t *cmd_sub;
     DJIMotorInstance *wheel[CORNER_COUNT];
-    float rotate_command; // 滤波后的归一化转向量，失能或开始台阶动作时清零。
+    float rotate_command; // 滤波后的归一化转向量，失能时清零。
     LiftState lift;
     GuideState guide;
     SideState side;
-    StepState step;
 } ChassisInstance;
 
 /**

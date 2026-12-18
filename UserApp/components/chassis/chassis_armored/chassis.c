@@ -151,10 +151,9 @@ static bool LiftHomeTask(LiftState *lift, const LiftParam *param, float dt)
  * @param[in,out] chassis 持有抬升状态、机械参数及电机实例。
  * @param[in] enabled 当前档位是否允许抬升输出。
  * @param[in] hold_position 上档时冻结共用轨迹，使用已建立的零位保持位置。
- * @param[in] lift_stick 归一化杆量。正值伸出，负值收回，零值沿用已保存或半自动给定的目标。
- * @return 本周期已更新正常位置反馈并下发位置参考时为 true；失能、反馈无效或回零期间为 false。
+ * @param[in] lift_stick 归一化杆量。正值伸出，负值收回，零值沿用已保存的目标。
  */
-static bool LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position, float lift_stick)
+static void LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position, float lift_stick)
 {
     LiftState *lift = &chassis->lift;
     const LiftParam *param = &chassis->param->lift;
@@ -179,7 +178,7 @@ static bool LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position,
     else if (!lift->reference_ready)
     {
         if (LiftHomeTask(lift, param, dt))
-            return false;
+            return;
 
         all_ready = false;
     }
@@ -189,7 +188,7 @@ static bool LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position,
         for (unsigned int i = 0; i < CORNER_COUNT; ++i)
             DMMotorStop(lift->motor[i]);
 
-        return false;
+        return;
     }
 
     // 共用目标取后侧下限到 0 mm 的范围，让轨迹能走完后侧行程。前侧下限在分组参考处应用。
@@ -266,17 +265,15 @@ static bool LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position,
         DMMotorSetPIDRef(lift->motor[i], angle_ref_rad);
         DMMotorEnable(lift->motor[i]);
     }
-    return true;
 }
 
 /**
  * @brief 以两台引导各自的上电零位为基准，下发相同的转子角偏移。
  * @param[in,out] chassis 持有两台引导的零位、共用目标和速率参数。
  * @param[in] enabled 当前档位是否允许引导输出。
- * @param[in] guide_stick 归一化横向杆量。传零时保留共用目标，台阶流程可先更新该目标。
- * @return 两路均有零位、反馈在线且已下发位置参考时为 true。
+ * @param[in] guide_stick 归一化横向杆量。传零时保留共用目标。
  */
-static bool GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
+static void GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
 {
     GuideState *guide = &chassis->guide;
     DJIMotorInstance *left = guide->motor[GUIDE_LEFT];
@@ -299,7 +296,7 @@ static bool GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
     {
         DJIMotorStop(left);
         DJIMotorStop(right);
-        return false;
+        return;
     }
 
     // 归一化杆量乘满杆角速度和本次周期时长，得到本周期应增加的相对转子角度。
@@ -310,7 +307,6 @@ static bool GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
     DJIMotorSetPIDRef(right, guide->zero_deg[GUIDE_RIGHT] + guide->target_deg);
     DJIMotorEnable(left);
     DJIMotorEnable(right);
-    return true;
 }
 
 /**
@@ -453,149 +449,10 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
     }
 }
 
-/**
- * @brief 按实测曲线插值，计算一级台阶推进时四轮共用的目标转速。
- * @param[in] param 时间点严格递增的麦轮速度曲线。
- * @param[in] elapsed_s 从引导开始推进算起的时间（s），包含麦轮启动前的等待。
- * @return 转子角速度（°/s）。第一个点之前以及最后一个点起均给零速。
- */
-static float FirstStepWheelSpeed(const StepParam *param, float elapsed_s)
-{
-    // 分段按相邻两点的时间差插值。麦轮和引导使用同一个推进时钟。
-    const WheelSpeedPoint *points = param->wheel_curve;
-
-    if (elapsed_s < points[0].time_s)
-        return 0.0f;
-
-    for (unsigned int i = 1; i < sizeof(param->wheel_curve) / sizeof(points[0]); ++i)
-    {
-        if (elapsed_s < points[i].time_s)
-        {
-            const float fraction = (elapsed_s - points[i - 1].time_s) / (points[i].time_s - points[i - 1].time_s);
-            return points[i - 1].speed_deg_s + fraction * (points[i].speed_deg_s - points[i - 1].speed_deg_s);
-        }
-    }
-
-    return 0.0f;
-}
-
-/**
- * @brief 判断共用轨迹和四根齿条反馈是否都到达当前阶段的端点。
- * @param[in] chassis 使用本周期 LiftTask 刷新的共用参考与逐轴位移反馈。
- * @param[in] target_mm 共用轨迹端点（mm），全伸取后组下限，收回取零。
- * @return 轨迹已到端点，且四轴各自进入所属前／后组的位置容差时为 true。
- */
-static bool FirstStepLiftAtTarget(const ChassisInstance *chassis, float target_mm)
-{
-    const LiftState *lift = &chassis->lift;
-    const LiftParam *param = &chassis->param->lift;
-    // LiftTask 到达最后一步时直接把参考赋值为目标，因此这里比较端点值。
-    if (lift->ref_mm != target_mm)
-        return false;
-
-    const float front_mm = fmaxf(param->front_min_mm, target_mm);
-    const float rear_mm = fmaxf(param->rear_min_mm, target_mm);
-    const float tolerance_mm = chassis->param->step.lift_tolerance_mm;
-
-    return fabsf(lift->position_mm[CORNER_LF] - front_mm) <= tolerance_mm &&
-           fabsf(lift->position_mm[CORNER_RF] - front_mm) <= tolerance_mm &&
-           fabsf(lift->position_mm[CORNER_LR] - rear_mm) <= tolerance_mm &&
-           fabsf(lift->position_mm[CORNER_RR] - rear_mm) <= tolerance_mm;
-}
-
-/**
- * @brief 按伸出、推进、收回的顺序执行一次一级台阶动作。
- * @param[in,out] chassis 保存当前阶段、推进时间以及各机构的实测和目标。
- * @param[in] allowed 仅在线且右拨杆处于中档时允许半自动接管。
- * @param[in] start 左拨杆上拨产生的单周期触发，只在空闲且抬升已回零时生效。
- * @return true 表示本周期已接管麦轮、抬升和引导。即使本周期刚结束或因反馈异常退出，
- *         也会完成本周期的麦轮下发，下一周期才交回手动。
- */
-static bool FirstStepTask(ChassisInstance *chassis, bool allowed, bool start)
-{
-    StepState *step = &chassis->step;
-    const StepParam *param = &chassis->param->step;
-    const float dt = DWT_GetDeltaT(&step->last_tick);
-
-    if (!allowed)
-    {
-        // 中途退出时，用当前轨迹参考作为交回手动后的保持目标。
-        if (step->stage != STEP_IDLE)
-            chassis->lift.target_mm = chassis->lift.ref_mm;
-
-        step->stage = STEP_IDLE;
-        return false;
-    }
-
-    if (step->stage == STEP_IDLE)
-    {
-        if (!start || !chassis->lift.reference_ready)
-            return false;
-
-        step->stage = STEP_EXTEND;
-        step->guide_start_deg = chassis->guide.target_deg;
-        chassis->rotate_command = 0.0f;
-    }
-
-    // 伸出和推进期间保持伸出目标，收回阶段把目标设到上挡块零位。
-    chassis->lift.target_mm = step->stage == STEP_RETRACT ? 0.0f : chassis->param->lift.rear_min_mm;
-    const bool lift_running = LiftTask(chassis, true, false, 0.0f);
-
-    if (step->stage == STEP_ADVANCE)
-    {
-        step->advance_s += dt;
-        // 进度最多为 1，到达本次目标角增量后保持，等待实际角度跟上。
-        chassis->guide.target_deg =
-            step->guide_start_deg + param->guide_move_deg * fminf(1.0f, step->advance_s / param->guide_time_s);
-    }
-
-    const bool guide_running = GuideTask(chassis, true, 0.0f);
-    float wheel_speed_deg_s = 0.0f;
-
-    if (!lift_running || !guide_running)
-    {
-        // 任一组无法继续闭环时结束本次动作，本周期的麦轮目标为零。
-        chassis->lift.target_mm = chassis->lift.ref_mm;
-        step->stage = STEP_IDLE;
-    }
-    else if (step->stage == STEP_EXTEND && FirstStepLiftAtTarget(chassis, chassis->param->lift.rear_min_mm))
-    {
-        // 以四根齿条到位的时刻作为引导与麦轮推进的共同时间零点。
-        step->advance_s = 0.0f;
-        step->stage = STEP_ADVANCE;
-    }
-    else if (step->stage == STEP_ADVANCE)
-    {
-        wheel_speed_deg_s = FirstStepWheelSpeed(param, step->advance_s);
-
-        const DJIMotorInstance *left = chassis->guide.motor[GUIDE_LEFT];
-        const DJIMotorInstance *right = chassis->guide.motor[GUIDE_RIGHT];
-        const float left_error_deg = left->motor_controller.pid_ref - left->measure.total_angle;
-        const float right_error_deg = right->motor_controller.pid_ref - right->measure.total_angle;
-
-        // 引导斜坡完成时，麦轮曲线已经归零。左右引导均到位后开始收回。
-        if (step->advance_s >= param->guide_time_s && fabsf(left_error_deg) <= param->guide_tolerance_deg &&
-            fabsf(right_error_deg) <= param->guide_tolerance_deg)
-        {
-            step->stage = STEP_RETRACT;
-        }
-    }
-    else if (step->stage == STEP_RETRACT && FirstStepLiftAtTarget(chassis, 0.0f))
-    {
-        step->stage = STEP_IDLE;
-    }
-
-    for (unsigned i = 0; i < CORNER_COUNT; ++i)
-        DJIMotorSetPIDRef(chassis->wheel[i], wheel_speed_deg_s);
-    return true;
-}
-
 void ChassisTask(ChassisInstance *chassis)
 {
     Chassis_Ctrl_Cmd_s cmd = {.mode = CHASSIS_OFF};
     SubGetMessage(chassis->cmd_sub, &cmd);
-    // 先让台阶流程处理接管或退出；active 决定本周期能否再用手动目标覆盖输出。
-    const bool active = FirstStepTask(chassis, cmd.mode == CHASSIS_LIFT_GUIDE, cmd.start_step);
 
     if (cmd.mode == CHASSIS_OFF)
     {
@@ -608,13 +465,9 @@ void ChassisTask(ChassisInstance *chassis)
         return;
     }
 
-    if (!active)
-    {
-        DriveWheels(chassis, &cmd);
-        LiftTask(chassis, true, cmd.mode == CHASSIS_TRACTION, cmd.lift);
-        GuideTask(chassis, true, cmd.guide);
-    }
-    // 台阶只接管麦轮、抬升和引导。勾取和牵引仍需保持位置、检测堵转或完成回零。
+    DriveWheels(chassis, &cmd);
+    LiftTask(chassis, true, cmd.mode == CHASSIS_TRACTION, cmd.lift);
+    GuideTask(chassis, true, cmd.guide);
     SideTask(chassis, true, cmd.side_2006, cmd.side_3508);
     for (unsigned i = 0; i < CORNER_COUNT; ++i)
         DJIMotorEnable(chassis->wheel[i]);

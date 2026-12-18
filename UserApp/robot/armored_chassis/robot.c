@@ -50,11 +50,6 @@ void RobotTask(void)
         cmd.dial = RemoteAxis(remote->rc.dial);
     }
 
-    // 先消费上周期的 armed，再保存本周期的拨杆位置。持续上拨或以左上档进入中档均不会重触发。
-    cmd.start_step = cmd.mode == CHASSIS_LIFT_GUIDE && robot.first_step_armed && switch_is_up(remote->rc.switch_left);
-    robot.first_step_armed = cmd.mode == CHASSIS_LIFT_GUIDE &&
-                             (switch_is_mid(remote->rc.switch_left) || switch_is_down(remote->rc.switch_left));
-
     PubPushMessage(robot.cmd_pub, &cmd);
     ChassisTask(&robot.chassis);
 }

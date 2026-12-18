@@ -44,23 +44,6 @@ static const Chassis_Param_s kChassisParam = {
             .contact_current = 300.0f,
             .contact_time_s = 0.08f,
         },
-    .step =
-        {
-            .wheel_curve =
-                {
-                    // 以引导启动为 t=0，四轮共用转子角速度指令（°/s），负值为上台方向。
-                    {0.00f, 0.0f},
-                    {0.30f, 0.0f},      // 引导先行 0.30 s，随后麦轮开始加速
-                    {0.62f, -20800.0f}, // 进入恒速段
-                    {1.50f, -20800.0f}, // 开始线性减速
-                    {1.65f, 0.0f},      // 与引导斜坡同时结束
-                },
-            // 在动作开始时的引导目标上叠加此行程；左右引导分别按自己的反馈判断到位。
-            .guide_move_deg = 79500.0f,
-            .guide_time_s = 1.65f,
-            .guide_tolerance_deg = 500.0f,
-            .lift_tolerance_mm = 5.0f,
-        },
 };
 
 // 驱动在注册时回填 CAN 回调和实例指针，各轴保留独立的可写配置。
