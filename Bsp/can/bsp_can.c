@@ -189,8 +189,6 @@ CANInstance *CANRegister(CAN_Init_Config_s *config) {
   return instance;  // 返回can实例指针
 }
 
-/* @todo 目前似乎封装过度,应该添加一个指向tx_buff的指针,tx_buff不应该由CAN instance保存 */
-/* 如果让CANinstance保存txbuff,会增加一次复制的开销 */
 uint8_t CANTransmit(CANInstance *_instance, float timeout) {
   static uint32_t busy_count;
   static volatile float wait_time __attribute__((unused));  // for cancel warning
