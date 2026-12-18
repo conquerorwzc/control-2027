@@ -3,15 +3,16 @@
 
 #include "gimbal.h"
 #include "shoot.h"
+#include "comm.h"
 
-#define BOARD_TX_ID 0x10
-#define BOARD_RX_ID 0x11
+extern float g_pitch_gravity_ff;
+#define DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT 30
 
 // 云台参数
 #define YAW_CHASSIS_ALIGN_ECD 5326
 #define PITCH_HORIZON_ECD 5748  // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
-#define PITCH_MAX_ANGLE 22.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
-#define PITCH_MIN_ANGLE -27.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
+#define PITCH_MAX_ANGLE 25.0f   // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
+#define PITCH_MIN_ANGLE -24.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 
 // 私有宏,自动将编码器转换成角度值
 #define YAW_ALIGN_ANGLE 296.5 //hero的计算比较特殊，直接从读出来
@@ -27,22 +28,22 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 1.0f,
+                            .Kp = 60.0f,
                             .Ki = 0.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 100.0f,
-                            .MaxOut = 500.0f,
+                            .IntegralLimit = 200.0f,
+                            .MaxOut = 1500.0f,
                         },
                     .speed_PID =
                         {
-                            .Kp = 1200.0f,
+                            .Kp = 10.0f,
                             .Ki = 0.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 5000.0f,
+                            .IntegralLimit = 3000.0f,
                             .MaxOut = 20000.0f,
                         },
                 },
@@ -52,7 +53,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
                     .angle_feedback_source = MOTOR_FEED,
                     .speed_feedback_source = MOTOR_FEED,
-                    .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
+                    .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
                     .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
                 },
             .motor_type = GM6020,
@@ -68,24 +69,25 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .angle_PID =
                         {
-                            .Kp = 3.0f,
+                            .Kp = 60.0f,
                             .Ki = 0.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 100.0f,
-                            .MaxOut = 500.0f,
+                            .IntegralLimit = 300.0f,
+                            .MaxOut = 1500.0f,
                         },
                     .speed_PID =
                         {
-                            .Kp = 1200.0f,
+                            .Kp = 30.0f,
                             .Ki = 0.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.0f,
                             .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                            .IntegralLimit = 5000.0f,
+                            .IntegralLimit = 3000.0f,
                             .MaxOut = 20000.0f,
                         },
+                    .current_feedforward_ptr = &g_pitch_gravity_ff,
                 },
             .controller_setting_init_config =
                 {
@@ -93,8 +95,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
                     .angle_feedback_source = MOTOR_FEED,
                     .speed_feedback_source = MOTOR_FEED,
-                    .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
-                    .feedback_reverse_flag = FEEDBACK_DIRECTION_NORMAL,
+                    .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+                    .feedback_reverse_flag =FEEDBACK_DIRECTION_NORMAL ,
+                    .feedforward_flag = CURRENT_FEEDFORWARD,
                 },
             .motor_type = GM6020,
             .can_init_config =
@@ -208,28 +211,92 @@ static Shoot_Init_Config_s shoot_init_config = {
         },
 };
 
-static CANComm_Init_Config_s comm_config = {
-  .recv_data_len = 24,        // 接收数据长度，根据实际需求调整
-  .send_data_len = 24,        // 发送数据长度，根据实际需求调整
-  .daemon_count = 1000,      // 看门狗重载计数，根据实际需求调整
-  .can_config = {
-    .can_handle = &hcan1,  // 假设使用CAN1，根据实际使用的CAN句柄调整
-    .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
-    .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
-    .id = NULL                   // 将在CANCommInit中设置
-  }
+/* ==================== 双板通信 (与 infantry_wheel_legged_sjtu 同构) ==================== */
+#if defined(GIMBAL_BOARD)
+static CANComm_Init_Config_s gimbal_main_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan2,
+            .tx_id = 0x012,
+            .rx_id = 0x011,
+        },
+    .recv_data_len = sizeof(((Chassis_Upload_Data_s*)0)->main),
+    .send_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->main),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
 };
 
-// CAN实例配置（用于数据存储）
-static CANInstance board_can_comm_data = {
-  .can_handle = &hcan1,
-  .tx_id = BOARD_TX_ID,          // 与comm_config中的ID保持一致
-  .rx_id = BOARD_RX_ID,
-  .txconf = {
-    .StdId = BOARD_TX_ID,      // 发送ID
-    .IDE = CAN_ID_STD,   // 标准帧
-    .RTR = CAN_RTR_DATA, // 数据帧
-    .DLC = 0x08,         // 数据长度8字节
-  }
+static CANComm_Init_Config_s gimbal_motion_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan2,
+            .tx_id = 0x214,
+            .rx_id = 0x213,
+        },
+    .recv_data_len = sizeof(((Chassis_Upload_Data_s*)0)->motion),
+    .send_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->motion),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
 };
+
+static CANComm_Init_Config_s gimbal_gamestate_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan2,
+            .tx_id = 0x216,
+            .rx_id = 0x215,
+        },
+    .recv_data_len = sizeof(((Chassis_Upload_Data_s*)0)->gamestate),
+    .send_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->gamestate),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
+};
+#endif
+
+
+/* ==================== 底盘板侧 (H7) ==================== */
+#if defined(CHASSIS_BOARD)
+static IMU_Init_Config_s chassis_imu_init_config = {
+    .flag = 1,
+    .offset_flag = 1,
+    .scale = {1.0f, 1.0f, 1.0f},
+    .Yaw = 0.0f,
+    .Pitch = 0.0f,
+    .Roll = 0.0f,
+    .GyroOffset = {0.0f, 0.0f, 0.0f},
+};
+static CANComm_Init_Config_s chassis_main_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan3,
+            .tx_id = 0x011,
+            .rx_id = 0x012,
+        },
+    .recv_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->main),
+    .send_data_len = sizeof(((Chassis_Upload_Data_s*)0)->main),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
+};
+
+static CANComm_Init_Config_s chassis_motion_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan3,
+            .tx_id = 0x213,
+            .rx_id = 0x214,
+        },
+    .recv_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->motion),
+    .send_data_len = sizeof(((Chassis_Upload_Data_s*)0)->motion),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
+};
+
+static CANComm_Init_Config_s chassis_gamestate_comm_conf = {
+    .can_config =
+        {
+            .can_handle = &hcan3,
+            .tx_id = 0x215,
+            .rx_id = 0x216,
+        },
+    .recv_data_len = sizeof(((Chassis_Fetch_Data_s*)0)->gamestate),
+    .send_data_len = sizeof(((Chassis_Upload_Data_s*)0)->gamestate),
+    .daemon_count = DOUBLE_BOARD_COMM_LOST_DAEMON_COUNT,
+};
+#endif
 #endif  // CONTROL_2026_ROBOT_CONFIG_H
+

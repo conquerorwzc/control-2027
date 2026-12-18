@@ -29,25 +29,41 @@
 #include "robot_config.h"
 #include "user_lib.h"
 
+float g_pitch_gravity_ff = 0.0f;
+
 static RobotInstance *robot;
 
 void RobotInit(void) {
     robot = (RobotInstance *)zmalloc(sizeof(RobotInstance));
 
+#if !defined(CHASSIS_BOARD)
 #ifdef STM32F407xx
     robot->rc_data = RemoteControlInit(&huart3);  // 自研板 DBUS 需接反相器串口
-#elif defined STM32H723XX
+#elif defined STM32H723xx
     robot->rc_data = RemoteControlInit(&huart5);
 #endif
 
     /* 云台 */
-    robot->gimbal = GimbalInit(&gimbal_init_config);
+    robot->gimbal = GimbalIKInit(&gimbal_init_config);
 
     /* 发射 */
     robot->shoot = ShootInit(&shoot_init_config);
+#endif
 
-    /* 控制层初始化(缓存指令指针 + 状态默认值) */
+    /* 双板通信初始化(3 条链路 + 掉线监测) */
+#ifndef ONE_BOARD
+    RobotCommInit(robot);
+#endif
+#if defined(CHASSIS_BOARD)
+    /* 初始化 H7 板载 BMI088 → INS_Task 1kHz 解算 */
+    robot->imu = INS_Init(&chassis_imu_init_config);
+#endif
+#if !defined(CHASSIS_BOARD)
+    /* 控制层: 缓存指令指针 + 状态初值 */
     CtrlInit(robot);
+#endif
+
+
 
     /* 丢弃首帧: 避免第一次任务用"开机至今"的巨大 dt */
     DWT_GetDeltaT(&robot->DWT_CNT);
@@ -61,8 +77,17 @@ void RobotTask(void) {
         robot->dt = 0.001f;  // 异常保护(调度卡顿/重复调用)
     }
 
+#if !defined(CHASSIS_BOARD)
     CtrlSolve(robot);  // 输入解析 + 控制量 + 急停保护
+#endif
 
-    GimbalTask();
+#ifndef ONE_BOARD
+    RobotCommTask(robot);  /* 双板通信收发 */
+#endif
+
+#if !defined(CHASSIS_BOARD)
+    GimbalIKTask();     /* IK + 关节闭环 */
     ShootTask();
+#endif
+
 }

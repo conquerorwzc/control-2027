@@ -3,8 +3,9 @@
 //
 
 #include "ctrl.h"
-
+#include "arm_math.h"
 #include "bsp_dwt.h"
+#include "general_def.h"
 #include "robot_config.h"
 #include "user_lib.h"
 
@@ -22,6 +23,10 @@
 
 /*  发射参数  */
 #define TRIGGER_LONG_PRESS_S 1.0f
+/* 重力补偿参数 */
+#define PITCH_GRAVITY_K 0.0f /*标定有问题,未启用*/
+/* 前馈限幅: 防止标定错误/异常姿态导致满电流 */
+#define PITCH_GRAVITY_FF_MAX 8000.0f
 
 /*  内部状态  */
 static Gimbal_Ctrl_Cmd_s *gimbal_cmd;
@@ -50,7 +55,19 @@ static void ShootAllOff(void) {
   shoot_cmd->load_mode = LOAD_STOP;
   press_l_last = 0;
 }
+static void PitchGravityFeedforward(RobotInstance *robot) {
+    /* 未使能 -> 清零 */
+    if (gimbal_cmd->gimbal_mode != GIMBAL_ON) {
+        g_pitch_gravity_ff = 0.0f;
+        return;
+    }
 
+    const float pitch_rad = robot->gimbal->gimbal_IMU_data->Pitch * DEGREE_2_RAD;
+    float ff = PITCH_GRAVITY_K * arm_cos_f32(pitch_rad);
+
+    /* 限幅保护 */
+    g_pitch_gravity_ff = float_constrain(ff, -PITCH_GRAVITY_FF_MAX, PITCH_GRAVITY_FF_MAX);
+}
 /*  初始化  */
 
 void CtrlInit(RobotInstance *robot) {
@@ -72,6 +89,7 @@ void CtrlInit(RobotInstance *robot) {
   gimbal_enabled = 0;
   trigger_time = 0.0f;
   press_l_last = 0;
+  g_pitch_gravity_ff = 0.0f;
 }
 
 /*  摇杆控制  */
@@ -101,10 +119,10 @@ void MouseKeyCtrl(RobotInstance *robot) {
   float dy = float_constrain((float)robot->rc_data[TEMP].mouse.y, -RC_MOUSE_MAX, RC_MOUSE_MAX);
 
   if (abs((int)dx) > MOUSE_DEADBAND) {
-    gimbal_cmd->yaw += -MOUSE_YAW_SPEED / RC_MOUSE_MAX * dx * robot->dt;
+    gimbal_cmd->yaw += MOUSE_YAW_SPEED / RC_MOUSE_MAX * dx * robot->dt;
   }
   if (abs((int)dy) > MOUSE_DEADBAND) {
-    gimbal_cmd->pitch += MOUSE_PITCH_SPEED / RC_MOUSE_MAX * dy * robot->dt;
+    gimbal_cmd->pitch += -MOUSE_PITCH_SPEED / RC_MOUSE_MAX * dy * robot->dt;
   }
 
   PitchLimit();
@@ -156,6 +174,7 @@ void EmergencyHandler(RobotInstance *robot) {
         init_hold++;
         gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
         gimbal_enabled = 0;
+        g_pitch_gravity_ff = 0.0f;
         ShootAllOff();
         return;
     }
@@ -168,6 +187,7 @@ void EmergencyHandler(RobotInstance *robot) {
     if (!motor_en) {
         gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
         gimbal_enabled = 0;
+        g_pitch_gravity_ff = 0.0f;
         ShootAllOff();
         return;
     }
@@ -201,6 +221,7 @@ void CtrlSolve(RobotInstance *robot) {
 
   /*  急停最后执行, 保证 POWER_OFF 优先级最高  */
   EmergencyHandler(robot);
+  PitchGravityFeedforward(robot);
 }
 
 /*  调试接口   */
