@@ -6,15 +6,14 @@
 *          不初始化底盘、超级电容、也不依赖裁判系统数据
 *
 *          遥控: DBUS (C 板 USART3, 100kbps 9bit+偶校验)
-*          无裁判系统: 不读裁判报文; 热量上限与当前热量直接写进
-*          Shoot_Ctrl_Cmd_s, 由 shoot.c 的 SIMULLATE_CONTROL 模式本地模拟
+*          台架不接裁判系统，未启用热量控制。
 *
 *          云台: 反馈用 C 板 IMU(绝对角 + 陀螺), 悬停/限位见 robot_config.h;
 *          右摇杆直接累加到目标角上, 目标角第一次由当前 IMU 角初始化, 并夹在软限位里.
 *
 *          左拨杆三档: 上=全部失能 / 中=只使能云台+拨盘微调 / 下=发弹
-*          发弹触发: 左摇杆向下拨动(rocker_l1); 下档按住连发、点一下一发;
-*                    左摇杆上推 = 退一发
+*          右拨杆三档: 下=手动 / 中=自瞄手动发弹 / 上=自瞄且要求视觉许可
+*          左摇杆下拉才请求发弹，松手停止请求，左摇杆上推退一发。
 *
 *          拨盘电机: 由 robot_config.h 的 USE_DM_LOADER 选择.
 *            当前 =0: 原 DJI M3508 + C620, 由 shoot_standard 的 load_mode 驱动;
@@ -43,6 +42,7 @@
 #include "master_process.h"
 
 #include <math.h>
+#include <string.h>
 
 /* 拨盘(4310)状态 —— 全部用达妙量纲: 角度 rad, 转速 rad/s, 力矩 N·m */
 static DMMotorInstance *loader;      // 拨盘电机实例
@@ -62,7 +62,9 @@ static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
 static Shoot_Ctrl_Cmd_s *shoot_ctrl_cmd;
 static ShootInstance *shoot_inst;//云台，三摩擦，拨盘，发射指令
 
-static RC_ctrl_t *rc_data;  // 遥控器数据，TEMP 为当前帧
+static RC_ctrl_t command_rc;  // 本轮任务共用同一帧拨杆和摇杆值
+static uint8_t feed_armed;    // 切档或断联后，先回中才允许下拉
+static uint8_t feed_requested;
 
 /* 左摇杆回中锁: 1=允许触发, 0=已触发过一次, 回中后解锁 */
 static uint8_t stick_armed = 1;
@@ -88,19 +90,17 @@ static float BenchStickNorm(int16_t raw, float deadband) {
 /* 视觉协议中的机器人 ID/颜色还没有台架专用配置，先按 0 发送。 */
 #define BENCH_VISION_ROBOT_ID 0u
 
-/**
- * @brief 判断应用层能够安全使用的视觉目标。
- *
- * 不改 module 层时无法取得视觉接收时间戳，所以这里只能检查数据本身。
- * 右拨杆松开、遥控离线或左拨杆停火仍会立即退出视觉模式。
- */
-static uint8_t BenchVisionTargetUsable(void) {
-  const Vision_Receive_s *vision = robot->vision_recv_data;
-  if (vision == NULL) return 0;
+/* Release 开启 -Ofast，直接检查浮点指数，避免 isfinite 被优化掉。 */
+static uint8_t BenchAngleFinite(float angle) {
+  uint32_t bits;
+  memcpy(&bits, &angle, sizeof(bits));
+  return (bits & 0x7f800000u) != 0x7f800000u;
+}
 
+static uint8_t BenchVisionTargetUsable(const Vision_Receive_s *vision) {
   float yaw = vision->gimbal_receive.yaw;
   float pitch = vision->gimbal_receive.pitch;
-  if (!isfinite(yaw) || !isfinite(pitch)) return 0;
+  if (!BenchAngleFinite(yaw) || !BenchAngleFinite(pitch)) return 0;
 
   /* 当前协议没有 target_valid，三个值全零视为没有目标。 */
   if (yaw == 0.0f && pitch == 0.0f &&
@@ -128,7 +128,7 @@ static void RemoteControlSet(void) {
   /* ---------------- 云台 ----------------
    * 反馈源: C 板 IMU —— 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
    *         角速度用陀螺 Gyro[0]/Gyro[2](rad/s), 见 gimbal.c 的 OTHER_FEED 分支.
-   * 控制: 摇杆直接累加到目标角上(原来台架的写法), 右拨杆不参与云台控制;
+   * 手动模式或目标不可用时，由右摇杆累加目标角。
    *   横轴 rocker_r_  -> yaw,  纵轴 rocker_r1 -> pitch;
    *   每单位杆量对应的角度直接写在下面对目标角的累加式里.
    * 第一次拿到在线遥控时用当前 IMU 角初始化目标, 否则上电会朝 0° 冲.
@@ -139,37 +139,31 @@ static void RemoteControlSet(void) {
     gimbal_target_init = 1;
   }
 
-  /* ---------------- 摩擦轮 ----------------
-   * 上档 = 停火: 三只摩擦轮停(shoot.c 里 SHOOT_OFF 会直接 DJIMotorStop)
-   * 中档(单发) / 下档(连发): 摩擦轮一直转, 转速由 robot_config.h 的
-   * shoot_param.friction_speed 决定(shoot.c 不读 cmd 里的 friction_speed 字段) */
-  /* 摩擦轮开关: 只有明确在中档/下档才开火.
-   * 断联时 switch_left 会变成 0(无效值), 之前写 else 会把它当成下档 -> 摩擦轮全速疯转 */
-  uint8_t sw_left = rc_data[TEMP].rc.switch_left;
-
-  /* ---------------- 云台 -----------------
-   * 右拨杆上档请求自瞄；只有左侧不在停火档且视觉目标在机械范围内时
-   * 才覆盖云台目标。右拨杆离开上档后下一帧立即恢复手动。 */
-  uint8_t auto_aim_request =
-      switch_is_up(rc_data[TEMP].rc.switch_right) &&
-      !switch_is_up(sw_left) &&
-      BenchVisionTargetUsable();
-
-  if (auto_aim_request) {
+  const uint8_t sw_left = command_rc.rc.switch_left;
+  const uint8_t sw_right = command_rc.rc.switch_right;
+  const uint8_t auto_fire = switch_is_up(sw_right);
+  const uint8_t aim_requested = !switch_is_up(sw_left) && (switch_is_mid(sw_right) || auto_fire);
+  VisionSetMode(aim_requested);
+  Vision_Receive_s vision;
+  const uint8_t fresh = aim_requested && VisionReadFrame(&vision);
+  const uint8_t tracking = fresh && BenchVisionTargetUsable(&vision);
+  if (tracking) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_VISION;
-    gimbal_ctrl_cmd->yaw = robot->vision_recv_data->gimbal_receive.yaw;
-    gimbal_ctrl_cmd->pitch = robot->vision_recv_data->gimbal_receive.pitch;
-    VisionSetMode(1);
+    gimbal_ctrl_cmd->yaw = vision.gimbal_receive.yaw;
+    gimbal_ctrl_cmd->pitch = vision.gimbal_receive.pitch;
   } else {
-    VisionSetMode(0);
+    if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_VISION) {
+      gimbal_ctrl_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+      gimbal_ctrl_cmd->pitch = robot->gimbal->gimbal_IMU_data->Pitch;
+    }
     gimbal_ctrl_cmd->gimbal_mode =
         switch_is_up(sw_left) ? GIMBAL_POWER_OFF : GIMBAL_ON;
 
     if (!switch_is_up(sw_left)) {
       gimbal_ctrl_cmd->yaw +=
-          (-0.0002f) * (float)rc_data[TEMP].rc.rocker_r_;
+          (-0.0002f) * (float)command_rc.rc.rocker_r_;
       gimbal_ctrl_cmd->pitch +=
-          (0.00009f) * (float)rc_data[TEMP].rc.rocker_r1;
+          (0.00009f) * (float)command_rc.rc.rocker_r1;
 
       /* yaw 软限位 ±60° */
       if (gimbal_ctrl_cmd->yaw > 60.0f) {
@@ -206,19 +200,26 @@ static void RemoteControlSet(void) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
   }
 
-  /* ---------------- 拨盘: 下档发弹, 节拍交给 shoot_standard ----------------
-   * 左摇杆按住就持续把 load_mode 保持为 LOAD_BURSTFIRE; 不应期由 shoot.c 自己
-   * 的 hibernate_time/dead_time 控制。不要把命令做成一帧脉冲再用 loader_busy
-   * 等角度: ShootTask 在不应期里会直接 return(shoot_standard/shoot.c:187),
-   * 脉冲被吞掉、拨盘一步没走, loader_busy 就永远等不到 5000° -> 发弹锁死。 */
+  /* 持续请求由 shoot_standard 按原有节拍处理，不缓存未获许可的请求。 */
   shoot_ctrl_cmd->load_mode = LOAD_STOP;
 
-  int16_t stick = rc_data[TEMP].rc.rocker_l1;
-  uint8_t stick_down = (stick <= -300);   /* 下拨: 原始值 <= -300 触发发弹 */
-  uint8_t stick_up   = (stick >= 300);    /* 上推: 原始值 >= +300 退一发 */
+  const int16_t stick = command_rc.rc.rocker_l1;
+  const uint8_t stick_down = stick <= -300;
+  const uint8_t stick_up = stick >= 300;
+  const uint8_t stick_centered = stick > -150 && stick < 150;
 
+  /* 切档时不继承之前按住的摇杆，尤其不能从等视觉许可直接切成手动连发。 */
+  static uint8_t last_right = RC_SW_OFF;
+  if (last_right != sw_right || !switch_is_down(sw_left)) feed_armed = 0;
+  last_right = sw_right;
+  if (switch_is_down(sw_left) && stick_centered) feed_armed = 1;
+  if (auto_fire && !fresh) feed_armed = 0;
+
+  /* 中、下档沿用手动发弹。上档下拉只表示持续同意，每轮再检查同帧的视觉许可。 */
+  feed_requested = switch_is_down(sw_left) && feed_armed && stick_down &&
+                   (!auto_fire || (tracking && vision.shoot_receive.fire_flag == 1));
   if (switch_is_down(sw_left)) {
-    if (stick_down) {
+    if (feed_requested) {
       shoot_ctrl_cmd->load_mode = LOAD_BURSTFIRE;
     }
 
@@ -243,7 +244,7 @@ static void RemoteControlSet(void) {
   }
 
   /* 摇杆回中 -> 解锁下一次触发 */
-  if (stick > -150 && stick < 150) {   /* 回中(±150)才解锁下一次触发 */
+  if (stick_centered) {
     stick_armed = 1;
   }
 
@@ -274,8 +275,8 @@ static void BenchLoaderTask(void) {
   if (loader == NULL) return;
   uint32_t now = DWT_GetTimeline_ms();
   float angle = loader->measure.total_angle;
-  uint8_t sw = rc_data[TEMP].rc.switch_left;
-  int16_t stick = rc_data[TEMP].rc.rocker_l1;
+  uint8_t sw = command_rc.rc.switch_left;
+  int16_t stick = command_rc.rc.rocker_l1;
 
   /* 上电保护 / 遥控掉线: 直接卸力, 目标跟随实际角, 恢复后不会朝远处冲 */
   if (!bench_rc_ready) {
@@ -305,7 +306,7 @@ static void BenchLoaderTask(void) {
 
     if (switch_is_mid(sw)) {
       /* 单发档: 左摇杆下拨的一瞬间走一发, 回中前不重复触发 */
-      if (stick <= -300 && stick_armed && !loader_busy) {   /* 下拨阈值 -300 */
+      if (!switch_is_up(command_rc.rc.switch_right) && stick <= -300 && stick_armed && !loader_busy) {
         loader_target_rad += 1.047f;   /* 一发 = 60° = 1.047 rad(减速比 1:1) */
         loader_busy = 1;
         loader_step_ms = now;
@@ -313,7 +314,7 @@ static void BenchLoaderTask(void) {
       }
     } else {
       /* 连发档: 按住向下, 每 500ms 走一发(还要等上一发到位) */
-      if (stick <= -300 && !loader_busy &&                  /* 下拨阈值 -300 */
+      if (feed_requested && !loader_busy &&
           (uint32_t)(now - loader_step_ms) >= 500u) {   /* 连发节拍 500 ms */
         loader_target_rad += 1.047f;   /* 一发 = 60° = 1.047 rad(减速比 1:1) */
         loader_busy = 1;
@@ -350,22 +351,28 @@ static void BenchLoaderTask(void) {
   DMMotorSetRef(loader, loader->motor_controller.final_output);
 }
 
+static uint8_t BenchSwitchValid(uint8_t position) {
+  return switch_is_up(position) || switch_is_mid(position) || switch_is_down(position);
+}
+
 /**
- * @brief 急停: 只在遥控器离线时触发
+ * @brief 遥控离线或拨杆值无效时急停
  *        (左拨杆下档现在是"发弹"档, 不再兼作急停)
  *        日志只在状态切换时打印, 避免 200Hz 刷屏
  */
 static void EmergencyHandler(void) {
   static uint8_t last_state = 0xFF;  // 0xFF=未知, 0=离线, 1=在线
 
-  if (!RemoteControlIsOnline()) {
+  if (!RemoteControlIsOnline() || !BenchSwitchValid(command_rc.rc.switch_left) ||
+      !BenchSwitchValid(command_rc.rc.switch_right)) {
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-  #if USE_DM_LOADER
-  shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
-#endif
+    shoot_ctrl_cmd->load_mode = LOAD_STOP;
+    VisionSetMode(0);
+    feed_armed = 0;
+    feed_requested = 0;
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
     loader_busy = 0;
     loader_reverse_pending = 0;
@@ -373,7 +380,7 @@ static void EmergencyHandler(void) {
      * 避免恢复到旧目标时突然甩头 */
     gimbal_target_init = 0;
     if (last_state != 0) {
-      LOGERROR("[CMD] bench emergency stop: RC offline!");
+      LOGERROR("[CMD] bench emergency stop: RC offline or invalid switch");
       last_state = 0;
     }
   } else {
@@ -409,7 +416,7 @@ static void LoaderBlockedHandler(void) {
   speed_pid->ERRORHandler.ERRORType = PID_ERROR_NONE;
   speed_pid->ERRORHandler.ERRORCount = 0;
 
-  if (!switch_is_down(rc_data[TEMP].rc.switch_left)) return;
+  if (!bench_rc_ready || !switch_is_down(command_rc.rc.switch_left)) return;
 
   loader_reverse_pending = 1;
   if (ShootLoaderReady()) {
@@ -428,7 +435,7 @@ static void LoaderAngleTrimTask(void) {
   uint32_t now = DWT_GetTimeline_ms();
 
   /* 中档才做拨盘微调(上档全部失能, 下档发弹) */
-  uint8_t sw_up = switch_is_mid(rc_data[TEMP].rc.switch_left);
+  uint8_t sw_up = switch_is_mid(command_rc.rc.switch_left);
 
   /* 上电保护 / 离线: 放手 */
   if (!bench_rc_ready) {
@@ -454,7 +461,7 @@ static void LoaderAngleTrimTask(void) {
     return;
   }
 
-  float norm = BenchStickNorm(rc_data[TEMP].rc.rocker_l_, 60.0f);   /* 水平死区 ±60(原始量纲) */
+  float norm = BenchStickNorm(command_rc.rc.rocker_l_, 60.0f);   /* 水平死区 ±60(原始量纲) */
 
   /* 空闲(没推杆, 且上次偏移已走完): 不碰拨盘 */
   if (norm == 0.0f && !lt_active) {
@@ -505,7 +512,6 @@ void RobotInit() {
   /* ---------------- 遥控器: DBUS ----------------
    * C 板(F407): USART3 = DBUS 口, 100kbps (9bit + 偶校验, 见 Hardware/stm32-f4/Src/usart.c) */
   robot->rc_data = (void *)RemoteControlInit(&huart3);
-  rc_data = (RC_ctrl_t *)robot->rc_data;
 
   /* ---------------- 裁判系统: 已关闭 ----------------
    * 台架不需要热量/弹速/血量等数据, 原来的 0x0207 弹速读取也随调试快照一起删了,
@@ -538,8 +544,7 @@ void RobotInit() {
   shoot_ctrl_cmd = &robot->shoot->shoot_ctrl_cmd;
   shoot_inst = robot->shoot;
 
-  /* 台架: 不做弹速闭环, 热量用本地模拟控制.
-   * 热量上限/当前热量由 cmd 直接给, 不经过裁判系统解析 */
+  /* 台架未启用弹速闭环和热量控制。 */
   shoot_ctrl_cmd->bullet_speed_mode = DISABLE_BULLET_SPEED;
   shoot_ctrl_cmd->heat_mode = NO_CONTROL;//直接把热量控制关了，方便连发测试
   shoot_ctrl_cmd->shooter_barrel_heat_limit = 300;//已无效
@@ -551,9 +556,9 @@ void RobotInit() {
    * 避免刚上电、DBUS 还没数据时就先给电机下指令 */
   shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
   shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
-#if USE_DM_LOADER
-  shoot_ctrl_cmd->load_mode = LOAD_STOP;   /* DM 拨盘时由 BenchLoaderTask 接管 */
-#endif
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;
+  feed_armed = 0;
+  feed_requested = 0;
   gimbal_ctrl_cmd->gimbal_mode = GIMBAL_POWER_OFF;
 
   /* 拨盘微调的计时基准, 避免上电瞬间就触发一次周期重设 */
@@ -567,9 +572,13 @@ void RobotInit() {
 
 /* 台架控制指令: 只处理遥控映射、急停, 不涉及底盘 */
 static void RobotCMDTask(void) {
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  command_rc.rc = robot->rc_data[TEMP].rc;
+  __set_PRIMASK(primask);
+  EmergencyHandler();
   RemoteControlSet();
   LoaderBlockedHandler();
-  EmergencyHandler();
 
   /* 把裁判测到的弹速喂给发射模块. 现在 bullet_speed_mode = DISABLE_BULLET_SPEED,
    * 这个值只用于观察; 以后要做弹速闭环, 把它改成 ENABLE_BULLET_SPEED 即可,
@@ -578,11 +587,10 @@ static void RobotCMDTask(void) {
 }
 
 void RobotTask() {
-  VisionSend();
-
   RobotCMDTask();
+  VisionSend();
   GimbalTask();          // 云台: yaw + pitch(达妙, 由 gimbal 直接驱动)
-  ShootTask();           // 三只摩擦轮(拨盘由 shoot 内部已停, 占位电机)
+  ShootTask();           // 三只摩擦轮和 DJI 拨盘
 
   /* shoot.c 的 SHOOT_OFF 只把摩擦轮目标设 0, 电机仍使能; 这里在停机档(中/上)
    * 真正把它们停住, 做到"中档只使能云台、上档全部失能" */

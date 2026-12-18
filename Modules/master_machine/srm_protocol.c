@@ -1,82 +1,34 @@
 #include "srm_protocol.h"
 
-#include "../../Hardware/stm32-h7/USB_DEVICE/App/usbd_cdc_if.h"
-#include "memory.h"
+#include <string.h>
 
-int vision_data_ready_to_send;
-short receive_size; //从包首读到的发送过来的数据包长度
-short send_size;
-short send_id_list[32];
-short send_id_num;
-char buffer[256];
-short buffer_size; //buffer还剩余的字节数量
+uint32_t SrmDecodeFrame(const uint8_t *data, uint16_t len, const Message *receive) {
+    uint16_t payload_len;
+    if (data == NULL || receive == NULL || len < sizeof(payload_len)) return 0;
+    memcpy(&payload_len, data, sizeof(payload_len));
+    if (payload_len != len - sizeof(payload_len)) return 0;
 
-
-uint16_t get_srm_protocol_info(uint8_t *rx_buf, Message *receive)
-{
-  short buf_pos = 0, id = 0;
-  char *ptr;
-
-  if (receive == NULL || rx_buf == NULL) {
-    return USBD_OK;
-  }
-  // Step 1: 读取总数据长度
-  if (receive_size == 0) {
-    memcpy(&receive_size, rx_buf + buf_pos, sizeof(short));
-    buf_pos += sizeof(short);
-    buffer_size = 0;
-
-    // 增加边界检查，防止 receive_size 过大导致缓冲区溢出
-    if (receive_size < 0 || receive_size > (short)sizeof(buffer)) {
-      receive_size = 0; // 无效长度，重置状态
-      return USBD_OK;   // 丢弃此包以尝试重新同步
+    // 先校验整帧再写入，避免短包只更新角度或开火标志中的一项。
+    uint16_t offsets[32] = {0};
+    uint32_t fields = 0;
+    size_t pos = sizeof(payload_len);
+    while (pos < len) {
+        uint16_t id;
+        if (len - pos < sizeof(id)) return 0;
+        memcpy(&id, data + pos, sizeof(id));
+        pos += sizeof(id);
+        if (id == UINT16_MAX && pos == len) break;  // 可选的 -1 结束标记
+        if (id >= 32 || offsets[id] || !receive->ptr_list[id]) return 0;
+        const int size = receive->size_list[id];
+        if (size <= 0 || (size_t)size > len - pos) return 0;
+        offsets[id] = (uint16_t)pos;
+        fields |= 1u << id;
+        pos += size;
     }
-  }
-
-  // Step 2: 累积数据到buffer
-  short remain_size = receive_size - buffer_size; //若是一个数据被拆分开发，还剩多少字节没有接收
-  if (remain_size > 0) {
-    if (remain_size > 64 - buf_pos) {
-      memcpy(buffer + buffer_size, rx_buf + buf_pos, 64 - buf_pos);
-      buffer_size += 64 - buf_pos;
-    } else {
-      memcpy(buffer + buffer_size, rx_buf + buf_pos, remain_size);
-      buffer_size += remain_size;
+    for (unsigned id = 0; id < 32; ++id) {
+        if (offsets[id]) memcpy(receive->ptr_list[id], data + offsets[id], receive->size_list[id]);
     }
-  }
-
-  // Step 3: 数据未收完则等待
-  if (receive_size != buffer_size) {
-    return USBD_OK;
-  }
-
-  // Step 4: 解析数据
-  ptr = buffer; //一个在buffer里往后滑动的指针，来表示读到哪一位了。
-  while (ptr < buffer + buffer_size) {
-    // 检查剩余长度是否足够读取 id
-    if (buffer + buffer_size < ptr + sizeof(short)) {
-      break;
-    }
-    memcpy(&id, ptr, sizeof(short));
-    ptr += sizeof(short);
-
-    if (id == -1) {
-      receive_size = 0;
-      return USBD_OK;
-    } else if (id >= 0 && id < 32) {
-      if(receive->ptr_list[id] != NULL) {
-        // 检查剩余长度是否足够读取数据
-        if (buffer + buffer_size - ptr < receive->size_list[id]) {
-          break; // 数据不完整，退出解析
-        }
-        memcpy(receive->ptr_list[id], ptr, receive->size_list[id]);
-        ptr += receive->size_list[id];
-      }
-    }
-  }
-
-  receive_size = 0;
-  return USBD_OK;
+    return fields;
 }
 
 uint16_t srm_protocol_pack_send_data(Message *send, uint8_t *tx_buffer, uint16_t *tx_len)
@@ -107,5 +59,5 @@ uint16_t srm_protocol_pack_send_data(Message *send, uint8_t *tx_buffer, uint16_t
   }
 
   *tx_len = sizeof(short) + send_size;
-  return USBD_OK;
+  return 0;
 }

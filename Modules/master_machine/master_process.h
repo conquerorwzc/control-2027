@@ -5,7 +5,7 @@
 #include "ins_task.h"
 #include "seasky_protocol.h"
 
-#define VISION_RECV_SIZE 18u // 当前为固定值,36字节
+#define VISION_RECV_SIZE 38u // ID 1~4 齐全时的长度，只有 ID 1、2 时为 18 字节
 #define VISION_SEND_SIZE 36u
 
 #pragma pack(1)
@@ -47,11 +47,26 @@ typedef struct
   int fire_flag;
 } Shoot_Receive_s;
 
+/* 目标角速度：视觉给出的目标运动速度，用于云台速度前馈（单位 度/秒）。 */
+typedef struct
+{
+  float yaw_vel;
+  float pitch_vel;
+} Gimbal_Vel_s;
+
+/* 目标角加速度：用于云台力矩前馈（单位 度/秒²）。 */
+typedef struct
+{
+  float yaw_acc;
+  float pitch_acc;
+} Gimbal_Acc_s;
+
 typedef struct
 {
   Gimbal_Receive_s gimbal_receive;
   Shoot_Receive_s shoot_receive;
-
+  Gimbal_Vel_s gimbal_vel;
+  Gimbal_Acc_s gimbal_acc;
 } Vision_Receive_s;
 
 typedef struct {
@@ -117,6 +132,9 @@ typedef struct
  * @note 裁判系统数据通过VisionSetRefereeData()独立更新。
  */
 Vision_Receive_s *VisionInit(IMU_Init_Config_s *imu_init_config);
+
+/* 获取同一帧的视觉数据。没有角度或已超时返回 0，未携带 ID 2 时 fire_flag 为 0。 */
+uint8_t VisionReadFrame(Vision_Receive_s *frame);
 
 // /**
 //  * @brief 发送视觉数据

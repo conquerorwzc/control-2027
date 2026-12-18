@@ -11,6 +11,8 @@
 
 #include "master_process.h"
 
+#include <string.h>
+
 #include "bsp_log.h"
 #include "daemon.h"
 #include "ins_task.h"
@@ -22,6 +24,9 @@
 
 #ifdef VISION_USE_VCP
 static DaemonInstance *vision_daemon_instance;
+static const uint32_t kVisionTimeoutMs = 50u;
+static uint32_t last_frame_ms;
+static uint8_t frame_valid;
 
 static Vision_Receive_s recv_data;  // 接收数据
 static Vision_Send_s send_data;     // 发送数据
@@ -45,6 +50,8 @@ void InitParam(void) {
 
   RIGISTER_ID(receive, 1, recv_data.gimbal_receive);
   RIGISTER_ID(receive, 2, recv_data.shoot_receive);
+  RIGISTER_ID(receive, 3, recv_data.gimbal_vel);
+  RIGISTER_ID(receive, 4, recv_data.gimbal_acc);
 
   RIGISTER_ID(send, 1, send_data.gimbal_send);
   RIGISTER_ID(send, 2, send_data.shoot_send);
@@ -72,18 +79,18 @@ void UpdateGimbalAttitude(Vision_Send_s *vision_send) {
   vision_send->gimbal_send.color = vision_robot_id;
 }
 
-/**
- * @brief 离线回调函数,将在daemon.c中被daemon task调用
- * @attention 由于HAL库的设计问题,串口开启DMA接收之后同时发送有概率出现__HAL_LOCK()导致的死锁,使得无法
- *            进入接收中断.通过daemon判断数据更新,重新调用服务启动函数以解决此问题.
- *
- * @param id vision_usart_instance的地址,此处没用.
- */
+/* 守护任务清空过期数据。再次核对接收时间，避免覆盖刚到达的 USB 包。 */
 static void VisionOfflineCallback(void *id) {
-#ifdef VISION_USE_UART
-  USARTServiceInit(vision_usart_instance);
-#endif  // !VISION_USE_UART
-  LOGWARNING("[vision] vision offline, restart communication.");
+  (void)id;
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const uint8_t expired = frame_valid && (uint32_t)(HAL_GetTick() - last_frame_ms) >= kVisionTimeoutMs;
+  if (expired) {
+    frame_valid = 0;
+    memset(&recv_data, 0, sizeof(recv_data));
+  }
+  __set_PRIMASK(primask);
+  if (expired) LOGWARNING("[vision] vision offline.");
 }
 
 #endif
@@ -154,25 +161,46 @@ void VisionSend() {
 static uint8_t *vis_recv_buff;
 
 static void DecodeVision(uint16_t recv_len) {
-  // uint16_t flag_register;
-  get_srm_protocol_info(vis_recv_buff, &receive);
-  // TODO: code to resolve flag_register;
+  // 每个 USB 包独立解码，短帧不能继承长帧里的许可、角速度或角加速度。
+  memset(&recv_data, 0, sizeof(recv_data));
+  const uint32_t fields = SrmDecodeFrame(vis_recv_buff, recv_len, &receive);
+  frame_valid = (fields & (1u << 1)) != 0;
+  if (!frame_valid) {
+    memset(&recv_data, 0, sizeof(recv_data));
+    return;
+  }
+  last_frame_ms = HAL_GetTick();
+  DaemonReload(vision_daemon_instance);
+}
+
+uint8_t VisionReadFrame(Vision_Receive_s *frame) {
+  if (frame == NULL) return 0;
+  // USB 中断写入 recv_data，复制期间保护角度、许可和接收时间的一致性。
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const uint8_t fresh = frame_valid && (uint32_t)(HAL_GetTick() - last_frame_ms) < kVisionTimeoutMs;
+  if (fresh) *frame = recv_data;
+  __set_PRIMASK(primask);
+  if (!fresh) memset(frame, 0, sizeof(*frame));
+  return fresh;
 }
 
 /* 视觉通信初始化 */
 Vision_Receive_s *VisionInit(IMU_Init_Config_s *imu_init_config) {
   current_attitude = INS_Init(imu_init_config);
   referee_info = GetReferee();
-  USB_Init_Config_s conf = {.rx_cbk = DecodeVision};
-  vis_recv_buff = USBInit(conf);
+  frame_valid = 0;
+  memset(&recv_data, 0, sizeof(recv_data));
   InitParam();
   // 为master process注册daemon,用于判断视觉通信是否离线
   Daemon_Init_Config_s daemon_conf = {
-      .callback = VisionOfflineCallback,  // 离线时调用的回调函数,会重启串口接收
+      .callback = VisionOfflineCallback,
       .owner_id = NULL,
-      .reload_count = 5,  // 50ms
+      .reload_count = kVisionTimeoutMs / 10u,
   };
   vision_daemon_instance = DaemonRegister(&daemon_conf);
+  USB_Init_Config_s conf = {.rx_cbk = DecodeVision};
+  vis_recv_buff = USBInit(conf);
 
   return &recv_data;
 }
