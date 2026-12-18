@@ -430,21 +430,17 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
         }
 
         const float stick = is_3508 ? stick_3508 : stick_2006;
-        if (stick != 0.0f)
+        const float rate_deg_s = is_3508 ? param->rate_3508_deg_s : param->rate_2006_deg_s;
+        float offset_deg = side->offset_deg[i] + stick * rate_deg_s * dt;
+        if (is_3508)
         {
-            // 杆量乘满杆变化率和周期时长，得到本周期应增减的转子角度。
-            const float rate_deg_s = is_3508 ? param->rate_3508_deg_s : param->rate_2006_deg_s;
-            side->offset_deg[i] += stick * rate_deg_s * dt;
+            // 回零后只保存行程内的目标，持续顶杆也能在反向拨杆时立即回退。
+            offset_deg = fmaxf(0.0f, fminf(param->max_3508_deg, offset_deg));
         }
-
-        // 3508 的零位就是后挡块，下推时目标最多退回 0°。
-        if (is_3508 && side->offset_deg[i] < 0.0f)
-        {
-            side->offset_deg[i] = 0.0f;
-        }
+        side->offset_deg[i] = offset_deg;
 
         // 位置环以多圈角为参考。杆量为零时仍须计算两级 PID，才能保持上次的相对目标。
-        DJIMotorSetPIDRef(motor, side->zero_deg[i] + side->offset_deg[i]);
+        DJIMotorSetPIDRef(motor, side->zero_deg[i] + offset_deg);
         DJIMotorEnable(motor);
     }
 }

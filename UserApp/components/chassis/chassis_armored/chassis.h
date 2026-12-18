@@ -68,6 +68,7 @@ typedef struct
 typedef struct
 {
     float rate_2006_deg_s, rate_3508_deg_s, home_rate_deg_s; // 勾取、牵引满杆速率及牵引回零速率幅值（°/s）。
+    float max_3508_deg; // 左右牵引相对各自后挡块的最大正向目标角（转子 °）。
 
     // M2006 在运动和位置保持期间都检测堵转，左右轴分别判定。
     float hook_stall_speed_deg_s;         // 转速绝对值低于此值时视为低速（°/s）。

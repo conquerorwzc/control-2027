@@ -35,8 +35,11 @@ static const Chassis_Param_s kChassisParam = {
             // 当前只采信右勾取 C610 的故障码。左勾取仅使用上面的速度、电流和时间判据。
             .hook_has_error_code = {[RIGHT_2006] = true},
 
-            // 牵引向后搜索时单独限流。20 s 限制整次搜索，80 ms 用于确认连续触挡。
+            // 左右前端读数约 10695°、10664°，共用上限按较短行程预留约一圈转子余量。
+            .max_3508_deg = 10300.0f,
             .rate_3508_deg_s = 2700.0f,
+
+            // 牵引向后搜索时单独限流。20 s 限制整次搜索，80 ms 用于确认连续触挡。
             .home_rate_deg_s = 900.0f,
             .home_output_limit = 1500.0f,
             .home_timeout_s = 20.0f,
