@@ -29,6 +29,7 @@ static float power;
 static float k0, k1, k2, k3, k4, k5;     // 中科大的功率模型
 static uint8_t super_cap_error_flag = 0; // 电容故障标志
 
+#ifndef DISABLE_SPEED_OBSERVER
 static void ResetSpeedHold()
 {
     PIDClear(&chassis->vx_hold_pid);
@@ -61,6 +62,7 @@ static void SpeedHoldControl()
     chassis_vy = target.vy + correction.vy;
     chassis_wz = target.wz + correction.wz;
 }
+#endif
 
 /** @brief SI 底盘速度逆解为电机轴速度参考，单位 deg/s。 */
 static void OmniCalculate()
@@ -199,6 +201,7 @@ static void LimitChassisOutput()
     PowerControl();
 }
 
+#ifndef DISABLE_SPEED_OBSERVER
 /** @brief 编码器正解与 EKF；短临界区只复制传感器，矩阵运算在区外执行。 */
 static void EstimateSpeed()
 {
@@ -222,6 +225,7 @@ static void EstimateSpeed()
     taskEXIT_CRITICAL();
     SpeedObserverUpdate(observer, &input);
 }
+#endif
 static float YawHoldCompensate()
 {
     if (chassis == NULL || chassis_ctrl_cmd == NULL || chassis->chassis_IMU == NULL || !chassis->chassis_IMU->init)
@@ -334,8 +338,10 @@ void ChassisTask()
     }
 
     // 更新轮速正解与速度观测器，再在底盘机体系完成三轴速度外环。
+#ifndef DISABLE_SPEED_OBSERVER
     EstimateSpeed();
     SpeedHoldControl();
+#endif
 
     // 逆运动学解算，计算四轮速度参考
     OmniCalculate();

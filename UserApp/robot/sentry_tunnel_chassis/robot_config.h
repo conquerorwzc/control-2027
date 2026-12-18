@@ -31,6 +31,7 @@
 // 遥控原始通道 [-660, 660] 直接映射为 SI 目标速度，与轮径/减速比无关。
 #define REMOTE_CHANNEL_MAX 660.0f
 #define REMOTE_DIAL_DEADBAND 20.0f
+#define REMOTE_STICK_DEADBAND 250.0f  // 摇杆死区：中位 ±250 内输出 0，超出部分线性拉伸回满量程
 #define REMOTE_SPEEDMAX 2.0f  //m/s vx/vy 各轴满量程；未对合速度限幅
 #define REMOTE_ROTATEMAX 5.0f
 
@@ -98,8 +99,8 @@ static Chassis_Init_Config_s chassis_init_config = {
             .accel_variance = {0.04f, 0.0002f}, // 新版匹配低通后的静止随机噪声，不含真实周期运动
             .max_dt = 0.05f,
         },
-        .wheel_base = 0.34596f, // m
-        .track_width = 0.34596f, // m
+        .wheel_base = 0.41f, // m
+        .track_width = 0.41f, // m
         .wheel_radius = 0.076475f, // m
         .reduction = 19.2f, // 电机转速 / 轮转速
         .imu_offset = {0.0f, -0.1335f}, // 中心 -> IMU：位于 -y（右侧）约 133.5 mm，单位 m

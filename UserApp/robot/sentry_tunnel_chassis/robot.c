@@ -108,16 +108,26 @@ static void CalcOffsetAngle()
 }
 
 
-static float RemoteChannelToSpeed(int16_t channel, float max_speed)
+static float RemoteChannelToOutput(int16_t channel, float deadband, float max_speed)
 {
-    float normalized = (float)channel / REMOTE_CHANNEL_MAX;
-    return normalized * max_speed;
+    float value = (float)channel;
+    if (value >= -deadband && value <= deadband)
+        return 0.0f;
+    value -= (value > 0.0f) ? deadband : -deadband;
+    const float span = REMOTE_CHANNEL_MAX - deadband;
+    if (span <= 0.0f)
+        return 0.0f;
+    return value / span * max_speed;
 }
 
-static float RemoteAxisToWz(int16_t channel)
+static float RemoteChannelToSpeed(int16_t channel, float max_speed)
 {
-    if (channel >= -REMOTE_DIAL_DEADBAND && channel <= REMOTE_DIAL_DEADBAND) return 0.0f;
-    return -RemoteChannelToSpeed(channel, REMOTE_ROTATEMAX);
+    return RemoteChannelToOutput(channel, REMOTE_STICK_DEADBAND, max_speed);
+}
+
+static float RemoteAxisToWz(int16_t channel, float deadband)
+{
+    return -RemoteChannelToOutput(channel, deadband, REMOTE_ROTATEMAX);
 }
 #ifndef USE_LOCAL_RC
 // 导航指令由云台板经 CAN2 0x210 的 nav_* 字段转发过来(导航小电脑接在云台板 USART1),
@@ -164,7 +174,7 @@ static void RemoteControlSet()
     }
     chassis_ctrl_cmd->vx = RemoteChannelToSpeed(rc_data[TEMP].rc.rocker_l1, REMOTE_SPEEDMAX);
     chassis_ctrl_cmd->vy = -RemoteChannelToSpeed(rc_data[TEMP].rc.rocker_l_, REMOTE_SPEEDMAX);
-    chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_);
+    chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     *rc_data_last = *rc_data;
 #else
     /* 右拨杆[中]: 小陀螺, 平移按云台系 —— 底盘在转, "前进"跟着瞄准方向走
@@ -201,7 +211,7 @@ static void RemoteControlSet()
                                                      REMOTE_SPEEDMAX); // 左移为 +y
         // 右拨杆[中]/[上]: 底盘系; 其余情况: 云台系(以云台指向为前方, 由底盘任务按云台角度旋转)
         chassis_ctrl_cmd->cmd_frame = chassis_frame_cmd ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
-        chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.dial);
+        chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.dial, REMOTE_DIAL_DEADBAND);
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
     {
@@ -229,7 +239,7 @@ static void RemoteControlSet()
     {
         vx_initial = RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l1, REMOTE_SPEEDMAX);  // 前进为 +x
         vy_initial = -RemoteChannelToSpeed(vt13_rc_data->rc.rocker_l_, REMOTE_SPEEDMAX); // 左移为 +y
-        chassis_ctrl_cmd->wz = RemoteAxisToWz(vt13_rc_data->rc.dial);
+        chassis_ctrl_cmd->wz = RemoteAxisToWz(vt13_rc_data->rc.dial, REMOTE_DIAL_DEADBAND);
         auto_mode_time = time;
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
@@ -332,6 +342,7 @@ static void EmergencyHandler()
 #endif
 }
 
+#ifndef DISABLE_YAW_HOLD
 // 手动与导航共用：旋转指令进入死区后，等待实测角速度稳定再锁定当前航向。
 static void YawHoldControlSet()
 {
@@ -355,7 +366,12 @@ static void YawHoldControlSet()
     if (!active)
     {
 
+#ifndef DISABLE_SPEED_OBSERVER
         if (robot->chassis->speed == NULL || fabsf(robot->chassis->speed->fused.wz) >= 0.1f)
+#else
+        // 速度观测关闭时用 IMU 角速度判断是否已停止旋转。
+        if (fabsf(robot->chassis->chassis_IMU->Gyro[2]) >= 0.1f)
+#endif
         {
             chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
             return;
@@ -367,6 +383,7 @@ static void YawHoldControlSet()
     chassis_ctrl_cmd->chassis_mode = CHASSIS_HOLD;
     // 注意: 这里不能再写 cmd_frame, 见上面第 278 行的说明
 }
+#endif
 //todo:模式决策是不是给上位机了，可以删掉吗？
 // static void ModeControl()
 // {
@@ -616,7 +633,9 @@ void RobotCMDTask()
     RemoteControlSet();
     // MouseKeySet();
     EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+#ifndef DISABLE_YAW_HOLD
     YawHoldControlSet(); // 三轴指令和急停处理之后，统一选择旋转或航向保持。
+#endif
 }
 
 void RobotTask()
