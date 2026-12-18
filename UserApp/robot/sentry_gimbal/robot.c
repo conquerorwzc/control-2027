@@ -627,7 +627,14 @@ static void AngleBoardCommSend(void)
 void RobotInit(void)
 {
     robot->robot_mode = ROBOT_POWER_OFF;
-    robot->rc_data = RemoteControlInit(&huart3);
+    // DM-MC02 上 UART5 改作 DBUS 遥控接收：100000、8 位数据 + 偶校验。
+    huart5.Init.BaudRate = 100000;
+    huart5.Init.WordLength = UART_WORDLENGTH_9B;
+    huart5.Init.Parity = UART_PARITY_EVEN;
+    huart5.Init.StopBits = UART_STOPBITS_1;
+    if (HAL_UART_Init(&huart5) != HAL_OK)
+        Error_Handler();
+    robot->rc_data = RemoteControlInit(&huart5);
     robot->gimbal = GimbalInit(&gimbal_init_config);
     robot->shoot = ShootInit(&shoot_init_config);
     // 视觉通信走 USB(CDC)；INS_Init 内部有幂等保护，与 GimbalInit 共用同一个 IMU 实例。
@@ -637,9 +644,10 @@ void RobotInit(void)
     angle_comm_instance = CANCommInit(&angle_comm_config);
     // 反向报文（底盘 -> 云台）：目前只用到底盘自转角速度，供大 Yaw 小陀螺补偿。
     chassis_rx = (const ChassisToGimbal_s *)CANCommGet(can_comm_instance);
-    VofaInit();
-    // VOFA 保持 USART1，导航接收使用 USART6（115200 8N1）。
-    robot->navigator_data = navigator_init(&huart6);
+    // VOFA 暂不启用；需要时取消下面注释（huart1 当前空闲）。
+    // VofaInit();
+    // 导航接收使用 UART7（115200 8N1）。
+    robot->navigator_data = navigator_init(&huart7);
 }
 
 void RobotCMDTask(void)
@@ -662,7 +670,7 @@ void RobotTask(void)
     ShootTask();
     BoardCommSend();
     AngleBoardCommSend();
-    VofaTick();
+    // VofaTick();
 }
 
 RobotInstance *RobotGet(void)

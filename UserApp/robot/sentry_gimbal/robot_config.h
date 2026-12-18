@@ -477,18 +477,12 @@ static CANComm_Init_Config_s comm_config = {
     },
 };
 
-// 仅作为 24 字节发送缓冲使用，不做 CAN 注册。
-static CANInstance board_can_comm_data = {
-    .can_handle = &hcan1,
-    .tx_id = BOARD_TX_ID,
-    .rx_id = BOARD_RX_ID,
-    .txconf = {
-        .StdId = BOARD_TX_ID,
-        .IDE = CAN_ID_STD,
-        .RTR = CAN_RTR_DATA,
-        .DLC = 0x08,
-    },
-};
+// 仅作为 24 字节发送缓冲使用，不做 CAN 注册（H7/F4 通用，不依赖 CANInstance 的 txconf 类型）。
+typedef struct {
+    uint8_t tx_buff[sizeof(GimbalToChassis_s)];
+} BoardCommBuffer_s;
+
+static BoardCommBuffer_s board_can_comm_data;
 
 // 角度高速报文：4 字节净荷，独立 ID，500 Hz 发送；接收方向暂不使用。
 static CANComm_Init_Config_s angle_comm_config = {
