@@ -37,16 +37,19 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #ifndef PI
 #define PI 3.14159265358979f
 #endif
-// #define UP_ANGLE (-0.40f)
+// 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
+// 只需改这一个值：UP_ANGLE 会按下面的固定回退量自动联动。
+#define BIG_PITCH_STOP_ANGLE (0.026512146f)  // 12.18 标定的值
+// UP_ANGLE 相对靠位的固定回退量：原靠位 -0.3953990 与原 UP_ANGLE -0.2629216 的差值（约 7.59°）。
+// 用固定回退量推导 UP_ANGLE，保证两者间距不随标定变化，始终落在下面的位置死区内。
+#define UP_ANGLE_BACKOFF_RAD (0.1324774f)
 // UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
-// 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
-#define UP_ANGLE (-0.2629216f)
+// 由靠位自动推导；以后重新标定只改 BIG_PITCH_STOP_ANGLE，不要再单独改这里。
+#define UP_ANGLE (BIG_PITCH_STOP_ANGLE + UP_ANGLE_BACKOFF_RAD)
 #define DOWN_ANGLE (1.154f)
 
-// 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
-#define BIG_PITCH_STOP_ANGLE (-0.3953990f)
 // 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
-// 0.20 rad（约 11.5°）覆盖 UP_ANGLE 与靠位之间约 0.132 rad 的差，并留出余量。
+// 0.20 rad（约 11.5°）覆盖 UP_ANGLE 与靠位之间的固定回退量（约 0.132 rad），并留出余量。
 #define BIG_PITCH_STOP_DEADZONE_RAD (0.20f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。

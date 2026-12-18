@@ -321,7 +321,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
     // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
     // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
-    .burst_config = {.big_pitch_nm = 2.5f, .small_pitch_nm = 0.025f},
+    .burst_config = {.big_pitch_nm = 1.0f, .small_pitch_nm = 0.025f},
     .big_yaw_virtual_imu = {
         .enable = 1,
         // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；
@@ -416,7 +416,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = -90.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
+            .GyroOffset = {0.00394105166f, -0.00444323523f, -0.00210900069f},
         },
 #if GRAVITY_CALIB_ENABLE
     // 重力扫频点位示例（确认台架行程后再取消注释）。
