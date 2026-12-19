@@ -39,7 +39,12 @@ void CustomControllerTwinStreamTick(void)
         cc_twin_ch[TWIN_Q0 + i] = j->q;
         cc_twin_ch[TWIN_W0 + i] = j->omega;
         cc_twin_ch[TWIN_FF0 + i] = j->grav_ff;
-        cc_twin_ch[TWIN_TAU0 + i] = j->tau_motor;
+        // ch18~23 = 反馈实测保持力矩(编码器域 N·m), 不用 tau_motor: RCPOS/FOLLOW 位置态下它恒 0,
+        // 网页拟合要的是电机真实出力 —— DM 取反馈力矩(输出轴域), DJI 折 real_current raw → N·m
+        if (j->dm_motor != NULL)
+            cc_twin_ch[TWIN_TAU0 + i] = j->dm_motor->measure.torque;
+        else
+            cc_twin_ch[TWIN_TAU0 + i] = (float)j->dji_motor->measure.real_current / DJI_RAW_PER_NM;
     }
     cc_twin_ch[TWIN_MODE] = (float)twin_master->cmd.mode;
     VOFAJustFloatSend(cc_twin_ch, CC_TWIN_CH_NUM);

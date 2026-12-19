@@ -6,16 +6,37 @@
 /* 电机台数上限; 实际初始化台数由 CustomController_Init_Config_s.motor_num 决定 */
 #define CC_MOTOR_NUM 6u
 
-/* ===== 重力补偿总配置(拟合法, 模型库 custom_controller_gravity_current.h 后续节点生成) =====
- * 契约同 grab: τ_ff = −sign(reduction)·τ_g/ARM_GEAR, 前馈经 current_feedforward_ptr
- * 在速度环 PID 之后叠加, 不过 PID 限幅. 模型未就绪期间编译期裁剪. */
-#define CC_GRAVITY_COMP_ENABLE 0
+/* ===== 重力补偿总配置(拟合法, ctrl_model/gen_c.py 生成 custom_controller_gravity_current.h) =====
+ * 契约: ctrl_gravity_hold() 内部已做 −τg×CTRL_DIR÷CTRL_GEAR —— 输出电机端力矩(机械方向约定);
+ * 固件只补编码器方向符号: grav_ff = sign(reduction) × hold[i] (σ 来源=reduction 符号, 两点标定).
+ * ⚠ 勿再乘 ARM_DIR/CTRL_DIR 或除 GEAR —— 模型头内部已含, 二次换算=方向翻倍(反号即助推重力).
+ * 前馈经 current_feedforward_ptr 在速度环 PID 之后叠加, 不过 PID 限幅(DM/DJI 驱动层同构):
+ * DM 槽位直挂 N·m 的 grav_ff; DJI 槽位 final_output 是 raw 域, 改挂 raw 域镜像 grav_ff_raw. */
+#define CC_GRAVITY_COMP_ENABLE 1
 #define CC_GRAVITY_COMP_SCALE  1.0f
 
 /* C620 命令域: raw ±16384 ↔ ±20A. TODO KT_M3508 上台架按 DJI 曲线核定 */
 #define KT_M3508            0.016f  // N·m/A, 无减速箱转子端
 #define M3508_CMD_CURRENT_A 20.0f
 #define DJI_RAW_PER_NM      (16384.0f / M3508_CMD_CURRENT_A / KT_M3508)
+
+/* ===== 台架测试门控(CC_TEST_BENCH): 测试专用行为总开关, 与正式流程解耦 =====
+ * robot.cmake 定义 =1 启用; 删除该定义(此处默认 0)即整体回到原行为.
+ * 启用后差异:
+ *   1. 上电首次解锁跳过 CC_INIT 清单 —— 不自动标零/不跑初始位姿(robot.c ModeHandler 旁路);
+ *   2. ESTOP 下 Ozone 写 CC_TestTrig=1 触发堵转标零单轴测试(再写 1 = 中止), 运行期间 robot 层闭锁解锁;
+ *   3. 切入 CC_RUN 锚定当前位姿(cmd_angle/follow_ref = q, 防无 INIT 起步的恢复跳变).
+ * 正式标定/初始化代码原样保留, 仅入口被旁路; 测试态与 INIT 清单除 homed 粘滞位外无共享状态. */
+#ifndef CC_TEST_BENCH
+#define CC_TEST_BENCH 0
+#endif
+
+#if CC_TEST_BENCH
+/**
+ * @brief 台架测试: 堵转标零测试运行中(1=运行中). robot 层据此闭锁解锁(强制 ESTOP).
+ */
+uint8_t CustomControllerTestHomingBusy(void);
+#endif
 
 /* ===== 堵转标零共享参数(CC_INIT 步0 内部执行器): 1kHz 节拍, 电流/速度为 DJI 反馈原始单位 =====
  * 流程: 斜坡顶挡块A→堵转→反向顶挡块B→退回行程中点→零点=中点, 限位=±(行程/2−边距).
@@ -161,8 +182,10 @@ typedef struct
 {
     float reduction, q_min, q_max, q_zero;
     float grav_q_offset, grav_ff_scale;
-    float grav_sign;      // σ=sign(reduction)·ARM_DIR[i], init 推导, 勿手填
-    float grav_ff;        // 本周期重力前馈 N·m【电机域】, DM 槽位挂 current_feedforward_ptr
+    float grav_sign;      // σ=sign(reduction) 编码器方向, init 推导勿手填(hold() 已含 CTRL_DIR/GEAR)
+    float grav_ff;        // 本周期重力前馈 N·m【电机域】, DM 槽位直挂 current_feedforward_ptr
+    float grav_ff_raw;    // DJI 槽位前馈镜像【C620 raw 域】, 单点换算于 GravityFeedforwardUpdate
+                          // (= grav_ff×σ÷red×DJI_RAW_PER_NM, 钳±16384), 挂 DJI current_feedforward_ptr
     float k_spring, k_damp, deadband, tau_max, tau_step, follow_rate, teach_damp;
     float init_q;         // 初始位姿(Init 拷贝)
     DMMotorInstance *dm_motor;    // 混合驱动判别: 二选一非 NULL
@@ -197,7 +220,7 @@ void CustomControllerTask(void);
 /**
  * @brief 解锁入口(急停恢复共用): 清 PID/反馈律状态 + 使能 + cmd_angle 锚定当前位置.
  *        调用端显式调用, 调用后紧挨写 mode (顺序不可反).
- *        首次解锁 robot 层写 mode=CC_INIT(组件自动跑清单), 完成后 Status=DONE 粘滞可直查.
+ *        robot 层解锁后直写工作档位(12-13 拍板不走 CC_INIT 自动清单; 回零走 CC_TestTrig 标志位).
  */
 void CustomControllerEngageEntry(void);
 

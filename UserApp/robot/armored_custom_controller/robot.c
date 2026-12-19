@@ -104,20 +104,27 @@ static void CmdMap(void)
 }
 
 /**
- * @brief 拨杆档位 → 目标模式. TODO 临时台架版: UP/MID=遥控位控两档(J1~J3 / J4~J6),
- *        TEACH/RUN/FOLLOW 暂无档位(拖动=ESTOP 松手等效); 链路接入后改回
- *        UP=TEACH / MID=按从臂下行模式.
+ * @brief 拨杆档位 → 目标模式. 基线: UP/MID=遥控位控两档(UP=J1~J3 / MID=J4~J6 摇杆增量), DOWN=ESTOP.
+ *        台架门控内 UP=TEACH(12-14 晚临时恢复: 拟合 grav_ff_scale 已回填 config, 上档拖动手感验收
+ *        纯重力补偿; teach_damp=0 → τ=grav_ff−0, 中档仍 J4~J6 位控); 删 robot.cmake CC_TEST_BENCH
+ *        行即整体回双档位控. 拟合验收收尾后此分支应删回基线.
  */
 static CustomController_Mode_e SwitchWant(uint8_t sw)
 {
+#if CC_TEST_BENCH
+    if (switch_is_up(sw)) return CC_TEACH;   // 拟合参数手感验证档: τ = grav_ff×σ (teach_damp=0)
+    if (switch_is_mid(sw)) return CC_RCPOS;  // J4~J6 摇杆位控
+    return CC_ESTOP;
+#else
     if (switch_is_up(sw) || switch_is_mid(sw)) return CC_RCPOS;
     return CC_ESTOP;
+#endif
 }
 
 /**
  * @brief 急停/模式状态机(输入侧): 写 mode.
- *        进入 ESTOP: 遥控离线 / 左开关 DOWN. ESTOP→CC_INIT 或工作态过解锁入口(锚定当前位置);
- *        每次上电首次解锁进 CC_INIT(标零+初始位姿, robot 层只认 Status==DONE), 之后直落档.
+ *        进入 ESTOP: 遥控离线 / 左开关 DOWN. ESTOP→工作态过解锁入口(锚定当前位置), 直落档;
+ *        12-13 拍板不走 CC_INIT 自动清单(标零/初始位姿), 回零走 CC_TestTrig 标志位(台架门控).
  *        工作态间直切(TEACH/RUN/FOLLOW), 组件内做状态重置.
  */
 static void ModeHandler(void)
@@ -138,6 +145,15 @@ static void ModeHandler(void)
         cc_cmd->mode = CC_ESTOP;
         return;
     }
+
+#if CC_TEST_BENCH
+    if (CustomControllerTestHomingBusy())  // 台架标零测试运行中: 闭锁解锁, 强制 ESTOP
+    {
+        if (cc_cmd->mode != CC_ESTOP) LOGINFO("[robot] test homing busy -> hold ESTOP");
+        cc_cmd->mode = CC_ESTOP;
+        return;  // 测试结束后须重新"打下-拨上"解锁
+    }
+#endif
 
     if (cc_cmd->mode == CC_INIT)  // 初始化监视: 完成落目标档(失败时组件已回写 ESTOP)
     {
@@ -164,16 +180,11 @@ static void ModeHandler(void)
     if (saw_down_after_connect && centered)
     {
         CustomControllerEngageEntry();  // 锚定+清状态(先), 紧挨写模式(顺序不可反)
-        if (CustomControllerInitStatus() == CC_INIT_S_DONE)  // 本轮上电已完成初始化: 直落档
-        {
-            cc_cmd->mode = SwitchWant(sw);
-            LOGINFO("[robot] engage -> mode %d", (int)cc_cmd->mode);
-        }
-        else  // 首次解锁(或上次初始化失败重试): 进初始化态
-        {
-            cc_cmd->mode = CC_INIT;
-            LOGINFO("[robot] engage -> CC_INIT");
-        }
+        // 12-13 拍板: 不走 CC_INIT 自动清单(上电不自动标零/不跑初始位姿), 解锁直落档;
+        // 回零 = Ozone 写 CC_TestTrig=1 (ESTOP 下单轴堵转, 台架门控内).
+        // CC_INIT 清单代码保留但无人写该模式; 要恢复自动初始化在此处改写 CC_INIT.
+        cc_cmd->mode = SwitchWant(sw);
+        LOGINFO("[robot] engage -> mode %d (no auto init)", (int)cc_cmd->mode);
     }
 }
 
