@@ -33,6 +33,7 @@ static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
 static uint8_t big_yaw_virtual_armed;
 
 static const uint32_t kBigPitchTransitionDurationMs = 800U;  // 两个方向共用的姿态切换时间
+static const uint32_t kBigPitchFoldTransitionDurationMs = BIG_PITCH_FOLD_TRANSITION_MS; // 折叠专用，放慢
 
 static const float kBigPitchRecoveryInsetRad = 0.02f;  // 回位目标进入软限位，给位置环死区留余量
 typedef enum {
@@ -387,8 +388,12 @@ static void GravityCalibTask(void)
 // 竖直稳定态与连发态共用纯力矩逻辑：大 Pitch 在竖直档且不在折叠/让位切换中。
 static uint8_t BigPitchTorqueRequested(void)
 {
+#if GIMBAL_BIG_PITCH_TORQUE_MODE
     return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
            !gimbal_ctrl_cmd->pitch_hold_active;
+#else
+    return 0U;
+#endif
 }
 
 // 竖直/连发位置死区只决定控制模式，不决定是否保留抬升力矩：实测在靠位死区内时
@@ -422,8 +427,7 @@ static void UpdatePitchFeedforward(void)
     // 死区回退到软 PID 时它作为前馈继续叠加，只有折叠/让位切换过程清零。
     // 方向必须从竖直软 PID 目标 UP_ANGLE 指向机械靠位 BIG_PITCH_STOP_ANGLE：
     // big_total_nm 在 final_output/PID 坐标里，+ 方向与实测角增大方向一致，
-    // 不能再套用重力模型的 big_pitch_direction；本车靠位角比 UP_ANGLE 小，
-    // 所以顶靠位力矩应为负，否则会把枪管顶出靠位死区。
+    // 不能再套用重力模型的 big_pitch_direction；按两个标定角的相对大小决定顶靠位方向。
     const float press_direction = (BIG_PITCH_STOP_ANGLE >= UP_ANGLE) ? 1.0f : -1.0f;
     gimbal->pitch_feedforward.big_burst_nm = BigPitchTorqueRequested() ?
         press_direction * gimbal->pitch_feedforward.burst_config.big_pitch_nm : 0.0f;
@@ -514,7 +518,10 @@ static uint8_t BigPitchIsMoving(void)
 {
     if (big_pitch_transition.state == BIG_PITCH_IDLE)
         return 0U;
-    return (uint32_t)(HAL_GetTick() - big_pitch_transition.start_ms) <= kBigPitchTransitionDurationMs;
+    const uint32_t duration_ms = gimbal_ctrl_cmd->pitch_hold_active
+                                     ? kBigPitchFoldTransitionDurationMs
+                                     : kBigPitchTransitionDurationMs;
+    return (uint32_t)(HAL_GetTick() - big_pitch_transition.start_ms) <= duration_ms;
 }
 
 static void __attribute__((optimize("no-finite-math-only"))) UpdateBigYawVirtualImu(void)
@@ -794,12 +801,18 @@ static float UpdateGimbalLimits(void)
     // 表现就是越界后一直没有力矩、只能手动掰回窗口才恢复。
     const float imu_pitch_rad = imu->PitchTotalAngle * DEGREE_2_RAD;
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
+    AxisLimit_State_e enc_state = AXIS_LIMIT_OK;
+#if SMALL_PITCH_ENCODER_LIMIT_ENABLE
     state = ApplyAxisLimit(gimbal->small_pitch_motor, &gimbal->small_pitch_limit,
         &small_pitch_runtime, gimbal->small_pitch_motor->measure.total_angle, imu_pitch_rad,
         &gimbal->small_pitch_enc_hard_fault, &target_rad);
-    const AxisLimit_State_e enc_state = state;
+    enc_state = state;
     if (enc_state == AXIS_LIMIT_RECOVERED)
         target_rad = imu_pitch_rad;  // 恢复时重同步，避免目标跳变
+#else
+    // 取消小 Pitch 编码器限位后，只保留 IMU 限位和机械保护。
+    gimbal->small_pitch_enc_hard_fault = AXIS_LIMIT_OK;
+#endif
     // 折叠流程或大 Pitch 曲线动作期间，枪口 IMU 俯仰由大 Pitch 带动，
     // 小 Pitch 无法独立回窗，不累计堵转时间，避免误锁存。
     const uint8_t stall_enable =
@@ -940,8 +953,11 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     }
     big_pitch_transition.state = next_state;
 
+    const uint32_t transition_ms = gimbal_ctrl_cmd->pitch_hold_active
+                                        ? kBigPitchFoldTransitionDurationMs
+                                        : kBigPitchTransitionDurationMs;
     const float ref_rad = InterpolateBigPitch(big_pitch_transition.start_rad, target_rad,
-        kBigPitchTransitionDurationMs, big_pitch_transition.start_ms, now_ms);
+        transition_ms, big_pitch_transition.start_ms, now_ms);
     if (ref_rad == target_rad)
         big_pitch_transition.start_rad = target_rad;
 
@@ -1227,23 +1243,32 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     AxisLimit_Config_s *small_yaw_limit_config = &gimbal->small_yaw_limit;
     small_yaw_limit_config->direction = (-1.0f);//优先标定确保IMU和电机方向对应
-    // 2026-12-11 窗口 = 编码器中位 ±45°：中位 -0.1520176 rad，
-    //   下限 = -0.1520176 - 0.78539816 = -0.93741576，
-    //   上限 = -0.1520176 + 0.78539816 = 0.63338056。
-    small_yaw_limit_config->min_rad = (-0.93742f);
-    small_yaw_limit_config->max_rad = (0.63338f);
+    // 窗口跟随小 Yaw 机械中位 ±45°，避免重新标定 small_yaw_center_rad 后限位仍留在旧位置。
+    const float small_yaw_center_rad = gimbal->big_yaw_virtual_imu.config.small_yaw_center_rad;
+    const float small_yaw_half_window_rad = 45.0f * DEGREE_2_RAD;
+    small_yaw_limit_config->min_rad = small_yaw_center_rad - small_yaw_half_window_rad;
+    small_yaw_limit_config->max_rad = small_yaw_center_rad + small_yaw_half_window_rad;
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
 
     AxisLimit_Config_s *small_pitch_limit_config = &gimbal->small_pitch_limit;
     small_pitch_limit_config->direction = (-1.0f);
-    small_pitch_limit_config->min_rad = (0.5f);
-    small_pitch_limit_config->max_rad = (2.8f);
+    // 小 Pitch 水平（IMU Pitch≈0）时编码器约 1.73 rad；往上 0.7 rad、往下 1.3 rad。
+    // 比机械标定行程各多留 0.1 rad 软件余量，减少折叠让位时的误堵转。
+    // direction=-1 时，往上编码器减小、往下编码器增大。
+    small_pitch_limit_config->min_rad = (1.03f);
+    small_pitch_limit_config->max_rad = (3.03f);
     small_pitch_limit_config->margin_rad = (0.10f);
 
     AxisLimit_Config_s *big_pitch_limit_config = &gimbal->big_pitch_limit;
     big_pitch_limit_config->direction = 1.0f;
-    big_pitch_limit_config->min_rad = UP_ANGLE-(0.70f);    // 标定的上位置，编码器值较小
-    big_pitch_limit_config->max_rad = DOWN_ANGLE+0.2f;  // 标定的下位置，编码器值较大
+    // 兼容大 Pitch 编码器方向：竖直端保留 0.70 rad 余量，水平端保留 0.20 rad 余量。
+    if (UP_ANGLE >= DOWN_ANGLE) {
+        big_pitch_limit_config->min_rad = DOWN_ANGLE - 0.20f;
+        big_pitch_limit_config->max_rad = UP_ANGLE + (0.70f);
+    } else {
+        big_pitch_limit_config->min_rad = UP_ANGLE - (0.70f);
+        big_pitch_limit_config->max_rad = DOWN_ANGLE + 0.2f;
+    }
     big_pitch_limit_config->margin_rad = (0.20f);
     gimbal->small_yaw_hard_fault = AXIS_LIMIT_OK;
     gimbal->small_pitch_enc_hard_fault = AXIS_LIMIT_OK;

@@ -194,7 +194,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 1.0f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 8.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
@@ -341,9 +341,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     },
     .big_yaw_virtual_imu = {
         .enable = 1,
-        // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；
-        // 2026-12-11 实测 total_angle = -0.1520176 rad（-8.7100°）。唯一来源，勿在别处重复定义。
-        .small_yaw_center_rad = (-0.1520176f),
+        // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；唯一来源，勿在别处重复定义。
+        .small_yaw_center_rad = (-2.22571945f),
         .motor_yaw_direction = (-1.0f),
     },
     .small_pitch_imu_limit =
@@ -368,9 +367,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .pitch_soft_angle_PID =
         {
-            .Kp = 0.25f,        // (rad/s)/deg
+            .Kp = 0.6f,        // (rad/s)/deg
             .Ki = 0.0f,
-            .Kd = 0.007f,
+            .Kd = 0.003f,
             .DeadBand = 0.01f,  // deg
             .MaxOut = 25.0f,    // rad/s
             .IntegralLimit = 0.0f,
@@ -417,10 +416,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .small_rel_nm_per_rad = 0.161086616f,
 
             // 旧模型（GRAVITY_FF_MODEL=0）参数，保留用于 A/B 回归。
+            // 按新机械重新测量的零位更新，scale 暂沿用旧模型系数。
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
-            .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
-            .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角
-            .small_pitch_zero_rad = 0.03f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
+            .small_pitch_scale_nm = -0.40f, // N*m，末端偏心重力矩系数，同时计入大 Pitch
+            .big_pitch_zero_rad = -0.70f,   // rad，两轴连线水平时的大轴反馈角
+            .small_pitch_zero_rad = 0.11f,  // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
             .big_pitch_direction = 1.0f,   // 无量纲，正向直连为 1，反向直连为 -1
             .small_pitch_direction = -1.0f,  // 无量纲，正向直连为 1，反向直连为 -1
         },
@@ -430,7 +430,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .flag = 1,
             .offset_flag = 1,
             .scale = {1.0f, 1.0f, 1.0f},
-            .Yaw = -90.0f,
+            .Yaw = 0.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},

@@ -5,6 +5,10 @@ set(GIMBAL_TYPE gimbal_four_axis)
 set(MCU_TYPE "stm32-h7")
 set(SHOOT_TYPE shoot_dm_single)
 add_compile_definitions(FRICTION_NUM=3)
+# 重力前馈重新标定前，竖直/连发也先用位置环，避免纯力矩顶靠位抖动
+add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=0)
+# 暂时取消小 Pitch 编码器窗口限位，仅保留 IMU 限位
+add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/shoot/${SHOOT_TYPE})

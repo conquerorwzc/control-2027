@@ -35,23 +35,6 @@ static uint8_t HasVisionTarget(const Vision_Receive_s *data)
            (data->shoot_receive.fire_flag != 0);
 }
 
-// 左拨杆短按单发、长按连发：沿用 gimbal_test 等旧机器人的 trigger_time 思路，阈值 0.5 s。
-// shoot_dm_single 收到 LOAD_STOP 会立即停机，所以松手后继续保持单发命令 800 ms，
-// 保证这一颗推完；保持时间小于单发周期 1000 ms，不会自动补第二颗。
-static const float kLoaderBurstHoldMs = 500.0f;
-static const float kLoaderSingleHoldMs = 800.0f;
-static float loader_up_start_ms;
-static float loader_single_hold_until_ms;
-static uint8_t loader_left_up_last;
-
-// 失能/急停后清除计时，重新按上时视为新的短按。
-static void ResetLoaderTrigger(float now_ms)
-{
-    loader_left_up_last = 0;
-    loader_up_start_ms = now_ms;
-    loader_single_hold_until_ms = now_ms;
-}
-
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
 // DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
 static float Delta_Yaw(const GimbalInstance *gimbal_ins)
@@ -152,9 +135,11 @@ static void SyncFoldPoseFromMeasurement(void)
     const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
     if (motor == NULL || !(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
         return;
-    const float mid_rad = 0.5f * (UP_ANGLE + DOWN_ANGLE);
-    fold_pose = motor->measure.total_angle < mid_rad ? GIMBAL_BIG_PITCH_VERTICAL
-                                                     : GIMBAL_BIG_PITCH_HORIZONTAL;
+    // 大 Pitch 的编码器零点和方向可随机械改，按离两个目标位置更近来判定当前姿态。
+    fold_pose = fabsf(motor->measure.total_angle - UP_ANGLE) <=
+                        fabsf(motor->measure.total_angle - DOWN_ANGLE)
+                    ? GIMBAL_BIG_PITCH_VERTICAL
+                    : GIMBAL_BIG_PITCH_HORIZONTAL;
 }
 
 // 失能态统一复位：停止折叠流程，并用实测姿态重同步 fold_pose。
@@ -195,8 +180,9 @@ static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e wa
     switch (fold_state) {
     case FOLD_DOWN:
     case FOLD_UP: {
-        // 小 Pitch 立即抬到让位角；大 Pitch 在延迟后开始折，两者基本同时。
-        gimbal_cmd->pitch = kFoldLiftDeg;
+        // 竖->平：小 Pitch 抬到让位角避让；
+        // 平->竖：小 Pitch 不抬，始终把 IMU Pitch 保持 0，只让大 Pitch 动。
+        gimbal_cmd->pitch = (fold_state == FOLD_UP) ? 0.0f : kFoldLiftDeg;
         const uint8_t big_delay_ok = (now_ms - fold_stage_start_ms) >= (float)kFoldBigDelayMs;
         gimbal_cmd->big_pitch_pose = big_delay_ok ? FoldHeadingPose() : fold_pose;
 
@@ -326,7 +312,6 @@ static void RemoteControlSet(void)
     VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
-        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
@@ -336,55 +321,22 @@ static void RemoteControlSet(void)
     uint8_t right = robot->rc_data[TEMP].rc.switch_right;
     if (switch_is_off(left) || switch_is_off(right))
     {
-        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
     }
 
 
-    // 左中只开摩擦轮；左上短按（<0.5 s）单发，长按（>=0.5 s）连发。
-    // 拨轮不再参与发射模式，只由 BoardCommSend() 下发给底盘选跟随/小陀螺。
-    if (switch_is_mid(left) || switch_is_up(left))
-    {
-        shoot_cmd->shoot_mode = SHOOT_ON;
-        shoot_cmd->friction_mode = FRICTION_ON;
-        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
-        robot->robot_mode = ROBOT_POWER_ON;
-    }
+    const uint8_t fold_mode = switch_is_mid(left);
+    const uint8_t nav_only = switch_is_up(left);
 
-    const uint8_t left_up = switch_is_up(left);
-    if (left_up && !loader_left_up_last)
+    // 左[上]只保留导航，左[中]为折叠模式；两档都不启动摩擦轮和拨弹。
+    // 左[下]为待命。拨轮仍由 BoardCommSend() 下发给底盘选跟随/小陀螺。
+    if (fold_mode || nav_only)
     {
-        loader_up_start_ms = now_ms;
-        loader_single_hold_until_ms = now_ms + kLoaderSingleHoldMs;
-    }
-    loader_left_up_last = left_up;
-
-    if (left_up)
-    {
-        if (now_ms - loader_up_start_ms < kLoaderBurstHoldMs)
-        {
-            shoot_cmd->load_mode = LOAD_1_BULLET;
-            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        }
-        else
-        {
-            shoot_cmd->load_mode = LOAD_BURSTFIRE;
-            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
-            // 已进入连发：松手后不再补单发，避免超过 0.5 s 的按住再松开时多打一发。
-            loader_single_hold_until_ms = now_ms;
-        }
-    }
-    else if (now_ms < loader_single_hold_until_ms)
-    {
-        // 短按后已回中/回下：继续下发单发命令，把这一颗推完。
-        shoot_cmd->shoot_mode = SHOOT_ON;
-        shoot_cmd->friction_mode = FRICTION_ON;
-        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
-        shoot_cmd->load_mode = LOAD_1_BULLET;
-        shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
-        robot->robot_mode = ROBOT_POWER_ON;
+        shoot_cmd->shoot_mode = SHOOT_OFF;
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        shoot_cmd->load_mode = LOAD_STOP;
     }
 
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
@@ -396,7 +348,6 @@ static void RemoteControlSet(void)
         shoot_cmd->shoot_mode = SHOOT_OFF;
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
-        ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
@@ -414,9 +365,10 @@ static void RemoteControlSet(void)
     // 视觉跟踪与扫头会整体覆盖它，所以这里不需要门控。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // ---- 直立档：右[上]（可扫头）、右[中]（不扫）；左拨杆只决定摩擦轮与开火 ----
+    // ---- 左[中]折叠到水平；左[下/上]保持竖直。右[上]在待命/手动档才允许扫头 ----
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
-    UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
+    UpdateFold(gimbal_cmd, fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL
+                                     : GIMBAL_BIG_PITCH_VERTICAL);
 
     const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
 
@@ -433,11 +385,11 @@ static void RemoteControlSet(void)
         aim_small_settled = 1;
     const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
 
-    // 视觉跟踪：有目标 + 大 Pitch 竖直 + 小 Pitch 到位才接管，不再看左拨杆。
-    const uint8_t vision_track = has_target && aim_ready;
-    // 扫头：只在右[上]，折叠到位且连续 500 ms 没有目标就立刻开始
-    // （不再有"到位后再等 1 s"的延时；0.5 s 那个是防单帧丢目标的抖动手滑）。
-    const uint8_t want_sweep = switch_is_up(right) && fold_ready && !has_target &&
+    // 视觉跟踪：有目标 + 大 Pitch 竖直 + 小 Pitch 到位才接管；导航档和折叠档不接管。
+    const uint8_t vision_track = !fold_mode && !nav_only && has_target && aim_ready;
+    // 扫头：导航档（左[上]）和待命档都允许，折叠档禁用；右[上]且竖直到位、
+    // 连续 500 ms 没有目标就立刻开始。
+    const uint8_t want_sweep = !fold_mode && switch_is_up(right) && fold_ready && !has_target &&
                                (now_ms - vision_last_target_ms >= 500.0f);
 
     if (vision_track)
@@ -459,13 +411,6 @@ static void RemoteControlSet(void)
         // 四轴没有视觉专用控制路径，这里只是语义标签（GimbalTask 只认 POWER_OFF）。
         gimbal_cmd->gimbal_mode = GIMBAL_VISION;
 
-        // 视觉开火：左[上] 武装时，fire_flag 直接触发连发。
-        if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
-        {
-            shoot_cmd->load_mode = LOAD_BURSTFIRE;
-            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
-            gimbal_cmd->burst_feedforward_enabled = 1;
-        }
     }
     else if (want_sweep)
     {
@@ -480,7 +425,7 @@ static void RemoteControlSet(void)
     {
         // 手动：折叠完成后俯仰摇杆才生效。
         SweepAbort();
-        if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+        if (!fold_mode && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
     }
 
