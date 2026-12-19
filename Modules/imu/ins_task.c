@@ -98,35 +98,42 @@ __attribute__((noreturn)) void StartINSTASK(void const *argument) {
 }
 
 /**
- * @brief 【新增】IMU杆臂补偿 (消除高速旋转时的向心加速度)
- * todo：只补偿了向心加速度貌似没有补偿切向加速度--dqc
+ * @brief 在机体系中扣除 IMU 相对旋转中心的向心和切向加速度
  * @param accel 当前三轴加速度 (m/s^2) [将被就地修改]
  * @param gyro  当前三轴角速度 (rad/s)
- * @param offset IMU中心到旋转中心的偏移量 (m)
+ * @param offset 从旋转中心指向 IMU 的偏移量 (m)
+ * @param dt_s 相邻两次 INS 采样的时间间隔 (s)，无连续样本时传 0
  */
-static void IMU_LeverArm_Compensation(float accel[3], float gyro[3], float offset[3]) {
-  // 如果没有设置偏移量，则不消耗算力
+static void IMU_LeverArm_Compensation(float accel[3], float gyro[3], float offset[3], float dt_s) {
+  static float last_gyro[3];
+  static uint8_t has_last_sample;
+
   if (offset[X] == 0.0f && offset[Y] == 0.0f && offset[Z] == 0.0f) {
+    has_last_sample = 0;
     return;
   }
 
-  // 1. 计算叉乘: V = w x r (角速度 叉乘 偏置向量 -> 得到线速度)
-  float cross_wx_r[3];
-  cross_wx_r[X] = gyro[Y] * offset[Z] - gyro[Z] * offset[Y];
-  cross_wx_r[Y] = gyro[Z] * offset[X] - gyro[X] * offset[Z];
-  cross_wx_r[Z] = gyro[X] * offset[Y] - gyro[Y] * offset[X];
+  // 向心加速度 a_c = w x (w x r)
+  float cross_wx_r[3], a_c[3];
+  Cross3d(gyro, offset, cross_wx_r);
+  Cross3d(gyro, cross_wx_r, a_c);
 
-  // 2. 计算向心加速度: a_c = w x (w x r) = w x V
-  float a_c[3];
-  a_c[X] = gyro[Y] * cross_wx_r[Z] - gyro[Z] * cross_wx_r[Y];
-  a_c[Y] = gyro[Z] * cross_wx_r[X] - gyro[X] * cross_wx_r[Z];
-  a_c[Z] = gyro[X] * cross_wx_r[Y] - gyro[Y] * cross_wx_r[X];
+  // 切向加速度 a_t = alpha x r。首帧没有差分基准，只补偿向心项。
+  float a_t[3] = {0};
+  if (has_last_sample && dt_s > 0.0f) {
+    float angular_accel[3];
+    const float inv_dt = 1.0f / dt_s;
+    for (uint8_t i = 0; i < 3; ++i) {
+      angular_accel[i] = (gyro[i] - last_gyro[i]) * inv_dt;
+    }
+    Cross3d(angular_accel, offset, a_t);
+  }
+  memcpy(last_gyro, gyro, sizeof(last_gyro));
+  has_last_sample = 1;
 
-  // 3. 从原始加速度中剔除向心加速度
-  // (注意：此处的accel和gyro必须已经是对齐了机体坐标系的数据)
-  accel[X] -= a_c[X];
-  accel[Y] -= a_c[Y];
-  accel[Z] -= a_c[Z];
+  for (uint8_t i = 0; i < 3; ++i) {
+    accel[i] -= a_c[i] + a_t[i];
+  }
 }
 
 /**
@@ -233,7 +240,7 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   // 创建INS任务
   osThreadDef(instask, StartINSTASK, osPriorityAboveNormal, 0, 1024);
   insTaskHandle = osThreadCreate(osThread(instask), NULL);
-  return &INS;  // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
+  return &INS;
 }
 
 /* 注意以1kHz的频率运行此任务 */
@@ -246,8 +253,8 @@ void INS_Task(void) {
 
   // ins update
   if ((count % 1) == 0) {
-    const uint32_t sample_cycles = DWT->CYCCNT;
-    const uint8_t gyro_valid = BMI088_Read(&BMI088);
+    uint32_t sample_cycles = DWT->CYCCNT;
+    if (!BMI088_Read(&BMI088)) sample_cycles = 0U;
 
     INS.Accel[X] = BMI088.Accel[X];
     INS.Accel[Y] = BMI088.Accel[Y];
@@ -262,10 +269,10 @@ void INS_Task(void) {
     // 计算重力加速度矢量和b系的XY两轴的夹角,可用作功能扩展,本demo暂时没用
     // INS.atanxz = -atan2f(INS.Accel[X], INS.Accel[Z]) * 180 / PI;
     // INS.atanyz = atan2f(INS.Accel[Y], INS.Accel[Z]) * 180 / PI;
-    // ==================== 【新增】 ====================
-    // 扣除小陀螺时的向心加速度，防止姿态解算发飘导致平移
     // 必须放在 IMU_Param_Correction 之后，EKF_Update 之前
-    IMU_LeverArm_Compensation(INS.Accel, INS.Gyro, IMU_Param.CenterOffset);
+    // 时间戳为 0 表示缺样，不能用单周期 dt 对跨帧的角速度变化做差分。
+    const float gyro_dt_s = (sample_cycles != 0U && INS.yaw_sample_cycles != 0U) ? dt : 0.0f;
+    IMU_LeverArm_Compensation(INS.Accel, INS.Gyro, IMU_Param.CenterOffset, gyro_dt_s);
     // 核心函数,EKF更新四元数
     IMU_QuaternionEKF_Update(INS.Gyro[X], INS.Gyro[Y], INS.Gyro[Z], INS.Accel[X], INS.Accel[Y], INS.Accel[Z], dt);
 
@@ -291,7 +298,7 @@ void INS_Task(void) {
     INS.PitchTotalAngle = QEKF_INS.PitchTotalAngle;
     INS.Roll = QEKF_INS.Roll;
     INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
-    INS.yaw_sample_cycles = gyro_valid ? sample_cycles : 0U;
+    INS.yaw_sample_cycles = sample_cycles;
     // VisionSetAltitude(INS.Yaw, INS.Pitch, INS.Roll);
   }
 

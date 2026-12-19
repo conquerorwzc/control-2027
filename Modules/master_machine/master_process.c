@@ -4,7 +4,6 @@
  * @brief  module for recv&send vision data
  * @version beta
  * @date 2022-11-03
- * @todo 增加对串口调试助手协议的支持,包括vofa和serial debug
  * @copyright Copyright (c) 2022
  *
  */
@@ -98,13 +97,10 @@ static USARTInstance *vision_usart_instance;
 static DaemonInstance *vision_daemon_instance;
 /**
  * @brief 接收解包回调函数,将在bsp_usart.c中被usart rx callback调用
- * @todo  1.提高可读性,将get_protocol_info的第四个参数增加一个float类型buffer
- *        2.添加标志位解码
  */
 static void DecodeVision() {
   uint16_t flag_register;
   DaemonReload(vision_daemon_instance);  // 喂狗
-                                         // TODO: code to resolve flag_register;
 }
 
 Vision_Recv_s *VisionInit(UART_HandleTypeDef *_handle) {
@@ -137,7 +133,6 @@ void VisionSend() {
   static uint16_t flag_register;
   static uint8_t send_buff[VISION_SEND_SIZE];
   static uint16_t tx_len;
-  // TODO: code to set flag_register
   flag_register = 30 << 8 | 0b00000001;
   // 将数据转化为seasky协议的数据包
   get_protocol_send_data(0x02, flag_register, &send_data.yaw, 3, send_buff, &tx_len);

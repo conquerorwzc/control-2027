@@ -59,7 +59,6 @@ void ServoSetAngle(ServoInstance *servo, float angle)
     }
 }
 
-//@todo 只读取了角度 还有电压，动作是否完成等 且只支持一个串口
 static void DecodeServo()
 {
     for (uint8_t i = 0; i < servo_idx; i++)

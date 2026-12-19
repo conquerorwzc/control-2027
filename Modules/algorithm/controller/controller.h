@@ -117,7 +117,6 @@ typedef struct // config parameter
 
 /**
  * @brief 初始化PID实例
- * @todo 待修改为统一的PIDRegister风格
  * @param pid    PID实例指针
  * @param config PID初始化配置
  */

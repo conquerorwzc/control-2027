@@ -1,10 +1,9 @@
 /**
  * @file oled.h
  * @author your name (you@domain.com)
- * @brief 待重构实现
+ * @brief OLED 显示接口
  * @version 0.1
  * @date 2023-02-14
- * @todo 请重构show string/init/clean/update buffer等的实现
  * 
  * @copyright Copyright (c) 2023
  * 
