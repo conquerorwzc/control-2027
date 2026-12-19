@@ -12,62 +12,6 @@
 #error "Select exactly one board type."
 #endif
 
-/* ---- 扫头 ----
- * 右[上] = 直立档，折叠到位且视觉连续 SWEEP_LOST_TIMEOUT_MS 没有目标就立刻扫头
- * （没有额外延时）：
- *   大 Yaw 单向匀速转、小 Pitch 正弦点头；扫头期间摩擦轮与拨弹盘强制关闭。
- * 有视觉时：有目标优先跟踪，目标消失 SWEEP_LOST_TIMEOUT_MS 后回到扫头
- * （这个计时只为防单帧丢目标抖动，不是"到位后等多久"）。
- * 左[下]/左[中]/左[上] 只决定摩擦轮与开火；右拨杆三个位置分别是
- *   上 = 直立 + 扫头、中 = 直立不扫、下 = 云台/底盘失能。
- * 注：水平档（大 Pitch 折下）暂时没有入口，云台固定保持竖直。
- * 按需求不加大 Yaw 堵转保护。 */
-#define SWEEP_LOST_TIMEOUT_MS  500.0f   // 视觉丢目标多久后回到扫头（防单帧抖动）
-#define SWEEP_YAW_RATE_DPS     150.0f   // 大 Yaw 搜索角速度，deg/s（约 2.4 s 一圈）
-#define SWEEP_YAW_DIRECTION    1.0f     // 搜索方向，-1 反向
-#define SWEEP_YAW_RESYNC_DEG   15.0f    // 指令被外部改写超过它时，参考跟着重同步
-#define SWEEP_PITCH_CENTER_DEG 12.5f    // 小 Pitch 正弦中心（IMU Pitch，0 = 平视）
-#define SWEEP_PITCH_AMP_DEG    17.5f    // 小 Pitch 正弦幅值：中心 12.5° ± 17.5° = -5° ~ +30°
-#define SWEEP_PITCH_FREQ_HZ    2.0f     // 小 Pitch 正弦频率，Hz（0.5 s 一个周期）
-/* 靠拢限速必须 ≥ 正弦峰值角速度，否则正弦会被削成三角波、幅值也到不了：
- *   峰值 = AMP × 2π × FREQ = 17.5 × 2π × 2 ≈ 220 °/s，留余量取 300。 */
-#define SWEEP_PITCH_SLEW_DPS   300.0f   // 目标靠拢速度，deg/s；进入与限位处不跳变
-
-/* 视觉前馈增益（沿用 infantry_mecanum f66d0ca 的语义：直接乘增益后叠加，符号自己吸收）：
- *   速度前馈：视觉给的角速度（度/秒）乘增益后转 rad/s，叠进速度环目标（参考侧，
- *             不受电机正反转影响）；1.0 = 原样。
- *   加速度前馈：视觉给的角加速度（度/秒²）乘增益后作为力矩（N*m）叠加（PID 坐标，
- *             受 motor_reverse_flag 影响）。
- * ★ 四项当前全为 0 = 整段关闭，等实车标定后再逐项放开。放开时注意：
- *   - 加速度增益不能照抄步兵的 2.0：那是 DJI 电流单位，四轴是 DM 力矩，量级差 3 个数量级
- *     （粗估 0.0005 N*m/(度/秒²) 起步）。
- *   - 小 Pitch 电机是 MOTOR_DIRECTION_REVERSE，加速度增益取负值才等于"抬枪口"；
- *     大 Yaw 是 NORMAL，取正值与 PID 同向。
- *   - 速度前馈与电机方向无关，符号只取决于视觉角速度约定与 IMU 俯仰正方向是否一致。 */
-#define VISION_VEL_FF_YAW   0.0f
-#define VISION_VEL_FF_PITCH 0.0f
-#define VISION_ACC_FF_YAW   0.0f
-#define VISION_ACC_FF_PITCH 0.0f
-
-// ALIGN_DEG：小 Yaw 机械中位的编码器角，单位 deg，坐标系与 Delta_Yaw() 中
-//   small_yaw_motor->measure.total_angle / DEGREE_2_RAD 一致。
-//   2026-12-11 重新实测 total_angle = -0.1520176 rad，换算 -8.7100°。
-#define ALIGN_DEG (-8.7100f)
-#define BIG_YAW_VIRTUAL_IMU_ENABLE 1
-#define BIG_YAW_MOTOR_YAW_DIRECTION (-1.0f)  // 沿用原速度前馈的方向，需实车核验
-
-/* 小 Pitch 的 IMU 反馈限位：把小 Pitch 的反馈（IMU PitchTotalAngle）限制在 [MIN, MAX]。
- * 与 gimbal.c 里的编码器窗口 small_pitch_limit 串联，两者取交集，谁先到谁生效：
- *   软限位 —— 目标夹到 [MIN, MAX]；越界时目标按 2 rad/s 从实测位置移回窗口内，
- *             电机保持使能，自动回位（不再越界即停机）。
- *   堵转   —— 越界后 800 ms 仍没有向窗口内靠近才停机；停机 1.5 s 后自动重试，
- *             失能/重新使能也会清掉锁存重新尝试。
- * 置 SMALL_PITCH_IMU_LIMIT_ENABLE = 0 可整段关闭。
- * 注意：这是枪口的绝对俯仰（相对 IMU 零位），不是小 Pitch 的关节角。大 Pitch 竖直档
- *       会把枪口抬高，如果竖直档需要超过上限，把限位放宽或关闭本项。 */
-#define SMALL_PITCH_IMU_LIMIT_ENABLE 1
-#define SMALL_PITCH_IMU_LIMIT_MIN_DEG (-10.0f)
-#define SMALL_PITCH_IMU_LIMIT_MAX_DEG (40.0f)
 
 // 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
 // 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
@@ -124,13 +68,13 @@
 
 // 保留当前遥控速度，单位为转子侧 °/s，不是 rpm。
 #define FRICTION_SPEED_MID_APS 55000.0f         //55000
-#define FRICTION_SPEED_UP_APS 500.0f
 #define LOADER_STEP_PERIOD_MID_MS 1000U
 #ifdef SHOOT_LOADER_CALIB_SLOW
-#define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；不能取 1000，否则模式选择会判成单发
+#define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；只决定连发速度，模式由左拨杆短按/长按决定
 #else
-#define LOADER_STEP_PERIOD_UP_MS 50U // 20 Hz；改为 40U 即 25 Hz，无需增加遥控档位。
+#define LOADER_STEP_PERIOD_UP_MS 67U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
 #endif
+
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
 #define REMOTE_PITCH_DIRECTION (+1.0f)
@@ -251,7 +195,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.7f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 3.2f,              // N*m/rad，速度误差积分增益
+                            .Ki = 8.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
@@ -261,11 +205,11 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 50.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
-                            .Ki = 0.1f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
-                            .Kd = 0.005f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
+                            .Kp = 40.0f,            // (rad/s)/rad = 1/s，角度误差到目标速度的比例增益
+                            .Ki = 0.0f,             // (rad/s)/(rad*s) = 1/s^2，角度误差积分增益
+                            .Kd = 0.002f,             // (rad/s)/(rad/s)，无量纲，角度误差微分增益；启用微分先行
                             .DeadBand = 0.001f,      // rad，约 0.573 deg，角度误差死区
-                            .MaxOut = 25.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
+                            .MaxOut = 15.0f,         // rad/s，目标速度限幅；可减小以抑制目标切换时的速度尖峰
                             .IntegralLimit = 5.0f,  // rad/s，积分输出限幅
                             .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
                         },
@@ -289,12 +233,12 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.5f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 2.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
-                            .IntegralLimit = 0.65f,  // N*m，积分输出限幅
+                            .IntegralLimit = 3.0f,   // N*m，积分输出限幅；新前馈残差 <0.12，留一点余量
                             .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
@@ -302,7 +246,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         {
                             .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
-                            .Kd = 0.007f,         // (rad/s)/(deg/s)，角度误差微分增益
+                            .Kd = 0.003f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
                             .MaxOut = 25.0f,     // rad/s，目标速度限幅；0.05 rad、2.5 Hz 的理想速度峰值为 0.785 rad/s
                             .IntegralLimit = 0.0f,        // rad/s，积分输出限幅
@@ -313,7 +257,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .big_yaw_motor_config =
         {
 
-            .motor_type = J4310,
+            .motor_type = J4310M,
             .can_init_config =
                 {
                     .can_handle = &hcan1,
@@ -327,7 +271,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 30.0f,             // N*m/rad，速度误差积分增益
+                            .Ki = 20.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -338,7 +282,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.45f,        //0.8
+                            .Kp = 0.4f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
                             .Kd = 0.001f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
@@ -388,17 +332,24 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
     // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
     // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
-    .burst_config = {.big_pitch_nm = 0.045f, .small_pitch_nm = 0.15f},
+    .burst_config = {.big_pitch_nm = 2.5f, .small_pitch_nm = 0.025f},
+    .vision_ff_config = {
+        .vel_ff_yaw = 0.0f,
+        .vel_ff_pitch = 0.0f,
+        .acc_ff_yaw = 0.0f,
+        .acc_ff_pitch = 0.0f,
+    },
     .big_yaw_virtual_imu = {
-        .enable = BIG_YAW_VIRTUAL_IMU_ENABLE,
-        .small_yaw_center_rad = ALIGN_DEG * DEGREE_2_RAD,
-        .motor_yaw_direction = BIG_YAW_MOTOR_YAW_DIRECTION,
+        .enable = 1,
+        // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；唯一来源，勿在别处重复定义。
+        .small_yaw_center_rad = (-2.22571945f),
+        .motor_yaw_direction = (-1.0f),
     },
     .small_pitch_imu_limit =
         {
-            .enable = SMALL_PITCH_IMU_LIMIT_ENABLE,
-            .min_deg = SMALL_PITCH_IMU_LIMIT_MIN_DEG,
-            .max_deg = SMALL_PITCH_IMU_LIMIT_MAX_DEG,
+            .enable = 1,
+            .min_deg = -10.0f,
+            .max_deg = 40.0f,
         },
     // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
     // 竖直、连发和水平稳定状态使用正常（硬）PID。见上面 motor_config。
@@ -406,25 +357,25 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .pitch_soft_speed_PID =
         {
             .Kp = 0.3f,              // N*m/(rad/s)
-            .Ki = 1.8f,              // N*m/rad
+            .Ki = 2.0f,              // N*m/rad
             .Kd = 0.0f,
             .DeadBand = 0.0f,
             .MaxOut = 7.0f,
-            .IntegralLimit = 0.65f,
+            .IntegralLimit = 1.0f,   // N*m，同正常小 Pitch 速度环，给新前馈留余量
             .Output_LPF_RC = 0.002f,
             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
         },
     .pitch_soft_angle_PID =
         {
-            .Kp = 0.4f,        // (rad/s)/deg
+            .Kp = 0.6f,        // (rad/s)/deg
             .Ki = 0.0f,
-            .Kd = 0.007f,
+            .Kd = 0.003f,
             .DeadBand = 0.01f,  // deg
             .MaxOut = 25.0f,    // rad/s
             .IntegralLimit = 0.0f,
             .Improve = PID_IMPROVE_NONE,
         },
-    // 大 Pitch 软速度环与正常完全一致，只把位置环 50 -> 30（其余同正常那套）。
+    // 大 Pitch 软速度环与正常完全一致，只把位置环 40 -> 30（其余同正常那套）。
     .big_pitch_soft_speed_PID =
         {
             .Kp = 0.7f,
@@ -448,23 +399,28 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         },
     .gravity_config =
         {
-            // sin/cos 模型（GRAVITY_FF_MODEL=1）：2026-12-14 由下面旧参数等价换算，
-            // 行为与旧模型逐点一致。扫频标定后直接替换这 8 个系数。
-            // 末端角 pe = big_pitch_direction*big_enc + small_pitch_direction*small_enc。
-            .big_const_nm = 0.0f,
-            .big_cos_big_nm = -0.144599913f,
-            .big_sin_big_nm = -1.452821691f,
-            .big_cos_end_nm = 0.051537798f,
-            .big_sin_end_nm = 0.396665924f,
-            .small_const_nm = 0.0f,
-            .small_cos_end_nm = -0.051537798f,
-            .small_sin_end_nm = -0.396665924f,
+            // sin/cos 模型（GRAVITY_FF_MODEL=1）：2026-12-14 用 .myref/调参csv/2026-12-14/重力补偿3.csv 拟合。
+            // 每个点位到达目标后整段取均值（覆盖粘滑循环），物理力矩 tauB=+final_output、
+            // tauS=-final_output（大轴 NORMAL / 小轴 REVERSE），pe = big_enc - small_enc。
+            // 拟合残差：大轴 RMS 0.047 / max 0.091 N*m；小轴 RMS 0.062 / max 0.120 N*m。
+            // 模型只用编码器，不依赖 IMU。小轴的 small_rel 项吸收线束随大小轴夹角的力矩：
+            // 同一 pe 下大轴角不同，保持力矩最多差约 0.3N*m，纯 pe 的 sin/cos 拟合不出来。
+            .big_const_nm = 1.249570854f,
+            .big_cos_big_nm = -1.281835653f,
+            .big_sin_big_nm = -2.069818430f,
+            .big_cos_end_nm = -0.177172372f,
+            .big_sin_end_nm = -0.372359464f,
+            .small_const_nm = -0.030581437f,
+            .small_cos_end_nm = -0.452183592f,
+            .small_sin_end_nm = 0.943004301f,
+            .small_rel_nm_per_rad = 0.161086616f,
 
             // 旧模型（GRAVITY_FF_MODEL=0）参数，保留用于 A/B 回归。
+            // 按新机械重新测量的零位更新，scale 暂沿用旧模型系数。
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
-            .small_pitch_scale_nm = -0.40f,   //0.3f,  // N*m，末端偏心重力矩系数，同时计入大 Pitch
-            .big_pitch_zero_rad = -1.67f,     // rad，两轴连线水平时的大轴反馈角
-            .small_pitch_zero_rad = 0.03f,   // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
+            .small_pitch_scale_nm = -0.40f, // N*m，末端偏心重力矩系数，同时计入大 Pitch
+            .big_pitch_zero_rad = -0.70f,   // rad，两轴连线水平时的大轴反馈角
+            .small_pitch_zero_rad = 0.11f,  // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
             .big_pitch_direction = 1.0f,   // 无量纲，正向直连为 1，反向直连为 -1
             .small_pitch_direction = -1.0f,  // 无量纲，正向直连为 1，反向直连为 -1
         },
@@ -474,11 +430,37 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .flag = 1,
             .offset_flag = 1,
             .scale = {1.0f, 1.0f, 1.0f},
-            .Yaw = -90.0f,
+            .Yaw = 0.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
             .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
         },
+#if GRAVITY_CALIB_ENABLE
+    // 重力扫频点位示例（确认台架行程后再取消注释）。
+    // big_rad 用大 Pitch 编码器坐标，须落在 [UP_ANGLE-0.70, DOWN_ANGLE+0.2] 内；
+    // small_deg 是枪口 IMU 累计 Pitch 目标，受 SMALL_PITCH_IMU_LIMIT 和机械窗口共同约束。
+    // 每个点停留 settle_ms，VOFA 记录 5/6/9/12/13/14/18 通道后离线拟合。
+    // 小轴有静摩擦粘滑/积分慢摆（约 4~5s 一个循环），停留时间必须覆盖多个循环，
+    // 拟合时对本点整段取均值，不能用最后 0.3s 的单点。
+    .gravity_calib_config =
+        {
+            .rate_deg_s = 2.0f,
+            .settle_ms = 20000.0f,
+            .pose_count = 9,
+            .poses =
+                {
+                    {.big_rad = UP_ANGLE,      .small_deg = 0.0f},
+                    {.big_rad = UP_ANGLE,      .small_deg = 15.0f},
+                    {.big_rad = UP_ANGLE,      .small_deg = 30.0f},
+                    {.big_rad = 0.60f,         .small_deg = 0.0f},
+                    {.big_rad = 0.60f,         .small_deg = 15.0f},
+                    {.big_rad = 0.60f,         .small_deg = 30.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 0.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 15.0f},
+                    {.big_rad = DOWN_ANGLE-0.1f,    .small_deg = 30.0f},
+                },
+        },
+#endif
 };
 #endif
 
@@ -495,18 +477,12 @@ static CANComm_Init_Config_s comm_config = {
     },
 };
 
-// 仅作为 24 字节发送缓冲使用，不做 CAN 注册。
-static CANInstance board_can_comm_data = {
-    .can_handle = &hcan1,
-    .tx_id = BOARD_TX_ID,
-    .rx_id = BOARD_RX_ID,
-    .txconf = {
-        .StdId = BOARD_TX_ID,
-        .IDE = CAN_ID_STD,
-        .RTR = CAN_RTR_DATA,
-        .DLC = 0x08,
-    },
-};
+// 仅作为 24 字节发送缓冲使用，不做 CAN 注册（H7/F4 通用，不依赖 CANInstance 的 txconf 类型）。
+typedef struct {
+    uint8_t tx_buff[sizeof(GimbalToChassis_s)];
+} BoardCommBuffer_s;
+
+static BoardCommBuffer_s board_can_comm_data;
 
 // 角度高速报文：4 字节净荷，独立 ID，500 Hz 发送；接收方向暂不使用。
 static CANComm_Init_Config_s angle_comm_config = {

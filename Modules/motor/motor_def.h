@@ -118,6 +118,7 @@ typedef enum
     J8009P,
     H6215,
     J4340,
+    J4310M,
 } Motor_Type_e;
 
 /**

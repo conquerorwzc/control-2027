@@ -53,6 +53,16 @@ static void DMMotorDecode(CANInstance* motor_can) {
       tmp = (uint16_t)(((rxbuff[4] & 0x0f) << 8) | rxbuff[5]);
       measure->torque = uint_to_float(tmp, DM_T_MIN_J4310, DM_T_MAX_J4310, 12);
       break;
+    case J4310M:
+      tmp = (uint16_t)((rxbuff[1] << 8) | rxbuff[2]);
+      measure->position = uint_to_float(tmp, DM_P_MIN_J4310M, DM_P_MAX_J4310M, 16);
+
+      tmp = (uint16_t)((rxbuff[3] << 4) | rxbuff[4] >> 4);
+      measure->velocity = uint_to_float(tmp, DM_V_MIN_J4310M, DM_V_MAX_J4310M, 12);
+
+      tmp = (uint16_t)(((rxbuff[4] & 0x0f) << 8) | rxbuff[5]);
+      measure->torque = uint_to_float(tmp, DM_T_MIN_J4310M, DM_T_MAX_J4310M, 12);
+      break;
     case H6215:
       // 然后更新当前位置
       tmp = (uint16_t)((rxbuff[1] << 8) | rxbuff[2]);
@@ -224,6 +234,14 @@ __attribute__((noreturn)) void DMMotorTask(void const* argument) {
         motor_send_mailbox.torque_des = float_to_uint(set, DM_T_MIN_J4310, DM_T_MAX_J4310, 12);
         if (motor->stop_flag == MOTOR_STOP)
           motor_send_mailbox.torque_des = float_to_uint(0, DM_T_MIN_J4310, DM_T_MAX_J4310, 12);
+        break;
+      case J4310M:
+        LIMIT_MIN_MAX(set, DM_T_MIN_J4310M, DM_T_MAX_J4310M);
+        motor_send_mailbox.position_des = float_to_uint(0, DM_P_MIN_J4310M, DM_P_MAX_J4310M, 16);
+        motor_send_mailbox.velocity_des = float_to_uint(0, DM_V_MIN_J4310M, DM_V_MAX_J4310M, 12);
+        motor_send_mailbox.torque_des = float_to_uint(set, DM_T_MIN_J4310M, DM_T_MAX_J4310M, 12);
+        if (motor->stop_flag == MOTOR_STOP)
+          motor_send_mailbox.torque_des = float_to_uint(0, DM_T_MIN_J4310M, DM_T_MAX_J4310M, 12);
         break;
       case H6215:
         LIMIT_MIN_MAX(set, DM_T_MIN_H6215, DM_T_MAX_H6215);

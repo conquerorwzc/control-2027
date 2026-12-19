@@ -16,6 +16,13 @@
 #define DM_T_MIN_J4310 (-10.0f)  // J4310 10.0f J8009P 54.0f
 #define DM_T_MAX_J4310 10.0f
 
+#define DM_P_MIN_J4310M (-12.5f)
+#define DM_P_MAX_J4310M 12.5f
+#define DM_V_MIN_J4310M (-30.0f)
+#define DM_V_MAX_J4310M 30.0f
+#define DM_T_MIN_J4310M (-20.0f)
+#define DM_T_MAX_J4310M 20.0f
+
 #define DM_P_MIN_H6215 (-12.0f)
 #define DM_P_MAX_H6215 12.0f
 #define DM_V_MIN_H6215 (-45.0f)  // J4310 30.0f J8009P 45.0f

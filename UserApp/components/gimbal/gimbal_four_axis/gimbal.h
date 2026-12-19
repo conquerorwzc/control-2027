@@ -33,6 +33,24 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #define GRAVITY_CALIB_ENABLE 0
 #endif
 
+/* ---- 竖直/连发大 Pitch 纯力矩靠位模式 ----
+ * 1 = 竖直/连发时走纯力矩顶靠位（依赖已标定的重力前馈）
+ * 0 = 始终使用位置环（重力前馈未重新标定或调试时使用）
+ * 可在目标 robot.cmake 中 add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=0) 覆盖。 */
+#ifndef GIMBAL_BIG_PITCH_TORQUE_MODE
+#define GIMBAL_BIG_PITCH_TORQUE_MODE 1
+#endif
+
+/* 折叠过程的大 Pitch 目标插值时间（ms）。目标板可在 robot.cmake 中覆盖。 */
+#ifndef BIG_PITCH_FOLD_TRANSITION_MS
+#define BIG_PITCH_FOLD_TRANSITION_MS 800U
+#endif
+
+/* 小 Pitch 编码器限位开关：1 = 启用（默认），0 = 只保留 IMU 限位，不再按编码器窗口停机。 */
+#ifndef SMALL_PITCH_ENCODER_LIMIT_ENABLE
+#define SMALL_PITCH_ENCODER_LIMIT_ENABLE 1
+#endif
+
 // 大 Pitch 电机反馈坐标中的标定目标，单位 rad；须确认安装零位、方向和传动比。
 #ifndef PI
 #define PI 3.14159265358979f
@@ -40,13 +58,14 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // #define UP_ANGLE (-0.40f)
 // UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
 // 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
-#define UP_ANGLE (-0.2629216f)
-#define DOWN_ANGLE (1.154f)
+// 当前标定：水平 DOWN_ANGLE，竖直 UP_ANGLE，竖直机械限位 BIG_PITCH_STOP_ANGLE。
+#define UP_ANGLE (0.720417023f)
+#define DOWN_ANGLE (-0.610933304f)
 
 // 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
-#define BIG_PITCH_STOP_ANGLE (-0.3953990f)
+#define BIG_PITCH_STOP_ANGLE (0.720417023f)
 // 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
-// 0.20 rad（约 11.5°）覆盖 UP_ANGLE 与靠位之间约 0.132 rad 的差，并留出余量。
+// 0.20 rad（约 11.5°）；靠位角和 UP_ANGLE 重标后仍以此判定是否离开竖直靠位。
 #define BIG_PITCH_STOP_DEADZONE_RAD (0.20f)
 
 /* 大 Yaw 速度前馈：用枪口 IMU 的 Yaw 角速度(rad/s)直接叠加到 DM 速度环目标。
@@ -249,6 +268,20 @@ typedef struct {
 } PitchFeedforwardInstance;
 
 typedef struct {
+    float vel_ff_yaw;    // 视觉角速度前馈增益（Yaw）
+    float vel_ff_pitch;  // 视觉角速度前馈增益（Pitch）
+    float acc_ff_yaw;    // 视觉角加速度前馈增益（Yaw）
+    float acc_ff_pitch;  // 视觉角加速度前馈增益（Pitch）
+} VisionFeedforward_Init_Config_s;
+
+typedef struct {
+    volatile float vel_ff_yaw;
+    volatile float vel_ff_pitch;
+    volatile float acc_ff_yaw;
+    volatile float acc_ff_pitch;
+} VisionFeedforwardInstance;
+
+typedef struct {
     float speed_rad_s;      // 速度 PID 目标前馈
     float total_torque_nm;  // 视觉加速度前馈；驱动的 current_feedforward 读它
 } BigYawFeedforwardInstance;
@@ -298,6 +331,7 @@ typedef struct {
     BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
+    VisionFeedforward_Init_Config_s vision_ff_config;  // 视觉速度/加速度前馈增益
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
     // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
     // 竖直、连发和水平稳定状态使用硬 PID。enable = 0 时始终用上面 motor_config 里的 PID。
@@ -322,6 +356,7 @@ typedef struct {
     GravityFeedforwardInstance gravity_feedforward;
     PitchFeedforwardInstance pitch_feedforward;
     BigYawFeedforwardInstance big_yaw_feedforward;
+    VisionFeedforwardInstance vision_feedforward;  // 视觉前馈增益，Ozone 可在线修改
     SmallPitchFeedbackInstance small_pitch_feedback;
     // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。
     AxisLimit_Config_s small_yaw_limit;
