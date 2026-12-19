@@ -8,6 +8,7 @@
 
 #include "robot.h"
 #include "can_comm.h"
+#include "sentry_board_protocol.h"
 
 // 编译warning,提醒开发者修改机器人参数
 #ifndef ROBOT_CONFIG_PARAM_WARNING
@@ -47,7 +48,7 @@
 #define PITCH_MIN_ANGLE -30.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 
 // 私有宏,自动将编码器转换成角度值
-#define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI) // 对齐时的角度,0-360
+#define YAW_ALIGN_ANGLE 285.4f // 对齐时的角度,0-360
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI)  // pitch水平时电机的角度,0-360
 #define GYRO2GIMBAL_DIR_YAW 1    // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1  // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反
@@ -111,7 +112,7 @@ static Chassis_Init_Config_s chassis_init_config = {
         .scale = {1.0f, 1.0f, 1.0f},
         .offset_flag = 1, // 启用 INS 时沿用启动静止零偏标定 0.198841561
         .GyroOffset = {0.00253126491,0.000884169654,0.00207896065},
-        .Yaw = 180.0f, .Pitch = 0.0f, .Roll = 0.0f, // 原始 +X 朝后、+Y 朝右、+Z 朝上，校正为底盘系
+        .Yaw = 180.0f, .Pitch = 180.0f, .Roll = 0.0f, // 原始 +X 朝后、+Y 朝左、+Z 朝下，校正为底盘系
         .CenterOffset = {0.0f, 0.0f, 0.0f}, // 杆臂由速度观测器适配层补偿，避免重复
     },
     .chassis_param =
@@ -128,6 +129,13 @@ static Chassis_Init_Config_s chassis_init_config = {
     .wheel_motor_config[1] = WHEEL_MOTOR_CONFIG(&hcan2,2),
     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan2,3),
     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan2,1),
+    .follow_pid = {
+        .Kp = 0.04f, .Ki = 0.0f, .Kd = 0.0f, // 低速起调：角度误差 deg，输出 rad/s；方向待实车核验
+        .DeadBand = 2.0f, // deg
+        .MaxOut = 0.3f,   // 跟随角速度贡献上限 rad/s，不含速度外环修正
+        .IntegralLimit = 0.0f,
+        .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
+    },
     .vx_hold_pid = {
         .Kp = 0.4f, .Ki = 0.0f, .Kd = 0.0f, // 联合数据复核后增强 P，纯前后跟随候选，待复测
         .DeadBand = 0.01f,       // m/s
@@ -182,11 +190,15 @@ static SuperCap_Init_Config_s super_cap_config = {
 
 static CANComm_Init_Config_s comm_config = {
   // 长度必须与对端(gimbal)的 send/recv_data_len 一一对应, 用 sizeof 直接绑定结构体
-  .recv_data_len = (uint8_t)sizeof(Send_Data_Up),  // 云台板 -> 底盘板: 遥控通道 + 导航指令
-  .send_data_len = (uint8_t)sizeof(Referee_Data),  // 底盘板 -> 云台板: 发射转发 + 速度反馈
+#ifdef USE_DUAL_RC
+  .recv_data_len = sizeof(SentryGimbalToChassis_s), // 与 sentry_gimbal 的 40 字节报文一致
+#else
+  .recv_data_len = (uint8_t)sizeof(Send_Data_Up),
+#endif
+  .send_data_len = sizeof(ChassisToGimbal_s), // 与 sentry_gimbal 的 24 字节接收格式一致
   .daemon_count = 10,      // 100ms 收不到云台板数据即判离线, EmergencyHandler 会急停
   .can_config = {
-    .can_handle = &hcan2,  // 双板通信走 CAN2
+    .can_handle = &hcan1,  // 双板通信走 CAN2
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
     .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
     .id = NULL                   // 将在CANCommInit中设置

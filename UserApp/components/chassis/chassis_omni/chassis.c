@@ -307,8 +307,8 @@ void ChassisTask()
     // 根据控制模式设定旋转速度
     switch (chassis_ctrl_cmd->chassis_mode)
     {
-    case CHASSIS_FOLLOW: // offset_angle 为云台相对底盘的逆时针偏角，PID 输出同向 wz
-        chassis_wz += PIDCalculate(&follow_pid, chassis_ctrl_cmd->offset_angle, 0);
+    case CHASSIS_FOLLOW: // 正偏角需正 wz；PID 内部误差为 0 - offset_angle，输出取反。
+        chassis_wz -= PIDCalculate(&follow_pid, chassis_ctrl_cmd->offset_angle, 0);
         break;
     case CHASSIS_ROTATE: // 自旋,同时保持全向机动;当前wz维持定值,后续增加不规则的变速策略
         break;

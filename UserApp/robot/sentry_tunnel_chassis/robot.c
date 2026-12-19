@@ -2,6 +2,9 @@
 
 #include "FreeRTOS.h"
 #include "can_comm.h"
+#include "buzzer.h"
+#include "sentry_board_protocol.h"
+#include <string.h>
 #include "general_def.h"
 #include "master_process.h"
 #include "new_RC_VT13.h"
@@ -23,6 +26,7 @@ static Vision_Receive_s *vision_recv_data;
 #ifdef USE_DUAL_RC
 #ifndef USE_LOCAL_RC
 static Send_Data_RC *rc_data_old;
+static const SentryGimbalToChassis_s *sentry_rx;
 #endif
 static RC_ctrl_t *rc_data;
 static RC_ctrl_t *rc_data_last; // 遥控器数据,初始化时返回
@@ -37,7 +41,7 @@ float trigger_time = 0; // 触发时间
 #ifndef USE_LOCAL_RC
 static float angle = 0;
 CANCommInstance *can_comm_instance = NULL;
-static Referee_Data *referee_data;
+static ChassisToGimbal_s chassis_tx;
 #endif
 static float time = 0; // 判断按钮按下需要重复读取时间，这里简化成一次读取
 
@@ -45,16 +49,6 @@ static float vx_initial;       // x轴输入控制量
 static float vy_initial;       // y轴输入控制量
 // static  DJIMotorInstance* debug_motor;
 
-#ifndef USE_LOCAL_RC
-static uint16_t EncodeBulletSpeedToU16(float speed_mps)
-{
-    if (speed_mps <= 0.0f)
-        return 0u;
-    if (speed_mps >= 30.0f)
-        return (uint16_t)(30.0f * 100.0f);
-    return (uint16_t)(speed_mps * 100.0f);
-}
-#endif
 
 /**
  * @brief 根据gimbal app传回的当前电机角度计算和零位的误差
@@ -101,7 +95,7 @@ static void CalcOffsetAngle()
 #elif defined(USE_DUAL_RC_NEW)
     angle = rc_data_new->Yaw_motor_angle;
 #endif
-    // 双板上传的是原始 yaw 编码器角；转换为云台相对底盘的逆时针正偏角。
+    // 接收适配层已合成大小 Yaw 朝向；这里沿用本底盘原有零位和符号约定。
     // 与 ChassisToGimbalYaw() 互为相反数, 直接取负以保持原来的符号约定。
     chassis_ctrl_cmd->offset_angle = -ChassisToGimbalYaw(angle);
 #endif
@@ -130,17 +124,24 @@ static float RemoteAxisToWz(int16_t channel, float deadband)
     return -RemoteChannelToOutput(channel, deadband, REMOTE_ROTATEMAX);
 }
 #ifndef USE_LOCAL_RC
-// 导航指令由云台板经 CAN2 0x210 的 nav_* 字段转发过来(导航小电脑接在云台板 USART1),
+// 导航指令由云台板经 CAN2 0x210 的 nav_* 字段转发过来(导航小电脑接在云台板 USART6),
 // 导航和两种遥控共用三轴指令入口，保存本周期指令是否有效。
-// 参数用标量而非结构体指针, 这样 Send_Data_RC / Send_Data_RC_NEW 两种变体都能复用。
+// 参数用标量而非结构体指针, 这样 Send_Data_RC / Send_Data_RC_NEW 两种内部适配格式都能复用。
+static uint8_t NavValueValid(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7f800000U) != 0x7f800000U;
+}
+
 static void NavigatorControlSet(float nav_vx, float nav_vy, float nav_wz, uint8_t nav_valid)
 {
     static uint8_t offline_logged = 0;
-    nav_cmd_valid = nav_valid ? 1u : 0u;
+    nav_cmd_valid = nav_valid && NavValueValid(nav_vx) && NavValueValid(nav_vy) && NavValueValid(nav_wz);
     if (!nav_cmd_valid)
     {
         if (!offline_logged)
-            LOGWARNING("[navigator] nav cmd invalid (gimbal USART1 offline), speed forced to zero");
+            LOGWARNING("[navigator] nav cmd invalid (gimbal USART6 offline), speed forced to zero");
         offline_logged = 1;
     }
     else
@@ -177,14 +178,15 @@ static void RemoteControlSet()
     chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     *rc_data_last = *rc_data;
 #else
-    /* 右拨杆[中]: 小陀螺, 平移按云台系 —— 底盘在转, "前进"跟着瞄准方向走
+    /* 右拨杆[中]: 拨轮回中时跟随头部朝向（大 Yaw + 小 Yaw 偏角），拨动时手动旋转；平移按云台系
      * 右拨杆[上]: 小陀螺 + 云台扫头, 云台指向不再代表底盘前方, 平移改按底盘系
      * 右拨杆[下]: 不置位, 落到下面的云台系默认分支(同时 EmergencyHandler 会急停底盘) */
     uint8_t chassis_frame_cmd = 0;
-    // 右[中]，小陀螺；保持云台系，不置位 chassis_frame_cmd
+    // 右[中]，拨轮回中跟随、拨动旋转；保持云台系，不置位 chassis_frame_cmd
     if (switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->chassis_mode =
+            abs(rc_data[TEMP].rc.dial) > REMOTE_DIAL_DEADBAND ? CHASSIS_ROTATE : CHASSIS_FOLLOW;
     }
     // 右[上]，小陀螺+扫头；平移按底盘系
     else if (switch_is_up(rc_data[TEMP].rc.switch_right))
@@ -209,7 +211,7 @@ static void RemoteControlSet()
                                                     REMOTE_SPEEDMAX); // 前进为 +x
         chassis_ctrl_cmd->vy = -RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l_,
                                                      REMOTE_SPEEDMAX); // 左移为 +y
-        // 右拨杆[中]/[上]: 底盘系; 其余情况: 云台系(以云台指向为前方, 由底盘任务按云台角度旋转)
+        // 右拨杆[中]: 云台系；[上]: 底盘系。
         chassis_ctrl_cmd->cmd_frame = chassis_frame_cmd ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
         chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.dial, REMOTE_DIAL_DEADBAND);
     }
@@ -315,7 +317,7 @@ static void EmergencyHandler()
 #endif
 #else
     // 底盘双板通信离线
-    if (!CANCommIsOnline(can_comm_instance))
+    if (!CANCommHasReceived(can_comm_instance) || !CANCommIsOnline(can_comm_instance))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
         LOGERROR("[CMD] Emergency Stop! DualBoardComm Lost");
@@ -325,7 +327,10 @@ static void EmergencyHandler()
 
 #ifdef USE_DUAL_RC
 
-    if (switch_is_down(rc_data_old->Switch_right)) // 底盘失能
+    if (!sentry_rx->rc_online ||
+        !(switch_is_down(rc_data_old->Switch_left) || switch_is_mid(rc_data_old->Switch_left) ||
+          switch_is_up(rc_data_old->Switch_left)) ||
+        !(switch_is_mid(rc_data_old->Switch_right) || switch_is_up(rc_data_old->Switch_right))) // 底盘失能
     {
         robot->robot_mode = ROBOT_POWER_ON;
         chassis_ctrl_cmd->chassis_mode = CHASSIS_POWER_OFF;
@@ -449,70 +454,44 @@ static void SuperCapControl()
                         robot->referee_data->GameRobotState.power_management_chassis_output);
 }
 #ifndef USE_LOCAL_RC
-/* 底盘速度观测反馈: 经 CAN2 0x211 交给云台板, 由它组装导航 0x0010 帧的 vx/vy/wz。
- * 只在观测器 kSpeedObserverValid(轮速反馈新鲜)时上报 fused, 否则显式写 0,
- * 避免把陈旧估计当成真实速度发给导航端。
- * vx/vy 由底盘系旋转到云台系, 与导航下发的指令坐标系保持一致; wz 与坐标系选择无关, 直接透传。
- * 注意: 0x0010 的第 4 个量(chassis_to_gimbal_yaw)已改为云台板本地从 yaw 编码器解算, 不再经本包传输。 */
-static void FillSpeedFeedback()
-{
-    if (referee_data == NULL || robot->chassis == NULL)
-        return;
-    const SpeedObserverResult_s *speed = robot->chassis->speed;
-    const uint8_t speed_ok = (speed != NULL) && ((speed->status & kSpeedObserverValid) != 0u);
-    if (!speed_ok)
-    {
-        referee_data->fb_vx = 0.0f;
-        referee_data->fb_vy = 0.0f;
-        referee_data->fb_wz = 0.0f;
-        return;
-    }
-    /* chassis.c 里命令侧是 v_body = R(offset_angle) * v_gimbal,
-     * 观测侧反过来就是 v_gimbal = R(-offset_angle) * v_body:
-     *   vx_g =  vx_b*cos + vy_b*sin
-     *   vy_g = -vx_b*sin + vy_b*cos
-     * offset_angle 由 CalcOffsetAngle() 每周期从 yaw 编码器更新, 与命令侧用的是同一个量。 */
-    const float theta = chassis_ctrl_cmd->offset_angle * DEGREE_2_RAD;
-    const float cos_t = cosf(theta);
-    const float sin_t = sinf(theta);
-    referee_data->fb_vx = speed->fused.vx * cos_t + speed->fused.vy * sin_t;
-    referee_data->fb_vy = -speed->fused.vx * sin_t + speed->fused.vy * cos_t;
-    referee_data->fb_wz = speed->fused.wz;
-}
-
 void Chassis_CANCommSend()
 {
-#ifdef USE_DUAL_RC
-    if (can_comm_instance == NULL || rc_data == NULL)
-    {
+    if (can_comm_instance == NULL)
         return;
-    }
-    // referee_data->projectile_allowance_17mm = robot->referee_data->ProjectileAllowance.projectile_allowance_17mm;
-    referee_data->initial_speed = EncodeBulletSpeedToU16(robot->referee_data->ShootData.initial_speed);
-    referee_data->shooter_17mm_barrel_heat = robot->referee_data->PowerHeatData.shooter_17mm_barrel_heat;
-    referee_data->robot_id = robot->referee_data->GameRobotState.robot_id;
-    FillSpeedFeedback();
-    CANCommSend(can_comm_instance, (void *)referee_data);
-#elif defined(USE_DUAL_RC_NEW)
-    if (can_comm_instance == NULL || vt13_rc_data == NULL)
-    {
-        return;
-    }
-    // referee_data->projectile_allowance_17mm = robot->referee_data->ProjectileAllowance.projectile_allowance_17mm;
-    referee_data->initial_speed = EncodeBulletSpeedToU16(robot->referee_data->ShootData.initial_speed);
-    referee_data->shooter_17mm_barrel_heat = robot->referee_data->PowerHeatData.shooter_17mm_barrel_heat;
-    referee_data->robot_id = robot->referee_data->GameRobotState.robot_id;
-    FillSpeedFeedback();
-    CANCommSend(can_comm_instance, (void *)referee_data);
-#endif
+    const referee_info_t *ref = robot->referee_data;
+    chassis_tx.chassis_power_limit = ref->GameRobotState.chassis_power_limit;
+    chassis_tx.buffer_energy = ref->PowerHeatData.buffer_energy;
+    chassis_tx.shooter_heat = ref->PowerHeatData.shooter_17mm_barrel_heat;
+    chassis_tx.heat_limit = ref->GameRobotState.shooter_barrel_heat_limit;
+    chassis_tx.super_cap_voltage_x100 = robot->super_cap != NULL
+                                           ? (uint16_t)(robot->super_cap->cap_msg.cap_v * 100.0f)
+                                           : 0U;
+    chassis_tx.robot_id = (uint8_t)ref->GameRobotState.robot_id;
+    chassis_tx.super_cap_mode = (uint8_t)supercap_mode;
+    // 云台此字段仍按舵轮原始 wz 单位使用；本底盘为 rad/s，未标定换算前不提供自转前馈。
+    chassis_tx.chassis_yaw_rate = 0;
+    CANCommSend(can_comm_instance, (uint8_t *)&chassis_tx);
 }
 // 解析底盘板收到的遥控数据
 static void DualBoardCtrlSet()
 {
-    if (CANCommIsOnline(can_comm_instance))
+    if (CANCommHasReceived(can_comm_instance) && CANCommIsOnline(can_comm_instance))
     {
 #ifdef USE_DUAL_RC
-        *rc_data_old = *(Send_Data_RC *)CANCommGet(can_comm_instance);
+        // 云台报文与 sentry_chassis 相同；适配到本底盘已有控制入口，不改变 SI 速度解算。
+        CANCommGet(can_comm_instance);
+        rc_data_old->Rc_vx = sentry_rx->remote.vx_stick;
+        rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
+        rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
+        rc_data_old->Spin_speed = sentry_rx->remote.dial;
+        rc_data_old->Yaw_motor_angle = (float)sentry_rx->remote.gimbal_yaw_angle +
+                                      (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
+        rc_data_old->Switch_right = sentry_rx->remote.switch_right;
+        rc_data_old->Switch_left = sentry_rx->switch_left;
+        rc_data_old->nav_vx = sentry_rx->nav_vx;
+        rc_data_old->nav_vy = sentry_rx->nav_vy;
+        rc_data_old->nav_wz = sentry_rx->nav_wz;
+        rc_data_old->nav_valid = sentry_rx->nav_valid;
 #elif defined(USE_DUAL_RC_NEW)
         *rc_data_new = *(Send_Data_RC_NEW *)CANCommGet(can_comm_instance);
 #endif
@@ -558,7 +537,22 @@ static void DualBoardCtrlSet()
     }
 }
 #endif
-
+#ifndef USE_LOCAL_RC
+static void NotifyControlModeChange(void)
+{
+    static uint8_t mode_seen;
+    static Control_Mode_e last_mode;
+    if (chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF)
+    {
+        mode_seen = 0U;
+        return;
+    }
+    if (mode_seen && last_mode == MANUAL_MODE && robot->control_mode == NAVIGATOR_MODE)
+        BuzzerBeep(1);
+    last_mode = robot->control_mode;
+    mode_seen = 1U;
+}
+#endif
 
 void RobotInit()
 {
@@ -568,7 +562,6 @@ void RobotInit()
     vTaskDelay(CAN_COMM_TASK_INIT_TIME);
     // 初始化CAN接收
     can_comm_instance = CANCommInit(&comm_config);
-    referee_data = (Referee_Data *)zmalloc(sizeof(Referee_Data));
 #endif
 #ifdef USE_LOCAL_RC
     // 遥控器直连底盘板：旧款 DBUS 接 USART3。
@@ -585,6 +578,7 @@ void RobotInit()
 #ifdef USE_DUAL_RC
     // 使用旧遥控器
     rc_data_old = (Send_Data_RC *)zmalloc(sizeof(Send_Data_RC));
+    sentry_rx = (const SentryGimbalToChassis_s *)CANCommGet(can_comm_instance);
     rc_data_last = (RC_ctrl_t *)zmalloc(sizeof(RC_ctrl_t));
     robot->rc_data = (RC_ctrl_t *)zmalloc(sizeof(RC_ctrl_t));
     *rc_data_last = *robot->rc_data; // 记录上一次遥控器的状态
@@ -598,8 +592,7 @@ void RobotInit()
 #endif
 
     // robot->vision_recv_data = VisionInit(&gimbal_init_config.imu_init_config);
-    // 导航小电脑接在云台板 USART1, 本板不再注册导航串口;
-    // 导航速度指令经 CAN2 0x210 的 nav_* 字段获得, 速度反馈经 0x211 的 fb_* 字段回传。
+    // 导航位于云台板 USART6；本板接收 0x210 导航指令，经 0x211 回传共享的 24 字节反馈。
 
     // 本目标未分配裁判串口，复用模块的数据区，不再分配一份收不到数据的副本。
     robot->referee_data = GetReferee();
@@ -633,6 +626,9 @@ void RobotCMDTask()
     RemoteControlSet();
     // MouseKeySet();
     EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+#ifndef USE_LOCAL_RC
+    NotifyControlModeChange();
+#endif
 #ifndef DISABLE_YAW_HOLD
     YawHoldControlSet(); // 三轴指令和急停处理之后，统一选择旋转或航向保持。
 #endif
@@ -649,8 +645,7 @@ void RobotTask()
     chassis_ctrl_cmd->max_power = 120;
     // ModeControl();
     ChassisTask();
-    // 导航反馈(0x0001/0x000B/0x0010)已搬到云台板 USART1 发出;
-    // 本板的 fused 速度与 yaw 在 Chassis_CANCommSend() -> FillSpeedFeedback() 里经 CAN2 0x211 回传。
+    // 0x211 回传使用 ChassisToGimbal_s；协议不包含旧版 fb_vx/fb_vy/fb_wz 字段。
     // SuperCapSendMessage(robot->super_cap,
     //     (int16_t)robot->referee_data->GameRobotState.chassis_power_limit,
     //     robot->referee_data->PowerHeatData.buffer_energy,
