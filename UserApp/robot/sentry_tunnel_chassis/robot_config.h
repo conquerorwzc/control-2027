@@ -130,9 +130,9 @@ static Chassis_Init_Config_s chassis_init_config = {
     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan2,3),
     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan2,1),
     .follow_pid = {
-        .Kp = 0.04f, .Ki = 0.0f, .Kd = 0.0f, // 低速起调：角度误差 deg，输出 rad/s；方向待实车核验
+        .Kp = 0.09f, .Ki = 0.00338f, .Kd = 0.0f, // 低速起调：角度误差 deg，输出 rad/s；方向待实车核验
         .DeadBand = 2.0f, // deg
-        .MaxOut = 0.3f,   // 跟随角速度贡献上限 rad/s，不含速度外环修正
+        .MaxOut = 4.0f,   // 跟随角速度贡献上限 rad/s，不含速度外环修正
         .IntegralLimit = 0.0f,
         .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
     },
