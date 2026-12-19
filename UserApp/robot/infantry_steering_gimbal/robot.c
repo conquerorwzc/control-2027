@@ -374,12 +374,17 @@ static void RemoteControlSet(void)
             VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
             gimbal_cmd->gimbal_mode = GIMBAL_VISION;
 
-            // 视觉开火：左[上] 武装时 fire_flag 直接触发连发；其余情况保留左拨杆选出的手动节拍。
+            loader_single_hold_until_ms = now_ms;
             if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
             {
                 shoot_cmd->load_mode = LOAD_BURSTFIRE;
                 shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
                 gimbal_cmd->burst_feedforward_enabled = 1;
+            }
+            else
+            {
+                shoot_cmd->load_mode = LOAD_STOP;
+                gimbal_cmd->burst_feedforward_enabled = 0;
             }
         }
         else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
