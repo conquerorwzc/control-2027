@@ -14,7 +14,7 @@
 
 /* ===================== 遥控器右侧拨杆对应的目标角速度(单位 rad/s) ===================== */
 #define TARGET_SPEED_MID_RAD_S 3.0f   //
-#define TARGET_SPEED_HIGH_RAD_S 10.0f  //
+#define TARGET_SPEED_HIGH_RAD_S 12.0f  //
 
 /**
  * @brief 6020 电机初始化配置: 只使用速度环
@@ -29,8 +29,8 @@ static Motor_Init_Config_s GM6020_config = {
         {
             // @note 6020 的转速反馈分辨率只有 1rpm(=6deg/s), 0.4rad/s 仅 3.8rpm, 属于超低速工况;
             //       Kp 稍大就会把"反馈跳变"放大成来回震荡, 所以从很小的增益起调, 别照抄云台的大Kp。
-            .speed_PID = {.Kp = 3.0f,    // 速度环: 输入deg/s, 输出±30000; 调参顺序: 先Kp=0再慢慢加, 最后才加Ki
-                          .Ki = 0.1f,   // 积分用于消除静差; 若出现低频来回摆/嗡嗡抖, 先把Ki降到0
+            .speed_PID = {.Kp = 30.0f,    // 速度环: 输入deg/s, 输出±30000; 调参顺序: 先Kp=0再慢慢加, 最后才加Ki
+                          .Ki = 3.0f,   // 积分用于消除静差; 若出现低频来回摆/嗡嗡抖, 先把Ki降到0
                           .Kd = 0.0f,
                           .IntegralLimit = 15000.0f,
                           .Improve = PID_Integral_Limit | PID_Derivative_On_Measurement,
@@ -59,5 +59,5 @@ static Motor_Init_Config_s GM6020_config = {
  * 即: 最小 2 rad/s, 最大 15 rad/s, 周期 2s。
  */
 #define SPIN_SPEED_MIN_RAD_S 2.0f    // 正弦波谷, 单位 rad/s
-#define SPIN_SPEED_MAX_RAD_S 10.0f   // 正弦波峰, 单位 rad/s
+#define SPIN_SPEED_MAX_RAD_S 12.0f   // 正弦波峰, 单位 rad/s
 #define SPIN_PERIOD_S 1.7f           // 周期, 单位 s
