@@ -65,7 +65,8 @@ static ShootInstance *shoot_inst;//云台，三摩擦，拨盘，发射指令
 static RC_ctrl_t command_rc;  // 本轮任务共用同一帧拨杆和摇杆值
 static uint8_t feed_armed;    // 切档或断联后，先回中才允许下拉
 static uint8_t feed_requested;
-static uint8_t vision_mode;
+static uint8_t vision_mode;     // 发给上位机的自瞄请求
+static uint8_t vision_waiting;  // 请求仍在，但还没有可用的视觉目标
 
 /* 左摇杆回中锁: 1=允许触发, 0=已触发过一次, 回中后解锁 */
 static uint8_t stick_armed = 1;
@@ -129,17 +130,11 @@ static void RemoteControlSet(void) {
   /* ---------------- 云台 ----------------
    * 反馈源: C 板 IMU —— 角度用 IMU 绝对角(Pitch / YawTotalAngle, 度),
    *         角速度用陀螺 Gyro[0]/Gyro[2](rad/s), 见 gimbal.c 的 OTHER_FEED 分支.
-   * 手动模式或目标不可用时，由右摇杆累加目标角。
+   * 只有手动模式使用右摇杆。自瞄等待期间保持进入等待时的实际姿态。
    *   横轴 rocker_r_  -> yaw,  纵轴 rocker_r1 -> pitch;
    *   每单位杆量对应的角度直接写在下面对目标角的累加式里.
    * 第一次拿到在线遥控时用当前 IMU 角初始化目标, 否则上电会朝 0° 冲.
    * 目标夹在 pitch -31~0° 和 yaw ±60° 里, 防止撞机械限位. */
-  if (!gimbal_target_init) {
-    gimbal_ctrl_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
-    gimbal_ctrl_cmd->pitch = robot->gimbal->gimbal_IMU_data->Pitch;
-    gimbal_target_init = 1;
-  }
-
   const uint8_t sw_left = command_rc.rc.switch_left;
   const uint8_t sw_right = command_rc.rc.switch_right;
   const uint8_t auto_fire = switch_is_up(sw_right);
@@ -148,12 +143,14 @@ static void RemoteControlSet(void) {
   Vision_Receive_s vision;
   const uint8_t fresh = aim_requested && BenchVisionReadFrame(&vision);
   const uint8_t tracking = fresh && BenchVisionTargetUsable(&vision);
+  const uint8_t waiting = aim_requested && !tracking;
   if (tracking) {
     gimbal_ctrl_cmd->gimbal_mode = GIMBAL_VISION;
     gimbal_ctrl_cmd->yaw = vision.gimbal_receive.yaw;
     gimbal_ctrl_cmd->pitch = vision.gimbal_receive.pitch;
   } else {
-    if (gimbal_ctrl_cmd->gimbal_mode == GIMBAL_VISION) {
+    // 只在切换时采样一次，避免继续追旧目标或在等待时逐帧跟随 IMU 漂移。
+    if (!gimbal_target_init || gimbal_ctrl_cmd->gimbal_mode == GIMBAL_VISION || waiting != vision_waiting) {
       gimbal_ctrl_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
       gimbal_ctrl_cmd->pitch = robot->gimbal->gimbal_IMU_data->Pitch;
     }
@@ -161,28 +158,16 @@ static void RemoteControlSet(void) {
         switch_is_up(sw_left) ? GIMBAL_POWER_OFF : GIMBAL_ON;
 
     if (!switch_is_up(sw_left)) {
-      gimbal_ctrl_cmd->yaw +=
-          (-0.0002f) * (float)command_rc.rc.rocker_r_;
-      gimbal_ctrl_cmd->pitch +=
-          (0.00009f) * (float)command_rc.rc.rocker_r1;
-
-      /* yaw 软限位 ±60° */
-      if (gimbal_ctrl_cmd->yaw > 60.0f) {
-        gimbal_ctrl_cmd->yaw = 60.0f;
-      } else if (gimbal_ctrl_cmd->yaw < -60.0f) {
-        gimbal_ctrl_cmd->yaw = -60.0f;
+      if (!waiting) {
+        gimbal_ctrl_cmd->yaw += (-0.0002f) * (float)command_rc.rc.rocker_r_;
+        gimbal_ctrl_cmd->pitch += (0.00009f) * (float)command_rc.rc.rocker_r1;
       }
-
-      /* pitch 行程: 水平 0°, 最下 -31°.
-       * 这里夹的是"摇杆累加出来的目标角"; 下发前在 pitch.c 里还会再夹一次,
-       * 两处数值必须一致(改这里记得同步 pitch.c). */
-      if (gimbal_ctrl_cmd->pitch > 0.0f) {
-        gimbal_ctrl_cmd->pitch = 0.0f;
-      } else if (gimbal_ctrl_cmd->pitch < -31.0f) {
-        gimbal_ctrl_cmd->pitch = -31.0f;
-      }
+      gimbal_ctrl_cmd->yaw = float_constrain(gimbal_ctrl_cmd->yaw, -60.0f, 60.0f);
+      gimbal_ctrl_cmd->pitch = float_constrain(gimbal_ctrl_cmd->pitch, -31.0f, 0.0f);
     }
   }
+  vision_waiting = waiting;
+  gimbal_target_init = !switch_is_up(sw_left);
 
   /* 左拨杆档位:
    *   上  = 全部失能(云台 POWER_OFF, 摩擦轮停, 拨盘停)
@@ -214,7 +199,11 @@ static void RemoteControlSet(void) {
   if (last_right != sw_right || !switch_is_down(sw_left)) feed_armed = 0;
   last_right = sw_right;
   if (switch_is_down(sw_left) && stick_centered) feed_armed = 1;
-  if (auto_fire && !fresh) feed_armed = 0;
+  // 控制任务长时间未运行时，即使已收到新帧，也不继承停顿前的授权。
+  static uint32_t last_control_ms;
+  const uint32_t now = HAL_GetTick();
+  if (auto_fire && (!tracking || (uint32_t)(now - last_control_ms) >= 50u)) feed_armed = 0;
+  last_control_ms = now;
 
   /* 中、下档沿用手动发弹。上档下拉只表示持续同意，每轮再检查同帧的视觉许可。 */
   feed_requested = switch_is_down(sw_left) && feed_armed && stick_down &&
@@ -372,6 +361,7 @@ static void EmergencyHandler(void) {
     shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
     shoot_ctrl_cmd->load_mode = LOAD_STOP;
     vision_mode = 0;
+    vision_waiting = 0;
     feed_armed = 0;
     feed_requested = 0;
     bench_rc_ready = 0;  // 掉线后又回到上电保护状态
@@ -529,6 +519,7 @@ void RobotInit() {
   robot->vision_recv_data =
       BenchVisionInit(shoot_init_config.shoot_param.target_speed, BENCH_VISION_ROBOT_ID);
   vision_mode = 0;
+  vision_waiting = 0;
 
   /* ---------------- 拨盘: 达妙 DM-J4310 ----------------
    * 注册在这里, os_task.c 里紧接着 RobotInit() 调用的 DMMotorTaskInit() 才会给它建发送任务。
