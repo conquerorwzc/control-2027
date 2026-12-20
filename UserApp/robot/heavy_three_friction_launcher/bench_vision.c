@@ -11,6 +11,7 @@ static uint8_t *rx_buffer;
 static Vision_Receive_s recv_data;
 static uint32_t last_frame_ms;
 static uint8_t frame_valid;
+static uint8_t stream_interrupted;
 static DaemonInstance *vision_daemon;
 
 static Vision_Send_s send_data;
@@ -54,26 +55,44 @@ static uint8_t DecodeFrame(const uint8_t *data, uint16_t len, Vision_Receive_s *
 
 static void ReceiveVision(uint16_t len) {
     Vision_Receive_s frame = {0};
+    const uint32_t now = HAL_GetTick();
+    // 若恢复帧先于控制任务到达，仍要撤销超时之前的人工授权。
+    if (!frame_valid || now - last_frame_ms >= kVisionTimeoutMs) stream_interrupted = 1;
     frame_valid = DecodeFrame(rx_buffer, len, &frame);
     if (!frame_valid) {
+        stream_interrupted = 1;
         memset(&recv_data, 0, sizeof(recv_data));
         return;
     }
     recv_data = frame;
-    last_frame_ms = HAL_GetTick();
+    last_frame_ms = now;
     DaemonReload(vision_daemon);
 }
 
+void BenchVisionReset(void) {
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    frame_valid = 0;
+    stream_interrupted = 1;
+    memset(&recv_data, 0, sizeof(recv_data));
+    __set_PRIMASK(primask);
+}
+
 /* 在同一临界区检查时间并复制快照，避免 USB 中断将角度和许可更新到不同帧。 */
-uint8_t BenchVisionReadFrame(Vision_Receive_s *frame) {
+uint8_t BenchVisionReadFrame(Vision_Receive_s *frame, uint8_t *interrupted) {
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
     if (frame_valid && (uint32_t)(HAL_GetTick() - last_frame_ms) >= kVisionTimeoutMs) {
         frame_valid = 0;
+        stream_interrupted = 1;
         memset(&recv_data, 0, sizeof(recv_data));
     }
     const uint8_t fresh = frame_valid;
     if (frame) *frame = recv_data;
+    if (interrupted) {
+        *interrupted = stream_interrupted;
+        stream_interrupted = 0;
+    }
     __set_PRIMASK(primask);
     return fresh;
 }
@@ -81,7 +100,7 @@ uint8_t BenchVisionReadFrame(Vision_Receive_s *frame) {
 static void VisionOfflineCallback(void *id) {
     (void)id;
     // 未开自瞄时也清理过期数据，检查时间以免清掉刚收到的帧。
-    BenchVisionReadFrame(NULL);
+    BenchVisionReadFrame(NULL, NULL);
 }
 
 Vision_Receive_s *BenchVisionInit(float bullet_speed, uint8_t robot_id) {

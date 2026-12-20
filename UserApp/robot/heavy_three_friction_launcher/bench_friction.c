@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "daemon.h"
-#include "remote_control.h"
 #include "user_lib.h"
 
 // 台架暂定保护阈值。角速度使用电机轴 °/s，电流使用 C620 指令单位。
@@ -43,7 +42,7 @@ static WheelMonitor wheels[FRICTION_NUM];
 static FrictionStatus friction_status;
 static uint32_t last_control_ms;
 static uint32_t switch_since_ms;
-static uint8_t last_switch;
+static LauncherStage last_stage;
 static volatile uint8_t watchdog_expired;
 
 static void StopMotors(void) {
@@ -124,15 +123,16 @@ static FrictionStatus CheckWheels(uint32_t now, uint8_t *stopped) {
 
 static void LockFriction(FrictionStatus reason) {
     friction_status = reason;
-    last_switch = RC_SW_OFF;
+    last_stage = LAUNCHER_OFF;
     StopMotors();
 }
 
-uint8_t BenchFrictionReady(uint8_t rc_online, uint8_t left_switch) {
+uint8_t BenchFrictionReady(const LauncherControl *control) {
     const uint32_t now = HAL_GetTick();
     uint8_t stopped;
     FrictionStatus status = CheckWheels(now, &stopped);
-    if (!rc_online) status = FRICTION_RC_LOST;
+    if (!control->input_online) status = FRICTION_RC_LOST;
+    else if (control->stage == LAUNCHER_OFF) status = FRICTION_NEEDS_RESET;
     if (!watchdog || watchdog_expired || (uint32_t)(now - last_control_ms) >= kControlTimeoutMs) {
         watchdog_expired = 0;
         status = FRICTION_CONTROL_TIMEOUT;
@@ -142,14 +142,16 @@ uint8_t BenchFrictionReady(uint8_t rc_online, uint8_t left_switch) {
         return 0;
     }
 
-    // 上档确认复位、下档确认启动，离开下档立即撤销动力。停转前不能复位。
-    if (left_switch != last_switch || (switch_is_up(left_switch) && !stopped)) {
-        last_switch = left_switch;
+    // 左上选中本板。右中回中且三轮停稳后可复位，右上另行确认启动。
+    const bool resetting = control->stage == LAUNCHER_GIMBAL;
+    if (control->stage != last_stage || (resetting && (!stopped || !control->centered))) {
+        last_stage = control->stage;
         switch_since_ms = now;
     }
-    const uint8_t confirmed = (uint32_t)(now - switch_since_ms) >= kSwitchConfirmMs;
-    if (switch_is_up(left_switch) && confirmed && stopped) friction_status = FRICTION_READY;
-    return friction_status == FRICTION_READY && (!switch_is_down(left_switch) || confirmed);
+    // 重复读取同一个下行包不能完成确认。
+    const bool confirmed = (int32_t)(control->last_frame_ms - switch_since_ms) >= (int32_t)kSwitchConfirmMs;
+    if (resetting && confirmed && control->centered && stopped) friction_status = FRICTION_READY;
+    return control->stage == LAUNCHER_PREPARE && confirmed && friction_status == FRICTION_READY;
 }
 
 // 只有完整执行完一个控制周期才刷新看门狗，防止前馈或中途超时留下非零指令。
@@ -175,7 +177,7 @@ uint8_t BenchFrictionFinish(void) {
             DJIMotorStop(motor);
             DJIMotorSetRef(motor, 0.0f);
         } else {
-            DJIMotorSetRef(motor, float_constrain(output, -BENCH_C620_CURRENT_LIMIT, BENCH_C620_CURRENT_LIMIT));
+            DJIMotorSetRef(motor, float_constrain(output, -kC620CurrentLimit, kC620CurrentLimit));
         }
     }
     return 1;
