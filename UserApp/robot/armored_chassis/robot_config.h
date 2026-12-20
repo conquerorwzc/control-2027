@@ -3,8 +3,16 @@
 #include "armored_board_protocol.h"
 #include "can_comm.h"
 #include "chassis.h"
+#include "ins_task.h"
 
 #define CHASSIS_BOARD
+
+// 暂按板轴与车轴对齐。启动时保持静止，由 INS 预热并在线标定本板陀螺仪零偏。
+static IMU_Init_Config_s imu_config = {
+    .flag = 1, // 安装角为零时也要首次计算旋转矩阵。
+    .offset_flag = 0,
+    .scale = {1.0f, 1.0f, 1.0f},
+};
 
 // 两条链路与麦轮共用 CAN1。daemon 每 10 ms 计数一次，反馈超时取约 100 ms。
 static CANComm_Init_Config_s launcher_comm_config = {

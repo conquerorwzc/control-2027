@@ -18,7 +18,7 @@ typedef struct {
     ArmoredArmToChassis_s arm_feedback;
 } RobotInstance;
 
-/** @brief 注册底盘、UART5 DBUS、命令发布者和 CAN1 上的两条板间链路。 */
+/** @brief 静止预热并标定 IMU，再注册底盘、UART5 DBUS、命令发布者和两条 CAN1 链路。 */
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
