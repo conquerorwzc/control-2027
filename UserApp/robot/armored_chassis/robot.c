@@ -40,15 +40,6 @@ static void SendBoardInputs(const RC_ctrl_t *remote, bool all_stop)
         return;
     last_send_ms = now_ms;
 
-    // INS 任务优先级更高，偏航和俯仰应取自同一次解算。
-    attitude_t attitude = {0};
-    const uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    INS_GetAttitude(&attitude);
-    __set_PRIMASK(primask);
-
-    // INS 单圈偏航为 ±180°，先舍入到 0.1° 再映射到 [0, 3600)。
-    const int32_t yaw_x10 = lroundf(attitude.Yaw * 10.0f);
     ArmoredChassisToLauncher_s launcher = {
         .switch_left = remote->rc.switch_left,
         .switch_right = remote->rc.switch_right,
@@ -57,9 +48,28 @@ static void SendBoardInputs(const RC_ctrl_t *remote, bool all_stop)
         .gimbal_pitch_cmd = remote->rc.rocker_r1,
         .fire_stick = remote->rc.rocker_l1,
         .dial = remote->rc.dial,
-        .chassis_yaw_x10 = (uint16_t)((yaw_x10 + 3600) % 3600),
-        .chassis_pitch_x10 = (int16_t)lroundf(attitude.Pitch * 10.0f),
     };
+
+    // INS 任务和裁判串口中断会更新数据，临界区内只取快照。
+    attitude_t attitude = {0};
+    const referee_info_t *referee = robot.referee;
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    INS_GetAttitude(&attitude);
+    launcher.shooter_42mm_heat = referee->PowerHeatData.shooter_42mm_barrel_heat;
+    launcher.shooter_barrel_heat_limit = referee->GameRobotState.shooter_barrel_heat_limit;
+    launcher.shooter_barrel_cooling_value = referee->GameRobotState.shooter_barrel_cooling_value;
+    launcher.cooling_buff = referee->Buff.cooling_buff;
+    launcher.projectile_allowance_42mm = referee->ProjectileAllowance.projectile_allowance_42mm;
+    const float speed_m_s = referee->ShootData.initial_speed;
+    __set_PRIMASK(primask);
+
+    // INS 单圈偏航为 ±180°，先舍入到 0.1° 再映射到 [0, 3600)。
+    const int32_t yaw_x10 = lroundf(attitude.Yaw * 10.0f);
+    launcher.chassis_yaw_x10 = (uint16_t)((yaw_x10 + 3600) % 3600);
+    launcher.chassis_pitch_x10 = (int16_t)lroundf(attitude.Pitch * 10.0f);
+    launcher.initial_speed_x100 = (uint16_t)lroundf(speed_m_s * 100.0f);
+
     ArmoredChassisToArm_s arm = {
         .switch_left = remote->rc.switch_left,
         .switch_right = remote->rc.switch_right,
@@ -78,6 +88,7 @@ void RobotInit(void)
     INS_Init(&imu_config);
     ChassisInit(&robot.chassis, &chassis_config);
     robot.remote = RemoteControlInit(&huart5);
+    robot.referee = RefereeInit(&huart7);
     robot.cmd_pub = PubRegister(CHASSIS_CMD_TOPIC, sizeof(Chassis_Ctrl_Cmd_s));
     robot.launcher_comm = CANCommInit(&launcher_comm_config);
     robot.arm_comm = CANCommInit(&arm_comm_config);

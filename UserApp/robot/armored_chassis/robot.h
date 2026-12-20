@@ -3,11 +3,13 @@
 #include "armored_board_protocol.h"
 #include "can_comm.h"
 #include "chassis.h"
+#include "referee.h"
 #include "remote_control.h"
 
 /** 车型入口持有的整机状态，遥控解码数据由 remote 模块更新。 */
 typedef struct {
     RC_ctrl_t *remote;
+    const referee_info_t *referee;
     ChassisInstance chassis;
     ChassisMode chassis_mode; // 全停后须重新选中底盘，才能进入位置保持。
     Publisher_t *cmd_pub;
@@ -18,7 +20,7 @@ typedef struct {
     ArmoredArmToChassis_s arm_feedback;
 } RobotInstance;
 
-/** @brief 静止预热并标定 IMU，再注册底盘、UART5 DBUS、命令发布者和两条 CAN1 链路。 */
+/** @brief 静止标定 IMU，再初始化底盘、UART5 遥控、UART7 裁判和两条 CAN1 链路。 */
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
