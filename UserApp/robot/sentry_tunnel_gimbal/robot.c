@@ -22,6 +22,9 @@ CANCommInstance *angle_comm_instance = NULL;
 static const ChassisToGimbal_s *chassis_rx = NULL;
 static Int16ToBytes transmit_data;
 static SentryGimbalToChassis_s send_data;
+// 导航反馈缓冲由本板持有，navigator_send() 只在 UART DMA 空闲时读取它。
+static navigator_send_t nav_send_data;
+static referee_info_t nav_referee;
 // 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
 static Vision_Receive_s *vision_recv_data = NULL;
 
@@ -444,6 +447,34 @@ static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid)
     *wz = *valid ? cmd.speed_vector.wz : 0.0f;
 }
 
+// 底盘板已经把融合速度旋转到云台系，导航 0x0010 直接使用该反馈。
+static void FillNavSpeedFeedback(void)
+{
+    if (chassis_rx == NULL || can_comm_instance == NULL || !CANCommIsOnline(can_comm_instance) ||
+        chassis_rx->chassis_speed_valid == 0u)
+    {
+        nav_send_data.vx = 0.0f;
+        nav_send_data.vy = 0.0f;
+        nav_send_data.wz = 0.0f;
+        return;
+    }
+
+    nav_send_data.vx = (float)chassis_rx->chassis_vx_mm_s * 0.001f;
+    nav_send_data.vy = (float)chassis_rx->chassis_vy_mm_s * 0.001f;
+    nav_send_data.wz = (float)chassis_rx->chassis_wz_mrad_s * 0.001f;
+}
+
+static void FillNavAttitude(void)
+{
+    // 洞哨当前没有与底盘共用的导航 yaw 零位标定，先保持协议字段为 0。
+    nav_send_data.yaw = 0.0f;
+    nav_send_data.gimbal_gyro_wz = 0.0f;
+    if (robot->gimbal == NULL)
+        return;
+    if (robot->gimbal->gimbal_IMU_data != NULL)
+        nav_send_data.gimbal_gyro_wz = robot->gimbal->gimbal_IMU_data->Gyro[2];
+}
+
 /**
  * @brief 双板通信发送：保留原 24 字节布局，追加导航数据，总长 40 字节。
  *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
@@ -591,8 +622,10 @@ void RobotInit(void)
     chassis_rx = (const ChassisToGimbal_s *)CANCommGet(can_comm_instance);
     // VOFA 暂不启用；需要时取消下面注释（huart1 当前空闲）。
     // VofaInit();
-    // 导航接收使用 UART7（115200 8N1）。
+    // H723 UART7（PE7 RX、PE8 TX，115200 8N1）接收导航速度，由 BoardCommSend 转发。
     robot->navigator_data = navigator_init(&huart7);
+    memset(&nav_send_data, 0, sizeof(nav_send_data));
+    memset(&nav_referee, 0, sizeof(nav_referee));
 }
 
 void RobotCMDTask(void)
@@ -613,6 +646,11 @@ void RobotTask(void)
     RobotCMDTask();
     GimbalTask();
     ShootTask();
+    FillNavSpeedFeedback();
+    FillNavAttitude();
+    if (chassis_rx != NULL && CANCommIsOnline(can_comm_instance))
+        nav_referee.GameRobotState.robot_id = chassis_rx->robot_id;
+    navigator_send(&huart7, &nav_referee, &nav_send_data);
     BoardCommSend();
     AngleBoardCommSend();
     // VofaTick();
