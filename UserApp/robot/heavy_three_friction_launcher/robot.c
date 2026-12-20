@@ -21,7 +21,7 @@
 *            3 只摩擦轮始终走 shoot_standard(3508 + C620).
 *
 *          安全/调试补丁(见文末说明):
-*            1) 上电先全停, 首次收到遥控数据且在线后才放开
+*            1) 上电、断联或故障后，三轮反馈正常且停转，左拨杆上档复位后才能启用发射机构
 *            2) 拨盘发弹按 shoot 自己的不应期节拍, 退弹等 shoot 可接收时再下发
 *            3) 左摇杆上推 = 退一发, 卡弹时的人工脱困入口
 *            4) 状态日志只在变化时打印(原来 200Hz 每帧都打)
@@ -39,6 +39,7 @@
 #include "remote_control.h"
 #include "controller.h"  // ErrorType_e / PID_MOTOR_BLOCKED_ERROR
 #include "dmmotor.h"     // 拨盘: 达妙 DM-J4310
+#include "bench_friction.h"
 #include "bench_vision.h"
 
 #include <math.h>
@@ -514,6 +515,7 @@ void RobotInit() {
    * 云台反馈固定走 C 板 IMU(OTHER_FEED: 角度 Pitch/YawTotalAngle, 角速度 Gyro) */
   robot->gimbal = GimbalInit(&gimbal_init_config);
   robot->shoot = ShootInit(&shoot_init_config);
+  BenchFrictionInit(robot->shoot, &shoot_init_config.shoot_param);
 
   /* 台架单独注册 USB 接收回调，发送时直接使用云台已初始化的 IMU。 */
   robot->vision_recv_data =
@@ -560,39 +562,57 @@ void RobotInit() {
 }
 
 
-/* 台架控制指令: 只处理遥控映射、急停, 不涉及底盘 */
-static void RobotCMDTask(void) {
+// 禁止发射机构的所有动作，包括挂起的退弹和中档微调。云台仍由原有急停和自瞄逻辑控制。
+static void InhibitShooter(void) {
+  shoot_ctrl_cmd->shoot_mode = SHOOT_OFF;
+  shoot_ctrl_cmd->friction_mode = FRICTION_OFF;
+  shoot_ctrl_cmd->load_mode = LOAD_STOP;
+  feed_armed = 0;
+  feed_requested = 0;
+  loader_reverse_pending = 0;
+  lt_active = 0;
+#if USE_DM_LOADER
+  DMMotorStop(loader);
+  loader_busy = 0;
+  loader_target_rad = loader->measure.total_angle;
+#endif
+}
+
+/* 返回是否允许发射机构响应本轮遥控指令。 */
+static uint8_t RobotCMDTask(void) {
   const uint32_t primask = __get_PRIMASK();
   __disable_irq();
   command_rc.rc = robot->rc_data[TEMP].rc;
   __set_PRIMASK(primask);
   EmergencyHandler();
+  const uint8_t ready = BenchFrictionReady(bench_rc_ready, command_rc.rc.switch_left);
   RemoteControlSet();
-  LoaderBlockedHandler();
+  if (ready) {
+    LoaderBlockedHandler();
+  } else {
+    InhibitShooter();
+  }
 
   /* 把裁判测到的弹速喂给发射模块. 现在 bullet_speed_mode = DISABLE_BULLET_SPEED,
    * 这个值只用于观察; 以后要做弹速闭环, 把它改成 ENABLE_BULLET_SPEED 即可,
    * 但注意裁判弹速要发弹之后才有数, 上电第一发之前是 0 */
   shoot_ctrl_cmd->initial_speed = 0.0f;   /* 弹速闭环未启用(调试快照已删除) */
+  return ready;
 }
 
 void RobotTask() {
-  RobotCMDTask();
+  const uint8_t ready = RobotCMDTask();
   BenchVisionSend(robot->gimbal->gimbal_IMU_data, vision_mode);
   GimbalTask();          // 云台: yaw + pitch(达妙, 由 gimbal 直接驱动)
   ShootTask();           // 三只摩擦轮和 DJI 拨盘
 
-  /* shoot.c 的 SHOOT_OFF 只把摩擦轮目标设 0, 电机仍使能; 这里在停机档(中/上)
-   * 真正把它们停住, 做到"中档只使能云台、上档全部失能" */
-  if (shoot_ctrl_cmd->shoot_mode == SHOOT_OFF) {
-    for (int i = 0; i < FRICTION_NUM; i++) {
-      DJIMotorStop(shoot_inst->friction_motor[i]);
-    }
-  }
-  LoaderAngleTrimTask(); // 必须在 ShootTask 之后: 覆盖拨盘的 LOAD_STOP 目标
+  if (ready) {
+    LoaderAngleTrimTask(); // 必须在 ShootTask 之后: 覆盖拨盘的 LOAD_STOP 目标
 #if USE_DM_LOADER
-  BenchLoaderTask();     // 拨盘 4310: 必须在 ShootTask 之后, 覆盖拨盘输出
+    BenchLoaderTask();
 #endif
+  }
+  if (!BenchFrictionFinish()) InhibitShooter();
 }
 
 RobotInstance *getRobot() {

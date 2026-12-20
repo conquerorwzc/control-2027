@@ -11,6 +11,7 @@
 #pragma once
 
 #include "robot.h"
+#include "bench_friction.h"
 
 #ifndef BENCH_ROBOT_CONFIG_PARAM_WARNING
 #define BENCH_ROBOT_CONFIG_PARAM_WARNING
@@ -128,7 +129,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                       .Kd = 0.03f,                   \
                       .Improve = PID_Integral_Limit, \
                       .IntegralLimit = 10000.0f,     \
-                      .MaxOut = 25000.0f,            \
+                      .MaxOut = BENCH_C620_CURRENT_LIMIT, \
                   },                                 \
           },                                         \
       .controller_setting_init_config =              \
