@@ -1,5 +1,7 @@
 #pragma once
 
+#include "armored_board_protocol.h"
+#include "can_comm.h"
 #include "chassis.h"
 #include "remote_control.h"
 
@@ -9,13 +11,18 @@ typedef struct {
     ChassisInstance chassis;
     ChassisMode chassis_mode; // 全停后须重新选中底盘，才能进入位置保持。
     Publisher_t *cmd_pub;
+    CANCommInstance *launcher_comm;
+    CANCommInstance *arm_comm;
+    // 仅供调试，断链时保留最后一帧，在线状态由对应 CANComm 提供。
+    ArmoredLauncherToChassis_s launcher_feedback;
+    ArmoredArmToChassis_s arm_feedback;
 } RobotInstance;
 
-/** @brief 在机器人任务启动时注册底盘、UART5 DBUS 接收和命令发布者，电机初始停止输出。 */
+/** @brief 注册底盘、UART5 DBUS、命令发布者和 CAN1 上的两条板间链路。 */
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
  * @details 左拨杆下档选中底盘，右拨杆中档控制抬升和引导，上档控制勾取和牵引。
- *          普通切出时保持位置，全停时失能。
+ *          普通切出时保持位置，全停时失能。各档位均按 100 Hz 转发遥控量和全停状态。
  */
 void RobotTask(void);

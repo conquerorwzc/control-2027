@@ -1,5 +1,6 @@
 #include "robot.h"
 #include "robot_config.h"
+#include <string.h>
 
 static RobotInstance robot;
 
@@ -17,11 +18,56 @@ static float RemoteAxis(int16_t input)
     return (float)input / 660.0f;
 }
 
+/** @brief CANCommGet 返回中断更新的缓冲区，复制期间避免跨帧。 */
+static void ReadFeedback(CANCommInstance *comm, void *feedback)
+{
+    if (!CANCommHasReceived(comm) || !CANCommIsOnline(comm))
+        return;
+
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    memcpy(feedback, CANCommGet(comm), comm->recv_data_len);
+    __set_PRIMASK(primask);
+}
+
+/** @brief 两条下行周期相同，共用一次 10 ms 门控，切档和全停时也持续发送。 */
+static void SendBoardInputs(const RC_ctrl_t *remote, bool all_stop)
+{
+    static uint32_t last_send_ms;
+    const uint32_t now_ms = HAL_GetTick();
+    if (now_ms - last_send_ms < (uint32_t)ARMORED_LAUNCHER_INPUT_PERIOD_MS)
+        return;
+    last_send_ms = now_ms;
+
+    ArmoredChassisToLauncher_s launcher = {
+        .switch_left = remote->rc.switch_left,
+        .switch_right = remote->rc.switch_right,
+        .all_stop = all_stop,
+        .gimbal_yaw_cmd = remote->rc.rocker_r_,
+        .gimbal_pitch_cmd = remote->rc.rocker_r1,
+        .fire_stick = remote->rc.rocker_l1,
+        .dial = remote->rc.dial,
+    };
+    ArmoredChassisToArm_s arm = {
+        .switch_left = remote->rc.switch_left,
+        .switch_right = remote->rc.switch_right,
+        .all_stop = all_stop,
+        .rocker_l1 = remote->rc.rocker_l1,
+        .rocker_l_ = remote->rc.rocker_l_,
+        .rocker_r1 = remote->rc.rocker_r1,
+        .rocker_r_ = remote->rc.rocker_r_,
+    };
+    CANCommSend(robot.launcher_comm, (uint8_t *)&launcher);
+    CANCommSend(robot.arm_comm, (uint8_t *)&arm);
+}
+
 void RobotInit(void)
 {
     ChassisInit(&robot.chassis, &chassis_config);
     robot.remote = RemoteControlInit(&huart5);
     robot.cmd_pub = PubRegister(CHASSIS_CMD_TOPIC, sizeof(Chassis_Ctrl_Cmd_s));
+    robot.launcher_comm = CANCommInit(&launcher_comm_config);
+    robot.arm_comm = CANCommInit(&arm_comm_config);
 }
 
 void RobotTask(void)
@@ -66,4 +112,8 @@ void RobotTask(void)
 
     PubPushMessage(robot.cmd_pub, &cmd);
     ChassisTask(&robot.chassis);
+
+    ReadFeedback(robot.launcher_comm, &robot.launcher_feedback);
+    ReadFeedback(robot.arm_comm, &robot.arm_feedback);
+    SendBoardInputs(&remote, all_stop);
 }

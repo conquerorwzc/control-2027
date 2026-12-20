@@ -1,8 +1,29 @@
 #pragma once
 
+#include "armored_board_protocol.h"
+#include "can_comm.h"
 #include "chassis.h"
 
 #define CHASSIS_BOARD
+
+// 两条链路与麦轮共用 CAN1。daemon 每 10 ms 计数一次，反馈超时取约 100 ms。
+static CANComm_Init_Config_s launcher_comm_config = {
+    .can_config = {.can_handle = &hfdcan1,
+                   .tx_id = ARMORED_CHASSIS_TO_LAUNCHER_ID,
+                   .rx_id = ARMORED_LAUNCHER_TO_CHASSIS_ID},
+    .send_data_len = sizeof(ArmoredChassisToLauncher_s),
+    .recv_data_len = sizeof(ArmoredLauncherToChassis_s),
+    .daemon_count = 10,
+};
+
+static CANComm_Init_Config_s arm_comm_config = {
+    .can_config = {.can_handle = &hfdcan1,
+                   .tx_id = ARMORED_CHASSIS_TO_ARM_ID,
+                   .rx_id = ARMORED_ARM_TO_CHASSIS_ID},
+    .send_data_len = sizeof(ArmoredChassisToArm_s),
+    .recv_data_len = sizeof(ArmoredArmToChassis_s),
+    .daemon_count = 10,
+};
 
 // 运行参数按机构分组。抬升以 mm 表示齿条位移，引导和牵引以转子多圈角 ° 表示位置。
 static const Chassis_Param_s kChassisParam = {
