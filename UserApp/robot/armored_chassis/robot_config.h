@@ -10,9 +10,10 @@
 // MC02 主控芯片面朝上，供电口朝车右。安装修正后 X 朝右、Y 朝前、Z 朝上。
 static IMU_Init_Config_s imu_config = {
     .flag = 1,
-    .offset_flag = 0, // 启动时保持静止，由 INS 预热并在线标定陀螺仪零偏。
+    .offset_flag = 1, // 使用下方离线零偏，启动时不再自动标定。
     .scale = {1.0f, 1.0f, 1.0f},
     .Yaw = 90.0f,
+    .GyroOffset = {-0.000351111143f,-0.00120118866f,0.00256194524f}
 };
 
 // 两条链路与麦轮共用 CAN1。daemon 每 10 ms 计数一次，反馈超时取约 100 ms。
