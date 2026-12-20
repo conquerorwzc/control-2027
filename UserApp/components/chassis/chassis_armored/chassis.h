@@ -36,7 +36,8 @@ typedef enum
 /** 右拨杆选择的手动模式。 */
 typedef enum
 {
-    CHASSIS_OFF,        // 遥控离线或右拨杆未在上／中档，各组停止输出。
+    CHASSIS_OFF,        // 全停或尚未选中过底盘，各组停止输出。
+    CHASSIS_HOLD,       // 普通切出底盘档，麦轮零速，保持已建立的位置参考。
     CHASSIS_LIFT_GUIDE, // 右拨杆中档。右摇杆控制抬升和引导。
     CHASSIS_TRACTION    // 右拨杆上档。右摇杆横向控制勾取、纵向控制牵引，已回零的抬升冻结轨迹，引导保持目标。
 } ChassisMode;

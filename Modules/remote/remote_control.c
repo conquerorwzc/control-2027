@@ -89,9 +89,13 @@ static void sbus_to_rc(const uint8_t* sbus_buf) {
  * @brief 对sbus_to_rc的简单封装,用于注册到bsp_usart的回调函数中
  *
  */
-static void RemoteControlRxCallback() {
-  DaemonReload(rc_daemon_instance); // 先喂狗
-  sbus_to_rc(rc_usart_instance->recv_buff); // 进行协议解析
+static void RemoteControlRxCallback(void)
+{
+    // UART 空闲中断也可能交付短帧，不能用残留字节拼出一帧遥控数据。
+    if (rc_usart_instance->recv_len != REMOTE_CONTROL_FRAME_SIZE)
+        return;
+    sbus_to_rc(rc_usart_instance->recv_buff);
+    DaemonReload(rc_daemon_instance);
 }
 
 /**

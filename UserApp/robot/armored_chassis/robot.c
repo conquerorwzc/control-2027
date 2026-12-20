@@ -26,29 +26,43 @@ void RobotInit(void)
 
 void RobotTask(void)
 {
-    const RC_ctrl_t *remote = &robot.remote[TEMP];
-    // 每周期从失能、零杆量开始填充，使切档时未使用的通道自然回零。
+    // 串口中断会整帧更新 DBUS，本周期所有控制量取自同一帧。
+    RC_ctrl_t remote;
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    remote.rc = robot.remote[TEMP].rc;
+    const bool online = RemoteControlIsOnline();
+    __set_PRIMASK(primask);
+
+    // DBUS 拨杆为两位，唯一非法值 0 也是首帧前的初值。
+    const bool all_stop = !online || switch_is_off(remote.rc.switch_left) ||
+                          switch_is_off(remote.rc.switch_right) || switch_is_down(remote.rc.switch_right);
     Chassis_Ctrl_Cmd_s cmd = {.mode = CHASSIS_OFF};
 
-    if (RemoteControlIsOnline())
+    if (!all_stop && switch_is_down(remote.rc.switch_left))
     {
-        if (switch_is_mid(remote->rc.switch_right))
+        if (switch_is_mid(remote.rc.switch_right))
         {
             cmd.mode = CHASSIS_LIFT_GUIDE;
-            cmd.lift = RemoteAxis(remote->rc.rocker_r1);
-            cmd.guide = -RemoteAxis(remote->rc.rocker_r_);
+            cmd.lift = RemoteAxis(remote.rc.rocker_r1);
+            cmd.guide = -RemoteAxis(remote.rc.rocker_r_);
         }
-        else if (switch_is_up(remote->rc.switch_right))
+        else
         {
             cmd.mode = CHASSIS_TRACTION;
-            cmd.side_3508 = RemoteAxis(remote->rc.rocker_r1);
-            cmd.side_2006 = -RemoteAxis(remote->rc.rocker_r_);
+            cmd.side_3508 = RemoteAxis(remote.rc.rocker_r1);
+            cmd.side_2006 = -RemoteAxis(remote.rc.rocker_r_);
         }
         // 左摇杆纵轴按实车前进方向取反；拨轮保留原符号，在底盘解算时处理转向。
-        cmd.forward = -RemoteAxis(remote->rc.rocker_l1);
-        cmd.left = RemoteAxis(remote->rc.rocker_l_);
-        cmd.dial = RemoteAxis(remote->rc.dial);
+        cmd.forward = -RemoteAxis(remote.rc.rocker_l1);
+        cmd.left = RemoteAxis(remote.rc.rocker_l_);
+        cmd.dial = RemoteAxis(remote.rc.dial);
     }
+    else if (!all_stop && robot.chassis_mode != CHASSIS_OFF)
+    {
+        cmd.mode = CHASSIS_HOLD;
+    }
+    robot.chassis_mode = cmd.mode;
 
     PubPushMessage(robot.cmd_pub, &cmd);
     ChassisTask(&robot.chassis);

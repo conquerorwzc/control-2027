@@ -7,6 +7,7 @@
 typedef struct {
     RC_ctrl_t *remote;
     ChassisInstance chassis;
+    ChassisMode chassis_mode; // 全停后须重新选中底盘，才能进入位置保持。
     Publisher_t *cmd_pub;
 } RobotInstance;
 
@@ -14,7 +15,7 @@ typedef struct {
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
- * @details 右拨杆中档控制抬升和引导，上档控制勾取和牵引。两个档位都允许手动行驶。
- *          右拨杆下档或遥控离线时发布失能命令。
+ * @details 左拨杆下档选中底盘，右拨杆中档控制抬升和引导，上档控制勾取和牵引。
+ *          普通切出时保持位置，全停时失能。
  */
 void RobotTask(void);

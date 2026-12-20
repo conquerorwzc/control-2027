@@ -2,7 +2,7 @@
 
 #include "chassis.h"
 
-#define ONE_BOARD
+#define CHASSIS_BOARD
 
 // 运行参数按机构分组。抬升以 mm 表示齿条位移，引导和牵引以转子多圈角 ° 表示位置。
 static const Chassis_Param_s kChassisParam = {

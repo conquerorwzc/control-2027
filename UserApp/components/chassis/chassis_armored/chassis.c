@@ -150,7 +150,7 @@ static bool LiftHomeTask(LiftState *lift, const LiftParam *param, float dt)
  * @brief 更新抬升回零或正常位置闭环，根据前后行程分别生成四轴参考。
  * @param[in,out] chassis 持有抬升状态、机械参数及电机实例。
  * @param[in] enabled 当前档位是否允许抬升输出。
- * @param[in] hold_position 上档时冻结共用轨迹，使用已建立的零位保持位置。
+ * @param[in] hold_position 离开抬升档时冻结共用轨迹，使用已建立的零位保持位置。
  * @param[in] lift_stick 归一化杆量。正值伸出，负值收回，零值沿用已保存的目标。
  */
 static void LiftTask(ChassisInstance *chassis, bool enabled, bool hold_position, float lift_stick)
@@ -312,12 +312,12 @@ static void GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
 /**
  * @brief 逐轴处理勾取堵转失能、牵引回零和正常位置闭环。
  * @param[in,out] chassis 持有四轴各自的零位、目标及回零计时。
- * @param[in] enabled 中档和上档均允许闭环。中档杆量为零，仍需检测勾取堵转和牵引触挡。
+ * @param[in] mode 普通切出时只保持已记零的轴，不继续寻零。
  * @param[in] stick_2006 两台 M2006 的归一化横向指令。
  * @param[in] stick_3508 两台 M3508 的归一化竖向指令。
  * @note M2006 首次使能时原地记零，堵转后单轴锁定。M3508 向后找挡块，触挡后以此为零位。
  */
-static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, float stick_3508)
+static void SideTask(ChassisInstance *chassis, ChassisMode mode, float stick_2006, float stick_3508)
 {
     SideState *side = &chassis->side;
     const SideParam *param = &chassis->param->side;
@@ -337,7 +337,8 @@ static void SideTask(ChassisInstance *chassis, bool enabled, float stick_2006, f
         }
 
         // 在线且收过完整反馈帧后，才可用该轴反馈记零或闭环控制。
-        if (!enabled || !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
+        if (mode == CHASSIS_OFF || (mode == CHASSIS_HOLD && !side->zero_recorded[i]) ||
+            !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
         {
             // 未确认的堵转或触挡计时不能跨越失能和反馈中断。
             side->contact_s[i] = 0.0f;
@@ -454,17 +455,19 @@ void ChassisTask(ChassisInstance *chassis)
     {
         LiftTask(chassis, false, false, 0.0f);
         GuideTask(chassis, false, 0.0f);
-        SideTask(chassis, false, 0.0f, 0.0f);
+        SideTask(chassis, cmd.mode, 0.0f, 0.0f);
         for (unsigned i = 0; i < CORNER_COUNT; ++i)
             DJIMotorStop(chassis->wheel[i]);
         chassis->rotate_command = 0.0f;
         return;
     }
 
+    if (cmd.mode == CHASSIS_HOLD)
+        chassis->rotate_command = 0.0f; // 切档当周期清除转向滤波余量。
     DriveWheels(chassis, &cmd);
-    LiftTask(chassis, true, cmd.mode == CHASSIS_TRACTION, cmd.lift);
+    LiftTask(chassis, true, cmd.mode != CHASSIS_LIFT_GUIDE, cmd.lift);
     GuideTask(chassis, true, cmd.guide);
-    SideTask(chassis, true, cmd.side_2006, cmd.side_3508);
+    SideTask(chassis, cmd.mode, cmd.side_2006, cmd.side_3508);
     for (unsigned i = 0; i < CORNER_COUNT; ++i)
         DJIMotorEnable(chassis->wheel[i]);
 }
