@@ -132,7 +132,7 @@ uint8_t BenchFrictionReady(const LauncherControl *control) {
     uint8_t stopped;
     FrictionStatus status = CheckWheels(now, &stopped);
     if (!control->input_online) status = FRICTION_RC_LOST;
-    else if (control->stage == LAUNCHER_OFF) status = FRICTION_NEEDS_RESET;
+    else if (control->stage == LAUNCHER_OFF || control->stage == LAUNCHER_HOLD) status = FRICTION_NEEDS_RESET;
     if (!watchdog || watchdog_expired || (uint32_t)(now - last_control_ms) >= kControlTimeoutMs) {
         watchdog_expired = 0;
         status = FRICTION_CONTROL_TIMEOUT;

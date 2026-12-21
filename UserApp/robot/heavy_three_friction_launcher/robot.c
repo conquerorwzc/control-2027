@@ -17,6 +17,13 @@ static const float kPitchMaxDeg = 0.0f;
 static const float kYawStepDeg = -0.0002f;
 static const float kPitchStepDeg = 0.00009f;
 
+// Release 开启 -Ofast，直接检查浮点指数，避免 isfinite 被优化掉。
+static bool FiniteAngle(float angle) {
+    uint32_t bits;
+    memcpy(&bits, &angle, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
 static bool ReadChassis(void) {
     CANCommInstance *comm = robot.chassis_comm;
     const uint32_t primask = __get_PRIMASK();
@@ -30,16 +37,22 @@ static bool ReadChassis(void) {
 
     const bool was_aiming = robot.control.vision_mode;
     LauncherUpdateInput(&robot.control, &robot.chassis_input, online, updated, now);
+    // 失能时 GimbalTask 也会把实测 Yaw 写回连续角。异常恢复后先让它同步一轮有效值。
+    const INS_t *imu = robot.gimbal->gimbal_IMU_data;
+    if (!FiniteAngle(imu->YawTotalAngle) || !FiniteAngle(imu->Pitch) ||
+        !FiniteAngle(imu->Gyro[2]) || !FiniteAngle(imu->Gyro[0]) ||
+        !FiniteAngle(robot.gimbal->gimbal_ctrl_cmd.yaw)) {
+        LauncherDisarm(&robot.control);
+    }
     if (was_aiming != robot.control.vision_mode) BenchVisionReset();
     robot.robot_mode = robot.control.stage == LAUNCHER_OFF ? ROBOT_POWER_OFF : ROBOT_POWER_ON;
     return updated;
 }
 
-// Release 开启 -Ofast，直接检查浮点指数，避免 isfinite 被优化掉。
-static bool FiniteAngle(float angle) {
-    uint32_t bits;
-    memcpy(&bits, &angle, sizeof(bits));
-    return (bits & 0x7f800000u) != 0x7f800000u;
+static void ResetHoldIntegral(PIDInstance *angle_pid) {
+    // 清掉上一目标的积分和梯形积分历史，保留微分测量值与采样时钟。
+    angle_pid->Iout = 0.0f;
+    angle_pid->Last_Err = 0.0f;
 }
 
 static bool UsableTarget(const Vision_Receive_s *vision) {
@@ -50,7 +63,7 @@ static bool UsableTarget(const Vision_Receive_s *vision) {
     return fabsf(yaw) <= kYawLimitDeg && pitch >= kPitchMinDeg && pitch <= kPitchMaxDeg;
 }
 
-static bool UpdateGimbal(void) {
+static bool UpdateGimbal(LauncherStage previous_stage) {
     Gimbal_Ctrl_Cmd_s *cmd = &robot.gimbal->gimbal_ctrl_cmd;
     const INS_t *imu = robot.gimbal->gimbal_IMU_data;
     if (robot.robot_mode == ROBOT_POWER_OFF) {
@@ -61,9 +74,10 @@ static bool UpdateGimbal(void) {
         return false;
     }
 
+    const bool holding = robot.control.stage == LAUNCHER_HOLD;
     Vision_Receive_s vision = {0};
     uint8_t interrupted = 0;
-    const bool tracking = robot.control.vision_mode && BenchVisionReadFrame(&vision, &interrupted) &&
+    const bool tracking = !holding && robot.control.vision_mode && BenchVisionReadFrame(&vision, &interrupted) &&
                           UsableTarget(&vision);
     if (interrupted) robot.control.feed_armed = false;
     const bool waiting = robot.control.vision_mode && !tracking;
@@ -72,15 +86,23 @@ static bool UpdateGimbal(void) {
         cmd->yaw = vision.gimbal_receive.yaw;
         cmd->pitch = vision.gimbal_receive.pitch;
     } else {
-        // 初次接管、切出跟踪或开始等待时，锁存 C 板实测姿态。
-        if (cmd->gimbal_mode != GIMBAL_ON || waiting != robot.vision_waiting) {
+        // 首次切离发射档时锁存 C 板空间姿态。机械臂与底盘互切时沿用同一目标。
+        const bool entering_hold = holding && previous_stage != LAUNCHER_HOLD;
+        if (entering_hold || cmd->gimbal_mode != GIMBAL_ON || waiting != robot.vision_waiting) {
+            const uint32_t primask = __get_PRIMASK();
+            __disable_irq();
             cmd->yaw = imu->YawTotalAngle;
             cmd->pitch = imu->Pitch;
+            __set_PRIMASK(primask);
+        }
+        if (entering_hold) {
+            ResetHoldIntegral(&robot.gimbal->yaw_motor->motor_controller.angle_PID);
+            ResetHoldIntegral(&robot.gimbal->pitch_motor->motor_controller.angle_PID);
         }
         cmd->gimbal_mode = GIMBAL_ON;
         // GimbalTask 将目标写回连续角。先还原到单圈再限位，避免把 360° 夹到 60°。
         cmd->yaw = wrap180(cmd->yaw);
-        if (!waiting) {
+        if (!holding && !waiting) {
             cmd->yaw += kYawStepDeg * robot.chassis_input.gimbal_yaw_cmd;
             cmd->pitch += kPitchStepDeg * robot.chassis_input.gimbal_pitch_cmd;
         }
@@ -180,8 +202,9 @@ void RobotInit(void) {
 }
 
 void RobotTask(void) {
+    const LauncherStage previous_stage = robot.control.stage;
     const bool updated = ReadChassis();
-    const bool permitted = UpdateGimbal();
+    const bool permitted = UpdateGimbal(previous_stage);
     GimbalTask();
     UpdateShooter(updated, permitted);
 

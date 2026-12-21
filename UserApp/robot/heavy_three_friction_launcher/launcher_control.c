@@ -1,6 +1,6 @@
 #include "launcher_control.h"
 
-enum { kUp = 1, kMid = 3, kTrigger = 300, kNeutral = 150, kAxisMax = 660 };
+enum { kUp = 1, kDown = 2, kMid = 3, kTrigger = 300, kNeutral = 150, kAxisMax = 660 };
 static const uint32_t kInputTimeoutMs = 50u;
 
 static bool ValidAxis(int16_t value) {
@@ -9,6 +9,13 @@ static bool ValidAxis(int16_t value) {
 
 static bool Neutral(int16_t value) {
     return value > -kNeutral && value < kNeutral;
+}
+
+void LauncherDisarm(LauncherControl *control) {
+    control->stage = LAUNCHER_OFF;
+    control->centered = false;
+    control->vision_mode = false;
+    control->feed_armed = false;
 }
 
 void LauncherUpdateInput(LauncherControl *control, const ArmoredChassisToLauncher_s *input,
@@ -30,20 +37,26 @@ void LauncherUpdateInput(LauncherControl *control, const ArmoredChassisToLaunche
     }
 
     // 即使恢复帧赶在本轮任务前到达，也要让摩擦轮保护先看到一次失能。
-    if (gap || input->all_stop || input->switch_left != kUp ||
+    if (gap || input->all_stop ||
+        (input->switch_left != kUp && input->switch_left != kMid && input->switch_left != kDown) ||
         (input->switch_right != kMid && input->switch_right != kUp) ||
         !ValidAxis(input->gimbal_yaw_cmd) || !ValidAxis(input->gimbal_pitch_cmd) ||
         !ValidAxis(input->fire_stick) || !ValidAxis(input->dial)) {
-        control->stage = LAUNCHER_OFF;
-        control->centered = false;
-        control->vision_mode = false;
-        control->feed_armed = false;
+        LauncherDisarm(control);
         return;
     }
 
     control->centered = Neutral(input->fire_stick) && Neutral(input->dial) &&
                         Neutral(input->gimbal_yaw_cmd) && Neutral(input->gimbal_pitch_cmd);
-    if (control->stage == LAUNCHER_OFF && !control->centered) return;
+    if (input->switch_left != kUp) {
+        // 保持档只能从已使能状态进入，不能在上电、全停或断联后自行启动。
+        if (control->stage != LAUNCHER_OFF) control->stage = LAUNCHER_HOLD;
+        control->vision_mode = false;
+        control->feed_armed = false;
+        return;
+    }
+    // 切回左上时，等摇杆和拨轮回中再交还控制权，期间延续原来的停机或保持状态。
+    if ((control->stage == LAUNCHER_OFF || control->stage == LAUNCHER_HOLD) && !control->centered) return;
 
     const LauncherStage stage = input->switch_right == kUp ? LAUNCHER_PREPARE : LAUNCHER_GIMBAL;
     bool vision = control->vision_mode;

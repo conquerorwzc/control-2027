@@ -34,7 +34,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .speed_PID =
                         {
-                            .Kp = -1000.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
+                            .Kp = -850.0f,  // IMU 版参数: 陀螺 Gyro[2] 与电机正方向相反, 所以是负增益
                             .Ki = -20.0f,
                             .Kd = 0.0f,
                             .DeadBand = 0.02f,
@@ -94,7 +94,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         .flag = 1,
         .scale = {1.0f, 1.0f, 1.0f},
         .offset_flag = 1,
-        .GyroOffset = {0.00156922964f, -0.000417903706f, 0.00119031977f},
+        .GyroOffset = {-0.000108443972f, -0.000997724244f, 0.00128278893f},
         .Yaw = 180.0f,
         .Pitch = 180.0f,
         .Roll = 0.0f,

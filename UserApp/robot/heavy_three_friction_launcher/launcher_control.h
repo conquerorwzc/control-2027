@@ -9,6 +9,7 @@ typedef enum {
     LAUNCHER_OFF,
     LAUNCHER_GIMBAL,
     LAUNCHER_PREPARE,
+    LAUNCHER_HOLD,  // 机械臂或底盘接管遥控，只允许已使能的云台保持姿态
 } LauncherStage;
 
 typedef enum {
@@ -30,6 +31,7 @@ typedef struct {
     float chassis_pitch_deg;  // 水平 0°，抬头为负，低头为正
 } LauncherControl;
 
+void LauncherDisarm(LauncherControl *control);
 void LauncherUpdateInput(LauncherControl *control, const ArmoredChassisToLauncher_s *input,
                          bool online, bool updated, uint32_t now_ms);
 FeedRequest LauncherFeed(LauncherControl *control, int16_t stick, bool updated, bool ready,
