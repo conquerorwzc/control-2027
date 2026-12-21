@@ -56,6 +56,7 @@ typedef struct
     Chassis_Mode_e chassis_mode;
     Chassis_Cmd_Frame_e cmd_frame; // vx/vy 所在的坐标系, 默认云台系
     float offset_angle;            // 云台相对底盘的偏角，逆时针为正，单位度
+    float follow_target_angle;     // FOLLOW 模式下 offset_angle 的目标值，默认 0
     float yaw_hold_ref;            // 航向保持目标角度
     int chassis_speed_buff;
     uint16_t max_power; // 最大功率限制
