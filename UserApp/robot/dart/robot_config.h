@@ -191,14 +191,14 @@ static const DartRobot_Init_Config_s dart_robot_init_config = {
     .belt_travel = {
       .charge_deg = 44000.0f,        // 储能拉拽行程(相对零点, 正=储能方向);
       // 实测全程 ≈49000°, 留 ~1000° 余量防顶死误报
-      .pos_tol_deg = 30.0f,          // 到位容差(按两侧平均位置判) ≈0.46mm;
+      .pos_tol_deg = 150.0f,          // 到位容差(按两侧平均位置判) ≈0.46mm;
       // 校准限流下位置环稳态残差 ≈4°, 容差必须更大
       .end_tol_deg = 5000.0f,        // "拉到底"容差: 两侧顶死且离目标 < 此值 = 拉到机械末端
       .max_out = 15000.0f,           // 正常工作电流限幅
       .integral_limit = 8000.0f,     // 正常工作积分限幅(速度给定 0 时的保持力矩来源)
       .max_speed_dps = 54000.0f,     // 速度给定硬上限(共模/差模合成后再钳一次)
-      .home_speed_dps = 14000.0f,    // 复位/回撤到释放位限速 (deg/s)
-      .charge_speed_dps = 14000.0f,  // 储能拉拽限速 (deg/s)
+      .home_speed_dps = 50000.0f,    // 复位/回撤到释放位限速 (deg/s)
+      .charge_speed_dps = 50000.0f,  // 储能拉拽限速 (deg/s)
       .charge_tol_deg = 150.0f,      // 储能到位容差 (deg, ≈2.3mm): 平台已被扳机锁住
       .charge_stall_speed_dps = 150.0f,  // 储能"拉到底"堵转速度阈值 (deg/s)
       .charge_stall_ms = 150,            // 储能"拉到底"堵转确认时间 (ms)
@@ -238,10 +238,10 @@ static const DartRobot_Init_Config_s dart_robot_init_config = {
       * 释放位离行程硬限位只有 backoff_deg(当前 320° ≈ 4.6mm): 从储能端高速回撤时,
       * 机构/控制链滞后会让滑台冲过释放位 -> 末段提前减速 + 低速爬行。 */
       .home_approach_dist_deg = 12000.0f,    // 进入回撤末段的距离 (deg, ≈185mm)
-      .home_approach_speed_dps = 12000.0f,   // 回撤末段巡航限速 (deg/s, ≈124mm/s)
+      .home_approach_speed_dps = 14000.0f,   // 回撤末段巡航限速 (deg/s, ≈124mm/s)
       .home_approach_decel_dps2 = 800000.0f, // 回撤末段减速曲线减速度 (deg/s², ≈185mm/s²)
-      .home_creep_dist_deg = 700.0f,         // 末段爬行距离 (deg, ≈6.2mm)
-      .home_creep_speed_dps = 250.0f,        // 末段爬行速度 (deg/s, ≈12mm/s)
+      .home_creep_dist_deg = 500.0f,         // 末段爬行距离 (deg, ≈6.2mm)
+      .home_creep_speed_dps = 350.0f,        // 末段爬行速度 (deg/s, ≈12mm/s)
       .home_creep_taper_deg = 100.0f,        // 爬行速度线性收敛参考距离 (deg, ≈1.5mm)
       .sync_warn_deg = 200.0f,               // 两侧位置差告警阈值 (deg, 只提示不停机)
       .sync_log_min_speed_dps = 1000.0f,     // 同步状态日志速度门限 (°/s): 静止不刷屏
@@ -319,10 +319,10 @@ static const DartRobot_Init_Config_s dart_robot_init_config = {
       .angle_min_deg = 0.0f,
       .angle_max_deg = 270.0f,  // 实车 270° 舵机; 180° 舵机改 180
       .catch_deg = 145.0f,      // 卡位角: 扣住发射平台(待发/上电默认)
-      .release_deg = 70.0f,     // 释放角: 放开发射平台
+      .release_deg = 67.0f,     // 释放角: 放开发射平台
       .adj_dps = 60.0f,         // 调试档舵机角度增量速度 (deg/s)
-      .settle_ms = 1000,        // 舵机动作等待时间 (ms, 开环无反馈)
-      .fire_dwell_ms = 300,     // 发射时释放角额外保持时间 (ms)
+      .settle_ms = 500,        // 舵机动作等待时间 (ms, 开环无反馈)
+      .fire_dwell_ms = 400,     // 发射时释放角额外保持时间 (ms)
     },
 
     /* ---- 调试档点动 ---- */
@@ -368,10 +368,10 @@ static const DartRobot_Init_Config_s dart_robot_init_config = {
     },
     /* ---- 储存轨道挡块(TIM1_CH4, 与升降相互独立) ---- */
     .stopper = {
-      .lock_deg = 145.0f,   // 实测: 锁止角(挡住再下一发)
-      .open_deg = 100.0f,   // 实测: 放行角(只放一发)
-      .rate_dps = 300.0f,   // 挡块斜坡速率 (deg/s, 放行后要迅速回锁)
-      .settle_ms = 0,     // 挡块到位稳定时间 (ms)
+      .lock_deg = 135.0f,   // 实测: 锁止角(挡住再下一发)
+      .open_deg = 90.0f,   // 实测: 放行角(只放一发)
+      .rate_dps = 200.0f,   // 挡块斜坡速率 (deg/s, 放行后要迅速回锁)
+      .settle_ms = 400,     // 挡块到位稳定时间 (ms)
       .eps_deg = 0.5f,      // 挡块到位判据 (deg)
     },
     /* ---- 上电姿态 ----
@@ -385,10 +385,10 @@ static const DartRobot_Init_Config_s dart_robot_init_config = {
   /* ================= 自动装填/储能时序(robot 层 dart_autoload) ================= */
   .auto_load = {
     .load_pull_deg = 44000.0f,          // 装填时同步带快速后拉位置(暂与 belt.charge_deg 一致, ★可单独标定)
-    .load_pull_speed_dps = 30000.0f,    // 快速后拉限速 (deg/s; 经过咬合区仍由 BELT_MOVE_CHARGE 限速)
+    .load_pull_speed_dps = 40000.0f,    // 快速后拉限速 (deg/s; 经过咬合区仍由 BELT_MOVE_CHARGE 限速)
     .load_hook_release_deg = 23000.0f,   // ★待实测: 勾镖时向释放方向放出的行程 (deg)
-    .load_hook_speed_dps = 10000.0f,     // 勾镖受控释放速度 (deg/s)
-    .load_hook_settle_ms = 300,         // 勾镖到位稳定时间 (ms)
+    .load_hook_speed_dps = 40000.0f,     // 勾镖受控释放速度 (deg/s)
+    .load_hook_settle_ms = 0,         // 勾镖到位稳定时间 (ms)
     .stopper_open_hold_ms = 10,        // ★待细调: 挡块放行保持时间 (ms, 只放一发)
     .dart_drop_settle_ms = 1000,         // ★待细调: 挡块回锁后等飞镖落到过渡台稳定的时间 (ms), 之后才降过渡台
     .step_timeout_ms = 30000,           // 装填/储能单步超时 (ms)
