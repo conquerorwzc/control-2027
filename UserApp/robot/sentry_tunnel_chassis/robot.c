@@ -182,6 +182,8 @@ static void RemoteControlSet()
      * 右拨杆[上]: 小陀螺 + 云台扫头, 云台指向不再代表底盘前方, 平移改按底盘系
      * 右拨杆[下]: 不置位, 落到下面的云台系默认分支(同时 EmergencyHandler 会急停底盘) */
     uint8_t chassis_frame_cmd = 0;
+    // 每周期先关闭导航有效标志，只有左[中]导航分支成功接收时才重新置位。
+    nav_cmd_valid = 0;
     // 右[中]，拨轮回中跟随、拨动旋转；保持云台系，不置位 chassis_frame_cmd
     if (switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
@@ -194,8 +196,9 @@ static void RemoteControlSet()
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_frame_cmd = 1;
     }
-    // 左[中]/[上]: 导航模式(速度指令来自导航小电脑); 左[下]或遥控断连: 手动
-    if (switch_is_mid(rc_data[TEMP].rc.switch_left) || switch_is_up(rc_data[TEMP].rc.switch_left))
+    // 左[中]: 导航模式(速度指令来自导航小电脑); 左[下]: 手动。
+    // 左[上]由云台用于低头过洞，底盘仍按手动摇杆处理，不能沿用导航速度。
+    if (switch_is_mid(rc_data[TEMP].rc.switch_left))
     {
         robot->control_mode = NAVIGATOR_MODE;
     }
