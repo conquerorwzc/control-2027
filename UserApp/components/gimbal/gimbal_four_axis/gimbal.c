@@ -8,6 +8,7 @@
 #include "cmsis_os.h"
 #include "general_def.h"
 #include "ins_task.h"
+#include "user_lib.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -323,7 +324,7 @@ static void GravityCalibTask(void)
         calib->settle_since_ms = 0;
         // 从实测位置起步，第一拍不跳变。
         calib->big_target_rad = gimbal->big_pitch_motor->measure.total_angle;
-        calib->small_target_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+        calib->small_target_deg = wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle);
     }
 
     static uint32_t last_cnt;
@@ -348,7 +349,8 @@ static void GravityCalibTask(void)
     // 否则目标以 2 deg/s 移动时跟踪误差很小，会被误判“已到位”，
     // settle_ms 采到的其实是运动中的样本。
     const float big_err = fabsf(gimbal->big_pitch_motor->measure.total_angle - pose->big_rad);
-    const float small_err = fabsf(gimbal->gimbal_IMU_data->PitchTotalAngle - pose->small_deg);
+    const float small_err =
+        fabsf(wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle - pose->small_deg));
     const float big_vel = fabsf(gimbal->big_pitch_motor->measure.velocity);
     const float small_vel = fabsf(gimbal->small_pitch_motor->measure.velocity);
     const uint8_t reached = (big_err < kGravityCalibPosTolRad) &&
@@ -799,7 +801,8 @@ static float UpdateGimbalLimits(void)
     // 两个窗口各自维护故障锁存：共用一个标志时，界内的那个窗口会把另一个窗口刚锁存的
     // 故障清掉，下一周期另一个窗口又立刻按旧计时重新锁存，电机就在“使能/停机”之间来回，
     // 表现就是越界后一直没有力矩、只能手动掰回窗口才恢复。
-    const float imu_pitch_rad = imu->PitchTotalAngle * DEGREE_2_RAD;
+    // 小 Pitch 是有限行程关节，控制/限位按周期角计算，避免累计整圈后产生 360° 误差。
+    const float imu_pitch_rad = wrap180(imu->PitchTotalAngle) * DEGREE_2_RAD;
     target_rad = gimbal_ctrl_cmd->pitch * DEGREE_2_RAD;
     AxisLimit_State_e enc_state = AXIS_LIMIT_OK;
 #if SMALL_PITCH_ENCODER_LIMIT_ENABLE
@@ -1143,7 +1146,7 @@ static void EnterSmallPitchBurstControl(void)
     // 方向没配（0）时映射无意义，拒绝切换
     if (gimbal->small_pitch_limit.direction == 0.0f) return;
 
-    const float imu_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    const float imu_deg = wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle);
     const float small_enc_deg = small_motor->measure.total_angle * RAD_2_DEGREE;
     const float big_enc_deg = big_motor->measure.total_angle * RAD_2_DEGREE;
 
@@ -1161,7 +1164,7 @@ static void ExitSmallPitchBurstControl(void)
 {
     if (!gimbal->small_pitch_feedback.encoder_mode) return;
     gimbal->small_pitch_feedback.encoder_mode = 0;
-    gimbal_ctrl_cmd->pitch = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    gimbal_ctrl_cmd->pitch = wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle);
     ClearSmallPitchPidState();
 }
 
@@ -1187,16 +1190,16 @@ static void UpdateSmallPitchFeedback(void)
         DMMotorInstance *small_motor = gimbal->small_pitch_motor;
         DMMotorInstance *big_motor = gimbal->big_pitch_motor;
         const float big_vel = DaemonIsOnline(big_motor->daemon) ? big_motor->measure.velocity : 0.0f;
-        gimbal->small_pitch_feedback.angle_deg = SmallPitchEncoderToImuDeg(
+        gimbal->small_pitch_feedback.angle_deg = wrap180(SmallPitchEncoderToImuDeg(
             small_motor->measure.total_angle * RAD_2_DEGREE,
-            big_motor->measure.total_angle * RAD_2_DEGREE);
+            big_motor->measure.total_angle * RAD_2_DEGREE));
         gimbal->small_pitch_feedback.rate_rad_s =
             gimbal->small_pitch_limit.direction * SMALL_PITCH_ENCODER_RATIO * small_motor->measure.velocity +
             BigPitchImuSign() * BIG_PITCH_ENCODER_RATIO * big_vel;
         return;
     }
 #endif
-    gimbal->small_pitch_feedback.angle_deg = gimbal->gimbal_IMU_data->PitchTotalAngle;
+    gimbal->small_pitch_feedback.angle_deg = wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle);
     gimbal->small_pitch_feedback.rate_rad_s = gimbal->gimbal_IMU_data->Gyro[0];
 }
 
@@ -1419,10 +1422,8 @@ void GimbalTask(void)
         // 同步目标，下一周期起由 UpdateGimbalLimits() 以 2 rad/s 带回窗口内。
         ResetAxisLimitLatch();
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
-        // 平放档使能时直接以水平为目标，避免先按当前俯仰值再被拉回 0 的多余摆动。
-        gimbal_ctrl_cmd->pitch = (gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL)
-                                     ? 0.0f
-                                     : gimbal->gimbal_IMU_data->PitchTotalAngle;
+        // 重新使能时小 Pitch 统一以 IMU 0° 为目标，水平和竖直档都先回平视。
+        gimbal_ctrl_cmd->pitch = 0.0f;
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
         // 丢掉旧锁存；若使能时已经在连发档，按当前姿态重新锁存一次
         gimbal->small_pitch_feedback.encoder_mode = 0;

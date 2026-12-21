@@ -10,7 +10,7 @@ add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=0)
 # 暂时取消小 Pitch 编码器窗口限位，仅保留 IMU 限位
 add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)
 # 遥控左拨杆控制模式：
-# 0 = 当前模式：左[中]折叠、左[上]仅导航、无射击
+# 0 = 当前模式：左[中]仅导航、左[上]水平折叠、无射击
 # 1 = 旧模式：左[中]摩擦轮、左[上]摩擦轮+拨弹/视觉开火
 add_compile_definitions(SENTRY_RC_MODE=0)
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})

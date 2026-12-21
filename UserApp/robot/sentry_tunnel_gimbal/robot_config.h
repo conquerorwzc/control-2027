@@ -334,7 +334,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
     // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
     // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
-    .burst_config = {.big_pitch_nm = 2.5f, .small_pitch_nm = 0.025f},
+    .burst_config = {.big_pitch_nm = 1.0f, .small_pitch_nm = 0.025f},
     .vision_ff_config = {
         .vel_ff_yaw = 0.0f,
         .vel_ff_pitch = 0.0f,

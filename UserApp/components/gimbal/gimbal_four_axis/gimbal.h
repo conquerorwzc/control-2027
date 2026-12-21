@@ -59,11 +59,11 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
 // 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
 // 当前标定：水平 DOWN_ANGLE，竖直 UP_ANGLE，竖直机械限位 BIG_PITCH_STOP_ANGLE。
-#define UP_ANGLE (0.720417023f)
+#define UP_ANGLE (0.74f)
 #define DOWN_ANGLE (-0.610933304f)
 
 // 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
-#define BIG_PITCH_STOP_ANGLE (0.720417023f)
+#define BIG_PITCH_STOP_ANGLE (0.76f)
 // 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
 // 0.20 rad（约 11.5°）；靠位角和 UP_ANGLE 重标后仍以此判定是否离开竖直靠位。
 #define BIG_PITCH_STOP_DEADZONE_RAD (0.20f)
@@ -95,7 +95,7 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #define YAW_CENTER_IN_HORIZONTAL 1
 
 /* 小 Pitch 反馈源选择（诊断开关）
- * 0 = 原来的 IMU 闭环（角度量 PitchTotalAngle、速度量 Gyro[0]）
+ * 0 = IMU 闭环（角度量 PitchTotalAngle 周期化到 [-180,180]、速度量 Gyro[0]）
  * 1 = 用大小 Pitch 编码器线性叠加折算出一份"语义等于 IMU Pitch(deg) / Gyro[0](rad/s)"的反馈，
  *     命令、限位、VOFA、增益全部保持原样。用于隔离 IMU 漂移对机构的影响。
  * 极性不写死：小轴取 small_pitch_limit.direction，大轴由其与 gravity_config 共同决定。
@@ -287,7 +287,7 @@ typedef struct {
 } BigYawFeedforwardInstance;
 
 typedef struct {
-    float angle_deg;           // 语义与 IMU PitchTotalAngle 一致
+    float angle_deg;           // 语义与 IMU Pitch 绝对角一致，已周期化到 [-180,180]
     float rate_rad_s;          // 语义与 IMU Gyro[0] 一致
     float encoder_offset_deg;  // 切入编码器反馈时，从 IMU 航姿和两轴编码器角反解
     float latched_imu_deg;     // 切入编码器反馈时锁存的 IMU 角，供观测

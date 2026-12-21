@@ -78,9 +78,9 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
  * 大 Pitch 超时未到位则结束流程、保持当前姿态。 */
 typedef enum {
     FOLD_IDLE = 0,     // 稳定姿态，由 fold_pose 记录
-    FOLD_DOWN,         // 竖->平：大 Pitch 折下 + 小 Pitch 同时到让位角
+    FOLD_DOWN,         // 竖->平：大 Pitch 折下，小 Pitch 保持 0
     FOLD_DOWN_LOWER,   // 竖->平：小 Pitch 回 0
-    FOLD_UP,           // 平->竖：大 Pitch 抬起 + 小 Pitch 同时到让位角
+    FOLD_UP,           // 平->竖：大 Pitch 抬起，小 Pitch 保持 0
     FOLD_UP_LOWER,     // 平->竖：小 Pitch 回 0
 } FoldState_e;
 
@@ -91,7 +91,6 @@ static float fold_stage_start_ms;
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
 
-static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
 static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
 static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
 static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
@@ -117,7 +116,7 @@ static uint8_t SmallPitchNearDeg(float target_deg)
     if (!SmallPitchReady())
         return 0;
     const INS_t *imu = robot->gimbal->gimbal_IMU_data;
-    return fabsf(imu->PitchTotalAngle - target_deg) <= kSmallPitchLevelTolDeg &&
+    return fabsf(wrap180(imu->PitchTotalAngle - target_deg)) <= kSmallPitchLevelTolDeg &&
            fabsf(imu->Gyro[0]) <= kSmallPitchLevelRateTolRadS;
 }
 
@@ -203,9 +202,8 @@ static void UpdateFold(Gimbal_Ctrl_Cmd_s *gimbal_cmd, Gimbal_Big_Pitch_Pose_e wa
     switch (fold_state) {
     case FOLD_DOWN:
     case FOLD_UP: {
-        // 竖->平：小 Pitch 抬到让位角避让；
-        // 平->竖：小 Pitch 不抬，始终把 IMU Pitch 保持 0，只让大 Pitch 动。
-        gimbal_cmd->pitch = (fold_state == FOLD_UP) ? 0.0f : kFoldLiftDeg;
+        // 两个方向都不抬小 Pitch，始终把 IMU Pitch 保持 0，只让大 Pitch 动。
+        gimbal_cmd->pitch = 0.0f;
         const uint8_t big_delay_ok = (now_ms - fold_stage_start_ms) >= (float)kFoldBigDelayMs;
         gimbal_cmd->big_pitch_pose = big_delay_ok ? FoldHeadingPose() : fold_pose;
 
@@ -401,10 +399,10 @@ static void RemoteControlSet(void)
         robot->robot_mode = ROBOT_POWER_ON;
     }
 #else
-    const uint8_t fold_mode = switch_is_mid(left);
-    const uint8_t nav_only = switch_is_up(left);
+    const uint8_t fold_mode = switch_is_up(left);
+    const uint8_t nav_only = switch_is_mid(left);
 
-    // 左[上]只保留导航，左[中]为折叠模式；两档都不启动摩擦轮和拨弹。
+    // 左[中]为导航模式，左[上]为水平折叠模式；两档都不启动摩擦轮和拨弹。
     // 左[下]为待命。拨轮仍由 BoardCommSend() 下发给底盘选跟随/小陀螺。
     if (fold_mode || nav_only)
     {
@@ -413,6 +411,11 @@ static void RemoteControlSet(void)
         shoot_cmd->load_mode = LOAD_STOP;
     }
 #endif
+
+    // 水平模式、水平折叠过程以及折叠/让位动作期间，锁住云台遥控输入。
+    // 底盘导航/平移指令不受影响。
+    const uint8_t gimbal_remote_locked =
+        fold_mode || (fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) || (fold_state != FOLD_IDLE);
 
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
     // 右[中]/右[上] 都使能云台。
@@ -440,11 +443,12 @@ static void RemoteControlSet(void)
     gimbal_cmd->gimbal_mode = GIMBAL_ON;
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
-    // 视觉跟踪与扫头会整体覆盖它，所以这里不需要门控。
-    if (fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
+    // 视觉跟踪与扫头会整体覆盖它；水平/折叠状态另外禁止遥控输入。
+    if (!gimbal_remote_locked &&
+        fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
         gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // ---- 当前模式左[中]折叠到水平；旧模式始终竖直 ----
+    // ---- 当前模式左[上]折叠到水平；旧模式始终竖直 ----
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
     UpdateFold(gimbal_cmd, fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL
                                      : GIMBAL_BIG_PITCH_VERTICAL);
@@ -466,7 +470,7 @@ static void RemoteControlSet(void)
 
     // 视觉跟踪：当前模式的导航档/折叠档不接管；旧模式恢复旧的跟踪逻辑。
     const uint8_t vision_track = !fold_mode && !nav_only && has_target && aim_ready;
-    // 扫头：导航档（左[上]）和待命档都允许，折叠档禁用；右[上]且竖直到位、
+    // 扫头：导航档（左[中]）和待命档都允许，折叠档禁用；右[上]且竖直到位、
     // 连续 500 ms 没有目标就立刻开始。
     const uint8_t want_sweep = !fold_mode && switch_is_up(right) && fold_ready && !has_target &&
                                (now_ms - vision_last_target_ms >= 500.0f);
@@ -521,7 +525,7 @@ static void RemoteControlSet(void)
     {
         // 手动：折叠完成后俯仰摇杆才生效。
         SweepAbort();
-        if (!fold_mode && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE &&
+        if (!gimbal_remote_locked && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE &&
             fabsf((float)robot->rc_data[TEMP].rc.rocker_r1) > REMOTE_PITCH_DEADBAND)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
     }
