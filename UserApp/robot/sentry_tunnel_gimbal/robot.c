@@ -89,7 +89,7 @@ typedef enum {
 static FoldState_e fold_state = FOLD_IDLE;
 static Gimbal_Big_Pitch_Pose_e fold_pose = GIMBAL_BIG_PITCH_VERTICAL;  // 当前稳定姿态
 static float fold_stage_start_ms;
-// 左[上]水平过洞的进入/退出顺序：先到位再折叠，退出先折直再恢复进入前的 Yaw。
+// 左[上]水平过洞的进入/退出顺序：先到位再折叠，退出先折直再恢复进入前目标。
 typedef enum {
     HSEQ_IDLE = 0,
     HSEQ_YAW_PARK,
@@ -260,18 +260,19 @@ static uint8_t BigYawNearDeg(float target_deg)
            kHorizontalYawParkTolDeg;
 }
 
-// 左[上]进入时先转大 Yaw，停靠到位后才允许折叠；离开时先折回竖直，再恢复进入前的 Yaw。
-// 返回本周期传给 UpdateFold 的姿态目标。水平稳定态后右摇杆仍可改大 Yaw，退出时恢复的是进入前的目标。
+// 左[上]进入时先转大 Yaw，停靠到位后才允许折叠；离开时先折回竖直，再恢复进入前目标。
+// 水平阶段用当前目标角加相对偏移作为停靠角。
+// 返回本周期传给 UpdateFold 的姿态目标。
 static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd,
                                                         uint8_t fold_mode)
 {
     switch (horizontal_seq) {
     case HSEQ_IDLE:
         if (fold_mode) {
+            // 退出水平后恢复进入前的目标，不使用虚拟 IMU 固定中位。
             horizontal_return_yaw = gimbal_cmd->yaw;
             horizontal_park_yaw =
-                horizontal_return_yaw +
-                wrap180(SENTRY_HORIZONTAL_YAW_PARK_DEG - horizontal_return_yaw);
+                horizontal_return_yaw + wrap180(SENTRY_HORIZONTAL_YAW_OFFSET_DEG);
             gimbal_cmd->yaw = horizontal_park_yaw;
             horizontal_seq = HSEQ_YAW_PARK;
         }
@@ -764,10 +765,13 @@ static void BoardCommSend(void)
     send_data.switch_left = rc->rc.switch_left;
     send_data.rc_online = RemoteControlIsOnline();
     FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid);
-    // 大 Yaw 转停靠角、折叠、折回、Yaw 回正期间暂停底盘 FOLLOW；
-    // 大 Pitch 到达水平、进入稳定水平态后恢复 FOLLOW。
-    send_data.follow_disabled =
-        (horizontal_seq != HSEQ_IDLE && horizontal_seq != HSEQ_HORIZONTAL) ? 1U : 0U;
+    // 切换过渡态暂停底盘 FOLLOW；稳定水平态通知底盘使用新的跟随参考角。
+    if (horizontal_seq == HSEQ_HORIZONTAL)
+        send_data.follow_flags = SENTRY_FOLLOW_FLAG_HORIZONTAL;
+    else if (horizontal_seq != HSEQ_IDLE)
+        send_data.follow_flags = SENTRY_FOLLOW_FLAG_DISABLED;
+    else
+        send_data.follow_flags = 0U;
     CANCommSend(can_comm_instance, (uint8_t *)&send_data);
 }
 

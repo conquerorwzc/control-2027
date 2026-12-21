@@ -82,8 +82,8 @@
 #define REMOTE_PITCH_DIRECTION (+1.0f)
 #define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
 #define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
-// 水平过洞模式的大 Yaw 停靠角，虚拟 IMU YawTotalAngle，deg，绝对世界航向。
-#define SENTRY_HORIZONTAL_YAW_PARK_DEG (36.6124763f)
+// 水平过洞模式的大 Yaw 停靠角，相对竖直中位的偏移量，deg。
+#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (42.0363359f)
 
 
 static Shoot_Init_Config_s shoot_init_config = {
