@@ -685,7 +685,7 @@ void RobotTask()
 #if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
     RobotCMDTask();
     // SuperCapControl();
-    chassis_ctrl_cmd->max_power = 120;
+    chassis_ctrl_cmd->max_power = 250;
     // ModeControl();
     ChassisTask();
     // 0x211 回传使用 ChassisToGimbal_s；协议不包含旧版 fb_vx/fb_vy/fb_wz 字段。
