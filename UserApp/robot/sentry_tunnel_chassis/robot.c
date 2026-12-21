@@ -95,7 +95,8 @@ static void CalcOffsetAngle()
 #elif defined(USE_DUAL_RC_NEW)
     angle = rc_data_new->Yaw_motor_angle;
 #endif
-    // 接收适配层已合成大小 Yaw 朝向；这里沿用本底盘原有零位和符号约定。
+    // 接收适配层已合成跟随朝向；水平过洞档只保留大 Yaw，其他档位使用大小 Yaw 合成值。
+    // 这里沿用本底盘原有零位和符号约定。
     // 与 ChassisToGimbalYaw() 互为相反数, 直接取负以保持原来的符号约定。
     chassis_ctrl_cmd->offset_angle = -ChassisToGimbalYaw(angle);
 #endif
@@ -224,10 +225,10 @@ static void RemoteControlSet()
                             rc_data_old->nav_valid);
     }
 
-    // 左[上]为云台水平模式：底盘仍可平移/跟随，但锁掉小陀螺旋转。
-    if (switch_is_up(rc_data[TEMP].rc.switch_left) &&
-        chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE)
+    // 左[上]为云台水平过洞模式：底盘始终 FOLLOW 大 Yaw，禁用拨轮带来的小陀螺旋转。
+    if (switch_is_up(rc_data[TEMP].rc.switch_left))
     {
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
     }
 
@@ -537,8 +538,13 @@ static void DualBoardCtrlSet()
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
         rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
         rc_data_old->Spin_speed = sentry_rx->remote.dial;
-        rc_data_old->Yaw_motor_angle = (float)sentry_rx->remote.gimbal_yaw_angle +
-                                      (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
+        // 水平过洞档由大 Yaw 单独改变枪口方向，小 Yaw 在云台侧保持中位，
+        // 因此底盘 FOLLOW 只跟随大 Yaw。竖直档继续使用大小 Yaw 的合成朝向。
+        const float big_yaw_angle = (float)sentry_rx->remote.gimbal_yaw_angle;
+        const float small_yaw_delta = (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
+        rc_data_old->Yaw_motor_angle = switch_is_up(sentry_rx->switch_left)
+                                           ? big_yaw_angle
+                                           : big_yaw_angle + small_yaw_delta;
         rc_data_old->Switch_right = sentry_rx->remote.switch_right;
         rc_data_old->Switch_left = sentry_rx->switch_left;
         rc_data_old->nav_vx = sentry_rx->nav_vx;

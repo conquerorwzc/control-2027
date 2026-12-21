@@ -412,9 +412,14 @@ static void RemoteControlSet(void)
     }
 #endif
 
-    // 水平模式、水平折叠过程以及折叠/让位动作期间，锁住云台遥控输入。
+    // 水平模式和折叠/让位动作期间锁住俯仰遥控输入。
+    // 折叠动作期间额外锁住 yaw，避免大 Pitch 运动时同时转向；水平到位后保留大 Yaw 遥控。
     // 底盘导航/平移指令不受影响。
-    const uint8_t gimbal_remote_locked =
+    const Gimbal_Big_Pitch_Pose_e requested_fold_pose =
+        fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL : GIMBAL_BIG_PITCH_VERTICAL;
+    const uint8_t gimbal_yaw_remote_locked =
+        (fold_state != FOLD_IDLE) || (fold_pose != requested_fold_pose);
+    const uint8_t gimbal_pitch_remote_locked =
         fold_mode || (fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) || (fold_state != FOLD_IDLE);
 
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
@@ -443,8 +448,8 @@ static void RemoteControlSet(void)
     gimbal_cmd->gimbal_mode = GIMBAL_ON;
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
-    // 视觉跟踪与扫头会整体覆盖它；水平/折叠状态另外禁止遥控输入。
-    if (!gimbal_remote_locked &&
+    // 视觉跟踪与扫头会整体覆盖它；仅折叠动作期间禁止大 Yaw 遥控。
+    if (!gimbal_yaw_remote_locked &&
         fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
         gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
@@ -525,7 +530,7 @@ static void RemoteControlSet(void)
     {
         // 手动：折叠完成后俯仰摇杆才生效。
         SweepAbort();
-        if (!gimbal_remote_locked && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE &&
+        if (!gimbal_pitch_remote_locked && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE &&
             fabsf((float)robot->rc_data[TEMP].rc.rocker_r1) > REMOTE_PITCH_DEADBAND)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
     }
