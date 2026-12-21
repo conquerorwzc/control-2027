@@ -7,6 +7,7 @@
 
 #include "bench_vision.h"
 #include "controller.h"
+#include "general_def.h"
 #include "user_lib.h"
 
 static RobotInstance robot;
@@ -24,7 +25,43 @@ static bool FiniteAngle(float angle) {
     return (bits & 0x7f800000u) != 0x7f800000u;
 }
 
-static bool ReadChassis(void) {
+// 只在新下行帧更新。两块 IMU 的零点可以不同，用入档时的差值抵消固定偏差。
+static bool UpdateYawCenter(LauncherStage previous_stage, uint32_t elapsed_ms) {
+    if (robot.control.stage == LAUNCHER_OFF) return true;
+    YawFollow *follow = &robot.follow;
+    const float chassis_yaw = robot.control.chassis_yaw_deg;
+    if (previous_stage == LAUNCHER_OFF) {
+        // 停机时车体可能转动。先恢复限位中心，只允许在当前姿态原地接管。
+        if (follow->offset_valid && !robot.control.chassis_angles_valid) return false;
+        const float center = follow->offset_valid ? wrap180(chassis_yaw + follow->center_offset_deg)
+                                                  : follow->center_deg;
+        if (fabsf(wrap180(robot.gimbal->gimbal_IMU_data->YawTotalAngle - center)) > kYawLimitDeg) return false;
+        follow->center_deg = center;
+        return true;
+    }
+    if (previous_stage != LAUNCHER_HOLD) {
+        // 发射档中限位中心不动，记录最近一次有效参考，以便停机后恢复。
+        if (robot.control.stage != LAUNCHER_HOLD && !follow->offset_valid) return true;
+        if (!robot.control.chassis_angles_valid) return robot.control.stage != LAUNCHER_HOLD;
+        follow->center_offset_deg = wrap180(follow->center_deg - chassis_yaw);
+        follow->offset_valid = true;
+        return true;
+    }
+
+    // 以切档基准直接计算，避免逐帧累加误差。跨 ±180° 时只检查最短转角。
+    const float center = wrap180(chassis_yaw + follow->center_offset_deg);
+    const float dt_ms = fmaxf((float)elapsed_ms, ARMORED_LAUNCHER_INPUT_PERIOD_MS);
+    const float speed_limit = gimbal_init_config.yaw_motor_config.controller_param_init_config.angle_PID.MaxOut;
+    const float max_step = speed_limit * RAD_2_DEGREE * dt_ms * 0.001f + 0.1f;  // 留一格 CAN 量化误差
+    if (!robot.control.chassis_angles_valid || fabsf(wrap180(center - follow->center_deg)) > max_step) {
+        follow->offset_valid = false;  // 异常帧不能用来平移复位后的限位中心
+        return false;
+    }
+    follow->center_deg = center;
+    return true;
+}
+
+static bool ReadChassis(LauncherStage previous_stage) {
     CANCommInstance *comm = robot.chassis_comm;
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
@@ -36,7 +73,9 @@ static bool ReadChassis(void) {
     __set_PRIMASK(primask);
 
     const bool was_aiming = robot.control.vision_mode;
+    const uint32_t elapsed_ms = now - robot.control.last_frame_ms;
     LauncherUpdateInput(&robot.control, &robot.chassis_input, online, updated, now);
+    if (updated && !UpdateYawCenter(previous_stage, elapsed_ms)) LauncherDisarm(&robot.control);
     // 失能时 GimbalTask 也会把实测 Yaw 写回连续角。异常恢复后先让它同步一轮有效值。
     const INS_t *imu = robot.gimbal->gimbal_IMU_data;
     if (!FiniteAngle(imu->YawTotalAngle) || !FiniteAngle(imu->Pitch) ||
@@ -49,10 +88,10 @@ static bool ReadChassis(void) {
     return updated;
 }
 
-static void ResetHoldIntegral(PIDInstance *angle_pid) {
+static void ResetIntegral(PIDInstance *pid) {
     // 清掉上一目标的积分和梯形积分历史，保留微分测量值与采样时钟。
-    angle_pid->Iout = 0.0f;
-    angle_pid->Last_Err = 0.0f;
+    pid->Iout = 0.0f;
+    pid->Last_Err = 0.0f;
 }
 
 static bool UsableTarget(const Vision_Receive_s *vision) {
@@ -60,7 +99,9 @@ static bool UsableTarget(const Vision_Receive_s *vision) {
     const float pitch = vision->gimbal_receive.pitch;
     if (!FiniteAngle(yaw) || !FiniteAngle(pitch)) return false;
     if (yaw == 0.0f && pitch == 0.0f && vision->shoot_receive.fire_flag == 0) return false;
-    return fabsf(yaw) <= kYawLimitDeg && pitch >= kPitchMinDeg && pitch <= kPitchMaxDeg;
+    // 视觉仍发 C 板空间角，不平移视觉目标，也不接受转弯后落在软件行程之外的目标。
+    return fabsf(yaw) <= kYawLimitDeg && fabsf(wrap180(yaw - robot.follow.center_deg)) <= kYawLimitDeg &&
+           pitch >= kPitchMinDeg && pitch <= kPitchMaxDeg;
 }
 
 static bool UpdateGimbal(LauncherStage previous_stage) {
@@ -69,7 +110,8 @@ static bool UpdateGimbal(LauncherStage previous_stage) {
     if (robot.robot_mode == ROBOT_POWER_OFF) {
         cmd->gimbal_mode = GIMBAL_POWER_OFF;
         robot.vision_waiting = false;
-        // 达妙通信恢复可能触发驱动重新使能，停机时同时清空旧力矩。
+        // 重新使能前清掉旧输出，达妙通信恢复也可能触发驱动重新使能。
+        DJIMotorSetRef(robot.gimbal->yaw_motor, 0.0f);
         DMMotorSetRef(robot.gimbal->pitch_motor, 0.0f);
         return false;
     }
@@ -86,7 +128,7 @@ static bool UpdateGimbal(LauncherStage previous_stage) {
         cmd->yaw = vision.gimbal_receive.yaw;
         cmd->pitch = vision.gimbal_receive.pitch;
     } else {
-        // 首次切离发射档时锁存 C 板空间姿态。机械臂与底盘互切时沿用同一目标。
+        // 首次切离发射档时锁存 C 板姿态。机械臂与底盘互切时沿用同一偏角和 Pitch。
         const bool entering_hold = holding && previous_stage != LAUNCHER_HOLD;
         if (entering_hold || cmd->gimbal_mode != GIMBAL_ON || waiting != robot.vision_waiting) {
             const uint32_t primask = __get_PRIMASK();
@@ -96,17 +138,27 @@ static bool UpdateGimbal(LauncherStage previous_stage) {
             __set_PRIMASK(primask);
         }
         if (entering_hold) {
-            ResetHoldIntegral(&robot.gimbal->yaw_motor->motor_controller.angle_PID);
-            ResetHoldIntegral(&robot.gimbal->pitch_motor->motor_controller.angle_PID);
+            robot.follow.relative_yaw_deg = wrap180(cmd->yaw - robot.follow.center_deg);
+        }
+        if (entering_hold || previous_stage == LAUNCHER_OFF) {
+            ResetIntegral(&robot.gimbal->yaw_motor->motor_controller.angle_PID);
+            ResetIntegral(&robot.gimbal->pitch_motor->motor_controller.angle_PID);
+        }
+        if (previous_stage == LAUNCHER_OFF) {
+            ResetIntegral(&robot.gimbal->yaw_motor->motor_controller.speed_PID);
+            ResetIntegral(&robot.gimbal->pitch_motor->motor_controller.speed_PID);
+            robot.gimbal->pitch_motor->motor_controller.angle_PID.Last_Measure = cmd->pitch;
         }
         cmd->gimbal_mode = GIMBAL_ON;
-        // GimbalTask 将目标写回连续角。先还原到单圈再限位，避免把 360° 夹到 60°。
-        cmd->yaw = wrap180(cmd->yaw);
+        // 交还遥控的最后一帧也带上底盘转角。GimbalTask 负责将目标还原到最近的连续角。
+        float relative_yaw = holding || previous_stage == LAUNCHER_HOLD
+                                 ? robot.follow.relative_yaw_deg
+                                 : wrap180(cmd->yaw - robot.follow.center_deg);
         if (!holding && !waiting) {
-            cmd->yaw += kYawStepDeg * robot.chassis_input.gimbal_yaw_cmd;
+            relative_yaw += kYawStepDeg * robot.chassis_input.gimbal_yaw_cmd;
             cmd->pitch += kPitchStepDeg * robot.chassis_input.gimbal_pitch_cmd;
         }
-        cmd->yaw = float_constrain(cmd->yaw, -kYawLimitDeg, kYawLimitDeg);
+        cmd->yaw = robot.follow.center_deg + float_constrain(relative_yaw, -kYawLimitDeg, kYawLimitDeg);
         cmd->pitch = float_constrain(cmd->pitch, kPitchMinDeg, kPitchMaxDeg);
     }
     robot.vision_waiting = waiting;
@@ -203,7 +255,7 @@ void RobotInit(void) {
 
 void RobotTask(void) {
     const LauncherStage previous_stage = robot.control.stage;
-    const bool updated = ReadChassis();
+    const bool updated = ReadChassis(previous_stage);
     const bool permitted = UpdateGimbal(previous_stage);
     GimbalTask();
     UpdateShooter(updated, permitted);
