@@ -32,7 +32,11 @@ typedef struct {
     uint8_t super_cap_mode;
     int16_t chassis_yaw_rate;  // [14..15] 底盘实测自转角速度（与 wz 同单位、同号），
                                // 供云台大 Yaw 做小陀螺反向补偿；旧底盘不发时读到 0。
-    uint8_t reserved[10];
+    int16_t chassis_vx_mm_s;       // 底盘实测速度（云台系），mm/s
+    int16_t chassis_vy_mm_s;       // 底盘实测速度（云台系），mm/s
+    int16_t chassis_wz_mrad_s;     // 底盘实测自转角速度，mrad/s
+    uint8_t chassis_speed_valid;   // 1 = 上述速度有效
+    uint8_t reserved[3];
 } ChassisToGimbal_s;
 
 /* 云台 -> 底盘 的角度高速报文：独立 CAN ID，只带"头部相对底盘"的两个角度量，

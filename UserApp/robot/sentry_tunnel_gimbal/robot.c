@@ -12,6 +12,10 @@
 #include "vofa.h"
 
 
+#ifndef SENTRY_RC_MODE
+#define SENTRY_RC_MODE 0
+#endif
+
 static RobotInstance robot_instance;
 static RobotInstance *robot = &robot_instance;
 
@@ -37,6 +41,22 @@ static uint8_t HasVisionTarget(const Vision_Receive_s *data)
     return (data->gimbal_receive.pitch != 0) || (data->gimbal_receive.yaw != 0) ||
            (data->shoot_receive.fire_flag != 0);
 }
+
+#if SENTRY_RC_MODE
+// 旧模式：左拨杆短按单发、长按连发，松手后保持单发命令 800ms。
+static const float kLoaderBurstHoldMs = 500.0f;
+static const float kLoaderSingleHoldMs = 800.0f;
+static float loader_up_start_ms;
+static float loader_single_hold_until_ms;
+static uint8_t loader_left_up_last;
+
+static void ResetLoaderTrigger(float now_ms)
+{
+    loader_left_up_last = 0;
+    loader_up_start_ms = now_ms;
+    loader_single_hold_until_ms = now_ms;
+}
+#endif
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
 // DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
@@ -315,6 +335,9 @@ static void RemoteControlSet(void)
     VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
+#if SENTRY_RC_MODE
+        ResetLoaderTrigger(now_ms);
+#endif
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
@@ -324,12 +347,60 @@ static void RemoteControlSet(void)
     uint8_t right = robot->rc_data[TEMP].rc.switch_right;
     if (switch_is_off(left) || switch_is_off(right))
     {
+#if SENTRY_RC_MODE
+        ResetLoaderTrigger(now_ms);
+#endif
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
     }
 
 
+#if SENTRY_RC_MODE
+    const uint8_t fold_mode = 0;
+    const uint8_t nav_only = 0;
+    const uint8_t left_up = switch_is_up(left);
+
+    // 旧模式：左[中]只开摩擦轮；左[上]开摩擦轮并按时间触发单发/连发。
+    if (switch_is_mid(left) || left_up)
+    {
+        shoot_cmd->shoot_mode = SHOOT_ON;
+        shoot_cmd->friction_mode = FRICTION_ON;
+        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
+        robot->robot_mode = ROBOT_POWER_ON;
+    }
+
+    if (left_up && !loader_left_up_last)
+    {
+        loader_up_start_ms = now_ms;
+        loader_single_hold_until_ms = now_ms + kLoaderSingleHoldMs;
+    }
+    loader_left_up_last = left_up;
+
+    if (left_up)
+    {
+        if (now_ms - loader_up_start_ms < kLoaderBurstHoldMs)
+        {
+            shoot_cmd->load_mode = LOAD_1_BULLET;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        }
+        else
+        {
+            shoot_cmd->load_mode = LOAD_BURSTFIRE;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+            loader_single_hold_until_ms = now_ms;
+        }
+    }
+    else if (now_ms < loader_single_hold_until_ms)
+    {
+        shoot_cmd->shoot_mode = SHOOT_ON;
+        shoot_cmd->friction_mode = FRICTION_ON;
+        shoot_cmd->friction_speed = FRICTION_SPEED_MID_APS;
+        shoot_cmd->load_mode = LOAD_1_BULLET;
+        shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_MID_MS;
+        robot->robot_mode = ROBOT_POWER_ON;
+    }
+#else
     const uint8_t fold_mode = switch_is_mid(left);
     const uint8_t nav_only = switch_is_up(left);
 
@@ -341,6 +412,7 @@ static void RemoteControlSet(void)
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
     }
+#endif
 
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
     // 右[中]/右[上] 都使能云台。
@@ -351,6 +423,9 @@ static void RemoteControlSet(void)
         shoot_cmd->shoot_mode = SHOOT_OFF;
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
+#if SENTRY_RC_MODE
+        ResetLoaderTrigger(now_ms);
+#endif
         ResetFoldWhenDisabled(gimbal_cmd);
         SweepAbort();
         return;
@@ -368,7 +443,7 @@ static void RemoteControlSet(void)
     // 视觉跟踪与扫头会整体覆盖它，所以这里不需要门控。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // ---- 左[中]折叠到水平；左[下/上]保持竖直。右[上]在待命/手动档才允许扫头 ----
+    // ---- 当前模式左[中]折叠到水平；旧模式始终竖直 ----
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
     UpdateFold(gimbal_cmd, fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL
                                      : GIMBAL_BIG_PITCH_VERTICAL);
@@ -388,7 +463,7 @@ static void RemoteControlSet(void)
         aim_small_settled = 1;
     const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
 
-    // 视觉跟踪：有目标 + 大 Pitch 竖直 + 小 Pitch 到位才接管；导航档和折叠档不接管。
+    // 视觉跟踪：当前模式的导航档/折叠档不接管；旧模式恢复旧的跟踪逻辑。
     const uint8_t vision_track = !fold_mode && !nav_only && has_target && aim_ready;
     // 扫头：导航档（左[上]）和待命档都允许，折叠档禁用；右[上]且竖直到位、
     // 连续 500 ms 没有目标就立刻开始。
@@ -413,6 +488,23 @@ static void RemoteControlSet(void)
         VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
         // 四轴没有视觉专用控制路径，这里只是语义标签（GimbalTask 只认 POWER_OFF）。
         gimbal_cmd->gimbal_mode = GIMBAL_VISION;
+
+#if SENTRY_RC_MODE
+        // 旧模式视觉开火：左[上]武装时 fire_flag 触发连发；
+        // 进入自瞄后默认停止手动单发/连发，避免手动节拍残留（同步步兵 99727d9 修复）。
+        loader_single_hold_until_ms = now_ms;
+        if (left_up && vision_recv_data->shoot_receive.fire_flag == 1)
+        {
+            shoot_cmd->load_mode = LOAD_BURSTFIRE;
+            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+            gimbal_cmd->burst_feedforward_enabled = 1;
+        }
+        else
+        {
+            shoot_cmd->load_mode = LOAD_STOP;
+            gimbal_cmd->burst_feedforward_enabled = 0;
+        }
+#endif
 
     }
     else if (want_sweep)

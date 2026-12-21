@@ -33,11 +33,11 @@ endif() # Debug Release RelWithDebInfo MinSizeRel
 # set(ROBOT_TYPE "loader_test")
 # set(ROBOT_TYPE "sentry_friction")
 #set(ROBOT_TYPE "sentry_chassis")
-#set(ROBOT_TYPE "sentry_tunnel_gimbal")
 # 云台板（F4）：infantry_steering_gimbal；底盘板（H7）：infantry_steering_chassis，二选一。
 #set(ROBOT_TYPE "infantry_steering_chassis")
 # set(ROBOT_TYPE "infantry_steering_gimbal")
-set(ROBOT_TYPE "sentry_tunnel_chassis")
+#set(ROBOT_TYPE "sentry_tunnel_chassis")
+set(ROBOT_TYPE "sentry_tunnel_gimbal")
 set(ROBOT_CMAKE "${CMAKE_SOURCE_DIR}/UserApp/robot/${ROBOT_TYPE}/robot.cmake")
 if (NOT EXISTS "${ROBOT_CMAKE}")
     message(FATAL_ERROR "Unknown ROBOT_TYPE '${ROBOT_TYPE}': ${ROBOT_CMAKE} does not exist")
