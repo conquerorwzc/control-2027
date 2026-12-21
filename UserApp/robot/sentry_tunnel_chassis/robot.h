@@ -37,7 +37,7 @@ typedef struct {
   float Yaw_motor_angle;
   uint8_t Switch_right;
   uint8_t Switch_left;
-  // 导航速度指令, 由云台板 USART6 收包后转发; 底盘板在 NAVIGATOR_MODE 下使用
+  // 导航速度指令, 由云台板 UART7 收包后转发; 底盘板在 NAVIGATOR_MODE 下使用
   float nav_vx;    // m/s
   float nav_vy;    // m/s
   float nav_wz;    // rad/s
@@ -61,7 +61,7 @@ typedef struct {
 #endif
 #pragma pack()
 
-/* 内部适配格式长度检查；不作为 sentry_gimbal 的线上载荷。 */
+/* 内部适配格式长度检查；不作为 sentry_tunnel_gimbal 的线上载荷。 */
 #ifdef USE_DUAL_RC
 _Static_assert(sizeof(Send_Data_RC) == 29, "上行包(云台->底盘)必须为 29 字节");
 #define Send_Data_Up                                    Send_Data_RC
@@ -82,8 +82,8 @@ typedef struct {
   #endif
   referee_info_t* referee_data;     // 用于获取裁判系统的数据
   Vision_Receive_s* vision_recv_data;
-  // 导航小电脑接在云台板 USART6, 底盘板不再直接持有导航串口实例;
-  // 导航速度指令经 CAN2 0x210 的 nav_vx/nav_vy/nav_wz/nav_valid 字段获取。
+  // 导航小电脑接在云台板 UART7, 底盘板不再直接持有导航串口实例;
+  // 导航速度指令经 CAN1 0x210 的 nav_vx/nav_vy/nav_wz/nav_valid 字段获取。
   SuperCapInstance* super_cap;
   ChassisInstance* chassis;
   GimbalInstance* gimbal;

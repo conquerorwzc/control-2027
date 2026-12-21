@@ -15,7 +15,7 @@
 /* ===========================================================================
  * SRM 导航通信协议 V1.0.0 —— 下位机侧实现
  *
- * 串口: USART1, 115200 8N1, 无流控; 所有整数与浮点数一律小端(little-endian)
+ * 串口: 由 navigator_init() 传入，115200 8N1, 无流控; 所有整数与浮点数一律小端(little-endian)
  *
  * 上 -> 下 (固定 19 B, 帧头之后直接是数据段, 没有 cmd_id):
  *   [0]      0xA5
@@ -143,8 +143,8 @@ typedef struct {
 
 
 /**
- * @brief 导航模块初始化, 注册 USART1 接收与离线守护 daemon
- * @param usart_handle 导航串口句柄(C 板固定为 &huart1)
+ * @brief 导航模块初始化, 注册调用者指定的 UART 接收与离线守护 daemon
+ * @param usart_handle 导航串口句柄，由具体机器人目标选择
  * @return 接收数据结构体指针, 内容随接收实时更新
  */
 navigator_recv_t *navigator_init(UART_HandleTypeDef *usart_handle);

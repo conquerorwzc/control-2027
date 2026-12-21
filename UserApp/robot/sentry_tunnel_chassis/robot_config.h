@@ -192,31 +192,19 @@ static SuperCap_Init_Config_s super_cap_config = {
 static CANComm_Init_Config_s comm_config = {
   // 长度必须与对端(gimbal)的 send/recv_data_len 一一对应, 用 sizeof 直接绑定结构体
 #ifdef USE_DUAL_RC
-  .recv_data_len = sizeof(SentryGimbalToChassis_s), // 与 sentry_gimbal 的 40 字节报文一致
+  .recv_data_len = sizeof(SentryGimbalToChassis_s), // 与 sentry_tunnel_gimbal 的 40 字节报文一致
 #else
   .recv_data_len = (uint8_t)sizeof(Send_Data_Up),
 #endif
-  .send_data_len = sizeof(ChassisToGimbal_s), // 与 sentry_gimbal 的 24 字节接收格式一致
+  .send_data_len = sizeof(ChassisToGimbal_s), // 与 sentry_tunnel_gimbal 的 24 字节接收格式一致
   .daemon_count = 10,      // 100ms 收不到云台板数据即判离线, EmergencyHandler 会急停
   .can_config = {
-    .can_handle = &hcan1,  // 双板通信走 CAN2
+    .can_handle = &hcan1,  // 双板通信走 CAN1
     .tx_id = BOARD_TX_ID,        // 发送ID，根据实际需求调整
     .rx_id = BOARD_RX_ID,        // 接收ID，根据实际需求调整
     .id = NULL                   // 将在CANCommInit中设置
   }
 };
 
-// CAN实例配置（用于数据存储）
-static CANInstance board_can_comm_data = {
-  .can_handle = &BOARD_CAN,
-  .tx_id = BOARD_TX_ID,          // 与comm_config中的ID保持一致
-  .rx_id = BOARD_RX_ID,
-  .txconf = {
-    .StdId = BOARD_TX_ID,      // 发送ID
-    .IDE = CAN_ID_STD,   // 标准帧
-    .RTR = CAN_RTR_DATA, // 数据帧
-    .DLC = 0x08,         // 数据长度8字节
-  }
-};
 #endif  // CONTROL_2026_ROBOT_CONFIG_H
 #endif  // USE_LOCAL_RC

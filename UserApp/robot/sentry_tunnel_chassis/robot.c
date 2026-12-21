@@ -67,7 +67,7 @@ uint8_t has_non_zero_data(const Vision_Receive_s *data)
 }
 /**
  * @brief yaw 电机单圈编码器角 -> 底盘相对云台的偏角 (chassis_to_gimbal_yaw)
- * @param yaw_ecd_angle 云台板经 CAN2 0x210 上传的 yaw 电机 angle_single_round, 度, 0~360
+ * @param yaw_ecd_angle 云台板经 CAN1 0x210 上传的 yaw 电机 angle_single_round, 度, 0~360
  * @return (-180, 180] 度, 绕 +z 俯视逆时针为正:
  *         以云台指向为 0 基准, 底盘车头相对它偏了多少度, 偏左(逆时针)为正
  * @note   推导: 原代码 offset_angle = -(ecd - YAW_ALIGN_ANGLE) 表示"云台相对底盘, 逆时针为正";
@@ -124,7 +124,7 @@ static float RemoteAxisToWz(int16_t channel, float deadband)
     return -RemoteChannelToOutput(channel, deadband, REMOTE_ROTATEMAX);
 }
 #ifndef USE_LOCAL_RC
-// 导航指令由云台板经 CAN2 0x210 的 nav_* 字段转发过来(导航小电脑接在云台板 USART6),
+// 云台板从 UART7 接收导航速度，经 CAN1 0x210 的 nav_* 字段转发。
 // 导航和两种遥控共用三轴指令入口，保存本周期指令是否有效。
 // 参数用标量而非结构体指针, 这样 Send_Data_RC / Send_Data_RC_NEW 两种内部适配格式都能复用。
 static uint8_t NavValueValid(float value)
@@ -141,7 +141,7 @@ static void NavigatorControlSet(float nav_vx, float nav_vy, float nav_wz, uint8_
     if (!nav_cmd_valid)
     {
         if (!offline_logged)
-            LOGWARNING("[navigator] nav cmd invalid (gimbal USART6 offline), speed forced to zero");
+            LOGWARNING("[navigator] invalid nav command from gimbal UART7, speed forced to zero");
         offline_logged = 1;
     }
     else
@@ -454,6 +454,48 @@ static void SuperCapControl()
                         robot->referee_data->GameRobotState.power_management_chassis_output);
 }
 #ifndef USE_LOCAL_RC
+static int16_t SpeedFeedbackToInt16(float value, float scale)
+{
+    if (!isfinite(value))
+        return 0;
+
+    const float scaled = value * scale;
+    if (scaled > 32767.0f)
+        return 32767;
+    if (scaled < -32768.0f)
+        return -32768;
+    return (int16_t)scaled;
+}
+
+// 反馈融合后的实测速度。观测器输出是底盘系，CAN 线上统一发送云台系，
+// 与导航下发指令和 ChassisTask() 使用同一套坐标约定。
+static void FillChassisSpeedFeedback(void)
+{
+    chassis_tx.chassis_vx_mm_s = 0;
+    chassis_tx.chassis_vy_mm_s = 0;
+    chassis_tx.chassis_wz_mrad_s = 0;
+    chassis_tx.chassis_speed_valid = 0;
+
+    if (robot == NULL || robot->chassis == NULL || chassis_ctrl_cmd == NULL || robot->chassis->speed == NULL ||
+        (robot->chassis->speed->status & kSpeedObserverValid) == 0u)
+        return;
+
+    const Speed_s *speed = &robot->chassis->speed->fused;
+    if (!isfinite(speed->vx) || !isfinite(speed->vy) || !isfinite(speed->wz))
+        return;
+
+    const float theta = chassis_ctrl_cmd->offset_angle * DEGREE_2_RAD;
+    const float cos_theta = cosf(theta);
+    const float sin_theta = sinf(theta);
+    const float gimbal_vx = speed->vx * cos_theta + speed->vy * sin_theta;
+    const float gimbal_vy = -speed->vx * sin_theta + speed->vy * cos_theta;
+
+    chassis_tx.chassis_vx_mm_s = SpeedFeedbackToInt16(gimbal_vx, 1000.0f);
+    chassis_tx.chassis_vy_mm_s = SpeedFeedbackToInt16(gimbal_vy, 1000.0f);
+    chassis_tx.chassis_wz_mrad_s = SpeedFeedbackToInt16(speed->wz, 1000.0f);
+    chassis_tx.chassis_speed_valid = 1;
+}
+
 void Chassis_CANCommSend()
 {
     if (can_comm_instance == NULL)
@@ -470,6 +512,7 @@ void Chassis_CANCommSend()
     chassis_tx.super_cap_mode = (uint8_t)supercap_mode;
     // 云台此字段仍按舵轮原始 wz 单位使用；本底盘为 rad/s，未标定换算前不提供自转前馈。
     chassis_tx.chassis_yaw_rate = 0;
+    FillChassisSpeedFeedback();
     CANCommSend(can_comm_instance, (uint8_t *)&chassis_tx);
 }
 // 解析底盘板收到的遥控数据
@@ -592,7 +635,7 @@ void RobotInit()
 #endif
 
     // robot->vision_recv_data = VisionInit(&gimbal_init_config.imu_init_config);
-    // 导航位于云台板 USART6；本板接收 0x210 导航指令，经 0x211 回传共享的 24 字节反馈。
+    // 导航位于云台板 UART7；本板接收 0x210 导航指令，经 0x211 回传共享的 24 字节反馈。
 
     // 本目标未分配裁判串口，复用模块的数据区，不再分配一份收不到数据的副本。
     robot->referee_data = GetReferee();

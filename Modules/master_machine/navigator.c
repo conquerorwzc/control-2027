@@ -1,7 +1,7 @@
 /**
  * @file    navigator.c
  * @brief   下位机侧导航通信协议实现 (SRM 校内赛导航通信协议 V1.0.0)
- * @note    串口: USART1, 115200 8N1, 无流控; 全部小端
+ * @note    串口: 由 navigator_init() 传入，115200 8N1, 无流控; 全部小端
  *          上 -> 下: 19 字节速度指令帧(无 cmd_id)
  *          下 -> 上: 9+data_length 字节反馈帧(有 cmd_id: 0x0001 / 0x000B / 0x0010)
  */
@@ -167,7 +167,7 @@ static uint8_t NavigatorParseCmdFrame(const uint8_t *frame, robot_cmd_t *cmd, ui
 
 /**
  * @brief 串口接收回调: 从 DMA 缓冲里按 SOF 滑动查找并解析速度指令帧
- * @note  在 USART1 的 DMA/IDLE 中断上下文被 bsp_usart 调用
+ * @note  在注册 UART 的 DMA/IDLE 中断上下文被 bsp_usart 调用
  *        上位机按 100Hz 定频单帧发送, 帧间有空闲, 因此一次回调通常包含一整帧;
  *        但这里仍然用滑动窗口, 遇到 CRC 失败只丢 1 字节继续找, 不清空整个缓冲
  */
@@ -243,7 +243,7 @@ static void NavigatorOfflineCallback(void *id) {
   (void)id;
   if (navigator_usart_instance != NULL) {
     USARTServiceInit(navigator_usart_instance);
-    LOGWARNING("[navigator] nav link offline, restart usart1 rx.");
+    LOGWARNING("[navigator] nav link offline, restarting RX");
   }
 }
 
@@ -271,7 +271,12 @@ navigator_recv_t *navigator_init(UART_HandleTypeDef *usart_handle) {
   navigator_daemon_instance = DaemonRegister(&daemon_conf);
 
   NavigatorSelfTest();
-  LOGINFO("[navigator] protocol V1.0.0 ready on usart1 (115200 8N1)");
+  const char *port = usart_handle->Instance == USART1 ? "USART1" : "UART";
+#ifdef UART7
+  if (usart_handle->Instance == UART7)
+    port = "UART7";
+#endif
+  LOGINFO("[navigator] protocol V1.0.0 ready on %s (%u baud)", port, (unsigned)usart_handle->Init.BaudRate);
 
   return &recv_data;
 }
