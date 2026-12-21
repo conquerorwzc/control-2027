@@ -30,13 +30,13 @@ typedef struct {
     uint16_t super_cap_voltage_x100;  // cap_v * 100
     uint8_t robot_id;
     uint8_t super_cap_mode;
-    int16_t chassis_yaw_rate;  // [14..15] 底盘实测自转角速度（与 wz 同单位、同号），
+    int16_t chassis_yaw_rate;  // [12..13] 底盘实测自转角速度（与 wz 同单位、同号），
                                // 供云台大 Yaw 做小陀螺反向补偿；旧底盘不发时读到 0。
-    int16_t chassis_vx_mm_s;       // 底盘实测速度（云台系），mm/s
-    int16_t chassis_vy_mm_s;       // 底盘实测速度（云台系），mm/s
-    int16_t chassis_wz_mrad_s;     // 底盘实测自转角速度，mrad/s
-    uint8_t chassis_speed_valid;   // 1 = 上述速度有效
-    uint8_t reserved[3];
+    int16_t chassis_vx_mm_s;   // [14..15] 云台系融合速度 vx，mm/s
+    int16_t chassis_vy_mm_s;   // [16..17] 云台系融合速度 vy，mm/s
+    int16_t chassis_wz_mrad_s; // [18..19] 融合角速度 wz，mrad/s
+    uint8_t chassis_speed_valid; // [20] 1: 观测反馈有效，0: 无效或数据过期
+    uint8_t reserved[3];         // [21..23] 保留，当前报文仍按旧协议 24 字节发送
 } ChassisToGimbal_s;
 
 /* 云台 -> 底盘 的角度高速报文：独立 CAN ID，只带"头部相对底盘"的两个角度量，
