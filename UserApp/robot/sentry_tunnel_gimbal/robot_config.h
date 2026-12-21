@@ -1,4 +1,4 @@
-#pragma once
+ #pragma once
 
 #include "can_comm.h"
 #include "gimbal.h"
@@ -20,6 +20,8 @@
 #define BOARD_RX_ID 0x211
 // 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
 #define BOARD_COMM_PERIOD_MS 10.0f
+// 仅大 Yaw 自转补偿使用的反馈新鲜度；不改原双板通信 10s 离线判定。
+#define CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS 100U
 
 /* 角度高速报文（独立 ID，走同一条 CAN1）：只带大 Yaw 关节角 + 小 Yaw 偏角，
  * 500 Hz（2 ms）单独发送，用来压低底盘算 offset_angle 的延时。
@@ -184,6 +186,13 @@ static Shoot_Init_Config_s shoot_init_config = {
 
 #if 1 // 启用云台初始化配置。
 static Gimbal_Init_Config_s gimbal_init_config = {
+    .big_yaw_chassis_spin_ff = {
+        .use_robot_config = 1,
+        .enable = 1,             // 现场低速确认方向后再开启；不影响其他前馈
+        .gain = 0.85f,            // 输入已经是 rad/s，不再使用舵轮的 0.0005 换算
+        .direction = 1.0f,       // 按当前大 Yaw 方向的初值，仍需实车确认
+        .max_speed_rad_s = 6.0f, // 本路前馈上限；首次测试建议在线调低
+    },
     .big_pitch_motor_config =
         {
             .motor_type = J4310,

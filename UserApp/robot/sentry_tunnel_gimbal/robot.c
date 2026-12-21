@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include "bsp_dwt.h"
 #include "board_protocol.h"
 #include "daemon.h"
@@ -838,15 +840,44 @@ void RobotInit(void)
     memset(&nav_referee, 0, sizeof(nav_referee));
 }
 
+static void UpdateChassisSpinFeedback(void)
+{
+    static uint32_t last_feedback_ms;
+    static uint8_t feedback_received;
+    const uint32_t now_ms = HAL_GetTick();
+    Gimbal_Ctrl_Cmd_s *cmd = &robot->gimbal->gimbal_ctrl_cmd;
+    cmd->chassis_rotate_wz = 0.0f;
+    cmd->chassis_rotate_wz_valid = 0;
+    if (chassis_rx == NULL || can_comm_instance == NULL)
+        return;
+
+    // CAN 回调整包更新缓冲，短临界区保证有效位与角速度来自同一包。
+    int16_t wz_mrad_s;
+    uint8_t valid;
+    taskENTER_CRITICAL();
+    if (can_comm_instance->update_flag)
+    {
+        CANCommGet(can_comm_instance); // 消费新包标志；其他接收者仍使用原有稳定缓冲区指针。
+        last_feedback_ms = now_ms;
+        feedback_received = 1;
+    }
+    valid = CANCommHasReceived(can_comm_instance) && CANCommIsOnline(can_comm_instance) &&
+            chassis_rx->chassis_speed_valid == 1u && feedback_received &&
+            (uint32_t)(now_ms - last_feedback_ms) <= CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS;
+    wz_mrad_s = chassis_rx->chassis_wz_mrad_s;
+    taskEXIT_CRITICAL();
+    if (!valid)
+        return;
+
+    // 使用已存在的实测融合角速度字段：1 LSB = 0.001 rad/s，俯视逆时针为正。
+    // 不读取旧舵轮字段 chassis_yaw_rate，也不使用遥控/导航的目标 wz 代替实际转速。
+    cmd->chassis_rotate_wz = (float)wz_mrad_s * 0.001f;
+    cmd->chassis_rotate_wz_valid = 1;
+}
+
 void RobotCMDTask(void)
 {
-    // 底盘自转速度先落到指令里，GimbalTask 每周期都要用它算速度前馈；
-    // 底盘离线时指针为空或数据为 0，前馈自然是 0。
-    if (chassis_rx != NULL && CANCommIsOnline(can_comm_instance))
-        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = (float)chassis_rx->chassis_yaw_rate;
-    else
-        robot->gimbal->gimbal_ctrl_cmd.chassis_rotate_wz = 0.0f;
-
+    UpdateChassisSpinFeedback();
     RemoteControlSet();
 }
 

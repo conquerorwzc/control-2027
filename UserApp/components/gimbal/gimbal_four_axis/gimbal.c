@@ -292,6 +292,7 @@ static void GravityCalibTask(void)
     // 标定期间禁止任何前馈，记录到的 final_output 才是纯 PID 保持力矩。
     ClearPitchFeedforward();
     gimbal_ctrl_cmd->pitch_vel_ff = 0.0f;  // 小 Pitch 速度环前馈指针直接指向它
+    gimbal->big_yaw_chassis_spin_ff.speed_rad_s = 0.0f;
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
     gimbal->big_yaw_feedforward.total_torque_nm = 0.0f;
     DMMotorStop(gimbal->big_yaw_motor);
@@ -1068,6 +1069,7 @@ static void StopGimbal(void)
     big_yaw_guard_fault = 0U;
     big_yaw_virtual_armed = 0U;
     big_yaw_stall_since_ms = -1.0f;
+    gimbal->big_yaw_chassis_spin_ff.speed_rad_s = 0.0f;
     gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
     // 各轴限位锁存/计时一并清掉：重新使能时要重新尝试越界回位，
     // 不能因为上一次堵转锁存就一直零力矩，只能手动掰回窗口。
@@ -1223,6 +1225,7 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 
     gimbal->gimbal_IMU_data = INS_Init(&gimbal_init_config->imu_init_config);
     gimbal->big_yaw_virtual_imu.config = gimbal_init_config->big_yaw_virtual_imu;
+    gimbal->big_yaw_chassis_spin_ff.config = gimbal_init_config->big_yaw_chassis_spin_ff;
 
     gimbal->gravity_feedforward.config = gimbal_init_config->gravity_config;
     gimbal->pitch_feedforward.burst_config = gimbal_init_config->burst_config;
@@ -1402,6 +1405,26 @@ static void UpdatePitchPidMode(void)
 }
 
 
+// Release 使用 -Ofast，单独保留本函数的 NaN/Inf 检查。
+static float __attribute__((optimize("no-finite-math-only"))) BigYawChassisSpinFeedforward(void)
+{
+    const BigYawChassisSpinFeedforward_Init_Config_s *config = &gimbal->big_yaw_chassis_spin_ff.config;
+    if (!config->use_robot_config)
+        return BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN *
+               gimbal_ctrl_cmd->chassis_rotate_wz;
+
+    if (!config->enable || !gimbal_ctrl_cmd->chassis_rotate_wz_valid ||
+        !isfinite(gimbal_ctrl_cmd->chassis_rotate_wz) || !isfinite(config->gain) || config->gain < 0.0f ||
+        (config->direction != 1.0f && config->direction != -1.0f) ||
+        !isfinite(config->max_speed_rad_s) || config->max_speed_rad_s <= 0.0f)
+        return 0.0f;
+
+    const float speed_rad_s = config->direction * config->gain * gimbal_ctrl_cmd->chassis_rotate_wz;
+    if (!isfinite(speed_rad_s))
+        return 0.0f;
+    return fmaxf(-config->max_speed_rad_s, fminf(config->max_speed_rad_s, speed_rad_s));
+}
+
 void GimbalTask(void)
 {
     const uint8_t use_virtual_yaw = gimbal->big_yaw_virtual_imu.config.enable;
@@ -1461,10 +1484,12 @@ void GimbalTask(void)
     //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点；
     //   3) 视觉目标角速度：由机器人层填 yaw_vel_ff（rad/s），非视觉模式必须为 0。
     // 小 Yaw 锁限位时置 0，避免拖着走。
+    gimbal->big_yaw_chassis_spin_ff.speed_rad_s =
+        gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK ? BigYawChassisSpinFeedforward() : 0.0f;
     gimbal->big_yaw_feedforward.speed_rad_s =
         (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
             ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
-               BIG_YAW_CHASSIS_SPIN_FF_SIGN * BIG_YAW_CHASSIS_SPIN_FF_GAIN * gimbal_ctrl_cmd->chassis_rotate_wz +
+               gimbal->big_yaw_chassis_spin_ff.speed_rad_s +
                gimbal_ctrl_cmd->yaw_vel_ff)
             : 0.0f;
 

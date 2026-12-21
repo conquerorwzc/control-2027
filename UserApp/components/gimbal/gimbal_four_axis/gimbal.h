@@ -89,6 +89,9 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #define BIG_YAW_CHASSIS_SPIN_FF_GAIN 0.0005f
 #define BIG_YAW_CHASSIS_SPIN_FF_SIGN (-1.0f)
 
+// 上述宏仅供未填写 big_yaw_chassis_spin_ff 的旧 robot 使用，保持步兵原行为。
+// 新 robot 在初始化配置中启用独立参数，输入统一为 rad/s、俯视逆时针为正。
+
 /* 水平档小 Yaw 保持中位：1 = 水平档把小 Yaw 目标取成虚拟 IMU 角，使关节回到中位，
  * 水平档的瞄准由大 Yaw 单独完成（精度只靠大 Yaw）；0 = 两轴共同瞄准（原行为）。
  * 竖直档不受影响，仍按操作手 yaw 目标双轴瞄准。 */
@@ -144,7 +147,8 @@ typedef struct {
     float yaw;                // 连续航向目标，deg；虚拟 IMU 模式下为大小 Yaw 共用的目标
     float pitch;              // 枪口绝对 Pitch 目标，单位 deg
     float big_yaw;            // 大 Yaw 角度环目标，deg；虚拟 IMU 模式下已转换到电机正方向
-    float chassis_rotate_wz;  // 底盘旋转角速度前馈，使用前须与速度环反馈统一单位和方向
+    float chassis_rotate_wz;  // 独立补偿配置使用 rad/s、逆时针正；旧 robot 保持原 wz 编码
+    uint8_t chassis_rotate_wz_valid;  // 独立补偿配置使用：收到有效、在线的实测角速度时置 1
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
     Gimbal_Mode_e gimbal_mode;
     uint8_t burst_feedforward_enabled;  // 连发指令有效期间置1，不代表已实际出弹
@@ -287,6 +291,19 @@ typedef struct {
 } BigYawFeedforwardInstance;
 
 typedef struct {
+    uint8_t use_robot_config;  // 1 = 使用本配置；0 = 保持旧公共宏行为，不改变步兵
+    uint8_t enable;            // 0 = 关闭底盘自转补偿，不影响其他前馈
+    float gain;               // 非负无量纲增益；单位换算在 robot 层完成
+    float direction;          // +1/-1，将底盘逆时针角速度映射到大 Yaw 电机速度坐标
+    float max_speed_rad_s;    // 仅本路速度前馈的绝对值上限，不是电机总速度限幅
+} BigYawChassisSpinFeedforward_Init_Config_s;
+
+typedef struct {
+    BigYawChassisSpinFeedforward_Init_Config_s config;  // 各 robot 配置拷贝，Ozone 可调
+    float speed_rad_s;         // 本路最终补偿，便于与其他前馈分开观察
+} BigYawChassisSpinFeedforwardInstance;
+
+typedef struct {
     float angle_deg;           // 语义与 IMU Pitch 绝对角一致，已周期化到 [-180,180]
     float rate_rad_s;          // 语义与 IMU Gyro[0] 一致
     float encoder_offset_deg;  // 切入编码器反馈时，从 IMU 航姿和两轴编码器角反解
@@ -329,6 +346,7 @@ typedef struct {
     Motor_Init_Config_s small_pitch_motor_config;  // DM-J4310
     IMU_Init_Config_s imu_init_config;  // IMU 安装在枪口/小 Pitch 上，用于绝对姿态反馈
     BigYawVirtualImu_Init_Config_s big_yaw_virtual_imu;
+    BigYawChassisSpinFeedforward_Init_Config_s big_yaw_chassis_spin_ff;
     GravityFeedforward_Init_Config_s gravity_config;  // 串联双 Pitch 重力补偿配置
     BurstFeedforward_Init_Config_s burst_config;
     VisionFeedforward_Init_Config_s vision_ff_config;  // 视觉速度/加速度前馈增益
@@ -356,6 +374,7 @@ typedef struct {
     GravityFeedforwardInstance gravity_feedforward;
     PitchFeedforwardInstance pitch_feedforward;
     BigYawFeedforwardInstance big_yaw_feedforward;
+    BigYawChassisSpinFeedforwardInstance big_yaw_chassis_spin_ff;
     VisionFeedforwardInstance vision_feedforward;  // 视觉前馈增益，Ozone 可在线修改
     SmallPitchFeedbackInstance small_pitch_feedback;
     // 编码器限位参数与锁存标志；参数在 GimbalInit() 中按 gimbal.h 的宏初始化。

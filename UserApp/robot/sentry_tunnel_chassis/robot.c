@@ -472,7 +472,7 @@ static void SuperCapControl()
                         robot->referee_data->GameRobotState.power_management_chassis_output);
 }
 #ifndef USE_LOCAL_RC
-static int16_t SpeedFeedbackToInt16(float value, float scale)
+static int16_t __attribute__((optimize("no-finite-math-only"))) SpeedFeedbackToInt16(float value, float scale)
 {
     if (!isfinite(value))
         return 0;
@@ -487,7 +487,7 @@ static int16_t SpeedFeedbackToInt16(float value, float scale)
 
 // 反馈融合后的实测速度。观测器输出是底盘系，CAN 线上统一发送云台系，
 // 与导航下发指令和 ChassisTask() 使用同一套坐标约定。
-static void FillChassisSpeedFeedback(void)
+static void __attribute__((optimize("no-finite-math-only"))) FillChassisSpeedFeedback(void)
 {
     chassis_tx.chassis_vx_mm_s = 0;
     chassis_tx.chassis_vy_mm_s = 0;
@@ -499,7 +499,8 @@ static void FillChassisSpeedFeedback(void)
         return;
 
     const Speed_s *speed = &robot->chassis->speed->fused;
-    if (!isfinite(speed->vx) || !isfinite(speed->vy) || !isfinite(speed->wz))
+    if (!isfinite(speed->vx) || !isfinite(speed->vy) || !isfinite(speed->wz) ||
+        !isfinite(chassis_ctrl_cmd->offset_angle))
         return;
 
     const float theta = chassis_ctrl_cmd->offset_angle * DEGREE_2_RAD;
@@ -528,7 +529,7 @@ void Chassis_CANCommSend()
                                            : 0U;
     chassis_tx.robot_id = (uint8_t)ref->GameRobotState.robot_id;
     chassis_tx.super_cap_mode = (uint8_t)supercap_mode;
-    // 云台此字段仍按舵轮原始 wz 单位使用；本底盘为 rad/s，未标定换算前不提供自转前馈。
+    // 旧舵轮编码保留为 0；洞哨导航与大 Yaw 补偿共用下方实测 chassis_wz_mrad_s / 有效位。
     chassis_tx.chassis_yaw_rate = 0;
     FillChassisSpeedFeedback();
     CANCommSend(can_comm_instance, (uint8_t *)&chassis_tx);
