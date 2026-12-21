@@ -27,7 +27,7 @@ static Vision_Receive_s *vision_recv_data;
 #ifndef USE_LOCAL_RC
 static Send_Data_RC *rc_data_old;
 static const SentryGimbalToChassis_s *sentry_rx;
-static uint8_t sentry_follow_disabled;
+static uint8_t sentry_follow_flags;
 #endif
 static RC_ctrl_t *rc_data;
 static RC_ctrl_t *rc_data_last; // 遥控器数据,初始化时返回
@@ -226,17 +226,38 @@ static void RemoteControlSet()
                             rc_data_old->nav_valid);
     }
 
-    // 云台水平进入/折叠/退出/大 Yaw 回正期间暂停 FOLLOW 和旋转，只保留平移。
-    // 序列结束后左[上]仍按原逻辑强制 FOLLOW 大 Yaw。
-    if (sentry_follow_disabled)
+    // 云台水平切换过渡态暂停 FOLLOW 和旋转，只保留平移；稳定水平态恢复 FOLLOW，
+    // 但以进入水平时的相对角作为新的跟随参考，避免一开启 follow 就追着原零位转。
+    static uint8_t horizontal_follow_target_valid;
+    static float horizontal_follow_target_angle;
+    chassis_ctrl_cmd->follow_target_angle = 0.0f;
+    if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED)
     {
+        horizontal_follow_target_valid = 0U;
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL)
+    {
+        if (!horizontal_follow_target_valid)
+        {
+            horizontal_follow_target_angle = chassis_ctrl_cmd->offset_angle;
+            horizontal_follow_target_valid = 1U;
+        }
+        chassis_ctrl_cmd->follow_target_angle = horizontal_follow_target_angle;
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
     }
     else if (switch_is_up(rc_data[TEMP].rc.switch_left))
     {
+        // 旧模式或未收到水平状态标志时保持原行为：左[上]强制跟随大 Yaw。
+        horizontal_follow_target_valid = 0U;
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else
+    {
+        horizontal_follow_target_valid = 0U;
     }
 
     *rc_data_last = *rc_data;
@@ -542,7 +563,7 @@ static void DualBoardCtrlSet()
 #ifdef USE_DUAL_RC
         // 云台报文与 sentry_chassis 相同；适配到本底盘已有控制入口，不改变 SI 速度解算。
         CANCommGet(can_comm_instance);
-        sentry_follow_disabled = sentry_rx->follow_disabled;
+        sentry_follow_flags = sentry_rx->follow_flags;
         rc_data_old->Rc_vx = sentry_rx->remote.vx_stick;
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
         rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
@@ -598,7 +619,7 @@ static void DualBoardCtrlSet()
         /* 双板链路断开: 遥控与导航数据都不可信, 把导航指令标记为无效
          * (EmergencyHandler 会在此基础上把底盘置 CHASSIS_POWER_OFF, 这里只是不让陈旧值被采用) */
 #ifdef USE_DUAL_RC
-        sentry_follow_disabled = 0U;
+        sentry_follow_flags = 0U;
         rc_data_old->nav_valid = 0;
 #elif defined(USE_DUAL_RC_NEW)
         rc_data_new->nav_valid = 0;

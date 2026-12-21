@@ -2,6 +2,9 @@
 
 #include "board_protocol.h"
 
+#define SENTRY_FOLLOW_FLAG_DISABLED 0x01U
+#define SENTRY_FOLLOW_FLAG_HORIZONTAL 0x02U
+
 // 哨兵专用扩展：保留原 24 字节遥控数据，追加云台坐标系导航速度。
 #pragma pack(1)
 typedef struct {
@@ -12,7 +15,7 @@ typedef struct {
     uint8_t nav_valid;
     uint8_t switch_left;
     uint8_t rc_online;
-    uint8_t follow_disabled;  // 1 = 云台处于大 Yaw/折叠切换过程中，底盘暂停 FOLLOW
+    uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态，保持新的相对角
 } SentryGimbalToChassis_s;
 #pragma pack()
 
