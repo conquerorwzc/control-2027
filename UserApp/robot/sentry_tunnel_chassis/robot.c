@@ -27,6 +27,7 @@ static Vision_Receive_s *vision_recv_data;
 #ifndef USE_LOCAL_RC
 static Send_Data_RC *rc_data_old;
 static const SentryGimbalToChassis_s *sentry_rx;
+static uint8_t sentry_follow_disabled;
 #endif
 static RC_ctrl_t *rc_data;
 static RC_ctrl_t *rc_data_last; // 遥控器数据,初始化时返回
@@ -225,8 +226,14 @@ static void RemoteControlSet()
                             rc_data_old->nav_valid);
     }
 
-    // 左[上]为云台水平过洞模式：底盘始终 FOLLOW 大 Yaw，禁用拨轮带来的小陀螺旋转。
-    if (switch_is_up(rc_data[TEMP].rc.switch_left))
+    // 云台水平进入/折叠/退出/大 Yaw 回正期间暂停 FOLLOW 和旋转，只保留平移。
+    // 序列结束后左[上]仍按原逻辑强制 FOLLOW 大 Yaw。
+    if (sentry_follow_disabled)
+    {
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else if (switch_is_up(rc_data[TEMP].rc.switch_left))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
@@ -534,6 +541,7 @@ static void DualBoardCtrlSet()
 #ifdef USE_DUAL_RC
         // 云台报文与 sentry_chassis 相同；适配到本底盘已有控制入口，不改变 SI 速度解算。
         CANCommGet(can_comm_instance);
+        sentry_follow_disabled = sentry_rx->follow_disabled;
         rc_data_old->Rc_vx = sentry_rx->remote.vx_stick;
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
         rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
@@ -589,6 +597,7 @@ static void DualBoardCtrlSet()
         /* 双板链路断开: 遥控与导航数据都不可信, 把导航指令标记为无效
          * (EmergencyHandler 会在此基础上把底盘置 CHASSIS_POWER_OFF, 这里只是不让陈旧值被采用) */
 #ifdef USE_DUAL_RC
+        sentry_follow_disabled = 0U;
         rc_data_old->nav_valid = 0;
 #elif defined(USE_DUAL_RC_NEW)
         rc_data_new->nav_valid = 0;

@@ -12,7 +12,7 @@ typedef struct {
     uint8_t nav_valid;
     uint8_t switch_left;
     uint8_t rc_online;
-    uint8_t reserved;
+    uint8_t follow_disabled;  // 1 = 云台处于大 Yaw/折叠切换过程中，底盘暂停 FOLLOW
 } SentryGimbalToChassis_s;
 #pragma pack()
 

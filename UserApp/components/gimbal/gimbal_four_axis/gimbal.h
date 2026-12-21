@@ -60,7 +60,7 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
 // 当前标定：水平 DOWN_ANGLE，竖直 UP_ANGLE，竖直机械限位 BIG_PITCH_STOP_ANGLE。
 #define UP_ANGLE (0.74f)
-#define DOWN_ANGLE (-0.610933304f)
+#define DOWN_ANGLE (-0.517852783f)
 
 // 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
 #define BIG_PITCH_STOP_ANGLE (0.76f)
