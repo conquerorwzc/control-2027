@@ -224,6 +224,13 @@ static void RemoteControlSet()
                             rc_data_old->nav_valid);
     }
 
+    // 左[上]为云台水平模式：底盘仍可平移/跟随，但锁掉小陀螺旋转。
+    if (switch_is_up(rc_data[TEMP].rc.switch_left) &&
+        chassis_ctrl_cmd->chassis_mode == CHASSIS_ROTATE)
+    {
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+
     *rc_data_last = *rc_data;
 #endif
 }
