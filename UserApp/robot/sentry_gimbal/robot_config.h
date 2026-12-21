@@ -78,6 +78,8 @@
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
 #define REMOTE_PITCH_DIRECTION (+1.0f)
+#define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
+#define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
 
 
 static Shoot_Init_Config_s shoot_init_config = {
@@ -428,12 +430,13 @@ static Gimbal_Init_Config_s gimbal_init_config = {
         {
 
             .flag = 1,
-            .offset_flag = 1,
+            .offset_flag = 1, // 0 = 上电静止标定；1 = 使用下面保存的零偏。
+            .gyro_calibration_ms = 60000U, // 累计有效采样 60 秒，温度越界暂停；仅 offset_flag = 0 时生效。
             .scale = {1.0f, 1.0f, 1.0f},
             .Yaw = 0.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {-0.00168012653f, -0.00310884789f, 0.000464242417f},
+            .GyroOffset = {0.00271281344f, -0.00656881742f, 0.00377997407f},
         },
 #if GRAVITY_CALIB_ENABLE
     // 重力扫频点位示例（确认台架行程后再取消注释）。

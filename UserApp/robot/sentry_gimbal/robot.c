@@ -363,7 +363,8 @@ static void RemoteControlSet(void)
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     // 视觉跟踪与扫头会整体覆盖它，所以这里不需要门控。
-    gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
+    if (fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
+        gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
     // ---- 左[中]折叠到水平；左[下/上]保持竖直。右[上]在待命/手动档才允许扫头 ----
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
@@ -425,7 +426,8 @@ static void RemoteControlSet(void)
     {
         // 手动：折叠完成后俯仰摇杆才生效。
         SweepAbort();
-        if (!fold_mode && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
+        if (!fold_mode && !gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE &&
+            fabsf((float)robot->rc_data[TEMP].rc.rocker_r1) > REMOTE_PITCH_DEADBAND)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
     }
 

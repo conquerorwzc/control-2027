@@ -110,8 +110,9 @@ static Chassis_Init_Config_s chassis_init_config = {
     .imu_init_config = {
         .flag = 1,
         .scale = {1.0f, 1.0f, 1.0f},
-        .offset_flag = 1, // 启用 INS 时沿用启动静止零偏标定 0.198841561
-        .GyroOffset = {0.00253126491,0.000884169654,0.00207896065},
+        .offset_flag = 1, // 0 = 上电静止标定；1 = 使用下面保存的零偏。
+        .gyro_calibration_ms = 60000U, // 累计有效采样 60 秒，温度越界暂停；仅 offset_flag = 0 时生效。
+        .GyroOffset = {0.00498962728,0.00302972482,-0.000230178062},
         .Yaw = 180.0f, .Pitch = 180.0f, .Roll = 0.0f, // 原始 +X 朝后、+Y 朝左、+Z 朝下，校正为底盘系
         .CenterOffset = {0.0f, 0.0f, 0.0f}, // 杆臂由速度观测器适配层补偿，避免重复
     },

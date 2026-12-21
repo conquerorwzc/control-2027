@@ -164,6 +164,44 @@ static void INS_CalibrateGyroForDebug(uint16_t sample_count) {
   }
 }
 
+/* 沿用步兵的温度门控：越界暂停并保留样本，仅累计有效采样时间。 */
+static void INS_CalibrateGyroForDuration(uint32_t duration_ms) {
+  float gyro_sum[3] = {0.0f, 0.0f, 0.0f};
+  uint32_t sample_count = 0;
+  float elapsed_ms = 0.0f;
+  float last_ms = DWT_GetTimeline_ms();
+  uint8_t previous_valid = 0;
+  for (uint8_t i = 0; i < 3; ++i)
+    BMI088.GyroOffset[i] = 0.0f;
+
+  LOGINFO("[INS] gyro calibration: keep IMU stationary, waiting for stable temperature");
+  for (;;) {
+    const uint8_t gyro_valid = BMI088_Read(&BMI088);
+    IMU_Temperature_Ctrl();
+    // 每轮更新时间轴，避免一分钟内 DWT 32 位计数回绕丢失。
+    const float now_ms = DWT_GetTimeline_ms();
+    const float dt_ms = now_ms - last_ms;
+    last_ms = now_ms;
+    DWT_Delay(0.001f);
+    if (!(BMI088.Temperature > 39.0f && BMI088.Temperature < 41.0f) || !gyro_valid) {
+      previous_valid = 0;
+      continue;
+    }
+    // 恢复采样的第一拍不计时，防止把温度越界期间也算进去。
+    if (previous_valid)
+      elapsed_ms += dt_ms;
+    previous_valid = 1;
+    for (uint8_t i = 0; i < 3; ++i)
+      gyro_sum[i] += BMI088.Gyro[i];
+    ++sample_count;
+    if (elapsed_ms >= (float)duration_ms)
+      break;
+  }
+  for (uint8_t i = 0; i < 3; ++i)
+    BMI088.GyroOffset[i] = gyro_sum[i] / (float)sample_count;
+  LOGINFO("[INS] gyro calibration complete; read BMI088.GyroOffset");
+}
+
 INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   if (!INS.init)
     INS.init = 1;
@@ -201,6 +239,9 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
   if (imu_init_config->offset_flag==1) {
     for (uint8_t i=0;i<3;i++)
       BMI088.GyroOffset[i]=imu_init_config->GyroOffset[i];
+  }
+  else if (imu_init_config->gyro_calibration_ms != 0U) {
+    INS_CalibrateGyroForDuration(imu_init_config->gyro_calibration_ms);
   }
   else {
     INS_CalibrateGyroForDebug(5000);

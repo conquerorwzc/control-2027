@@ -89,6 +89,7 @@ typedef struct {
   // Z: 上下偏移 (通常Z轴向心力影响较小，可填0)
   float CenterOffset[3];
   // =================================================
+  uint32_t gyro_calibration_ms; // 在线有效采样时长；温度越界暂停，0 沿用原 5000 次采样。
 } IMU_Init_Config_s;
 
 /**
