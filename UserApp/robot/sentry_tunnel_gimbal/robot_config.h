@@ -247,7 +247,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 2.0f,              // N*m/rad，速度误差积分增益
+                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -257,7 +257,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.7f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.003f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -345,7 +345,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
     // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
     // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
-    .burst_config = {.big_pitch_nm = 1.0f, .small_pitch_nm = 0.025f},
+    .burst_config = {.big_pitch_nm = 1.5f, .small_pitch_nm = 0.025f},
     .vision_ff_config = {
         .vel_ff_yaw = 0.0f,
         .vel_ff_pitch = 0.0f,
