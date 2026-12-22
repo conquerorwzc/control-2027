@@ -18,6 +18,7 @@
 
 #include "bsp_log.h"
 #include "dart_buzzer.h"
+#include "dart_vision.h"
 #include "gimbal.h"
 #include "loader.h"
 #include "main.h"
@@ -90,8 +91,12 @@ static void SafetyUpdate(void) {
 static void RCCommandUpdate(void) {
   RC_ctrl_t* rc = &rc_data[TEMP];
 
-  // 左摇杆水平 -> yaw 角速度(两档一致)
-  GimbalDartSetYawRate(gimbal, StickToNorm(rc->rc.rocker_l_) * dart_robot_init_config.yaw_rate_full_scale_dps);
+  // 左摇杆水平 -> yaw 角速度(两档一致); 视觉在线且报告有目标时由视觉接管, 否则退回遥控
+  float yaw_rate_dps = StickToNorm(rc->rc.rocker_l_) * dart_robot_init_config.yaw_rate_full_scale_dps;
+  if (DartVisionLinked(DART_VISION_LINK_TIMEOUT_MS) && DartVisionHasTarget()) {
+    yaw_rate_dps = DartVisionYawRate();
+  }
+  GimbalDartSetYawRate(gimbal, yaw_rate_dps);
 
   // 右摇杆竖直 -> 扳机丝杆(两档同轴): 正常档 = 射力微调; 调试档 = 点动
   float screw_stick = StickToNorm(rc->rc.rocker_r1);
@@ -226,6 +231,7 @@ void RobotInit(void) {
   CheckConfig();
   robot = (RobotInstance*)zmalloc(sizeof(RobotInstance));
   robot->robot_mode = ROBOT_POWER_ON;
+  DartVisionInit();  // USB CDC 视觉链路: 注册接收回调(两种装配模式都可用)
 
 #if DART_LOADER_ONLY
   // 装配/标定阶段: 只初始化装填舵机 + 遥控器(只接收遥控数据, 其他电机不注册)
@@ -255,6 +261,8 @@ void RobotInit(void) {
 
 void RobotTask(void) {
   if (robot == NULL) return;
+
+  DartVisionTask();  // 视觉 ACK 发送(1kHz 任务上下文)
 
 #if DART_LOADER_ONLY
   if (loader == NULL || auto_load == NULL) return;

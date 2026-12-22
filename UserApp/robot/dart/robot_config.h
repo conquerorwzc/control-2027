@@ -58,6 +58,9 @@
  * 避免同一个常量在多处字面量漂移。 */
 #define DART_TASK_DT_S 0.001f
 
+/* 视觉链路(USB CDC, yaw 角速度帧)超时: 超过该时间没收到合法帧即认为视觉离线, yaw 退回遥控 */
+#define DART_VISION_LINK_TIMEOUT_MS 200
+
 /* ================= 唯一的参数来源 =================
  * 只读常量: 编译进 flash, 不占 RAM; 运行期不会被改写, 看参数直接看这里。 */
 // clang-format off
