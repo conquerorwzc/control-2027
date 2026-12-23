@@ -33,7 +33,7 @@
 #define REMOTE_CHANNEL_MAX 660.0f
 #define REMOTE_DIAL_DEADBAND 20.0f
 #define REMOTE_STICK_DEADBAND 250.0f  // 摇杆死区：中位 ±250 内输出 0，超出部分线性拉伸回满量程
-#define REMOTE_SPEEDMAX 2.0f  //m/s vx/vy 各轴满量程；未对合速度限幅
+#define REMOTE_SPEEDMAX 4.5f  //m/s vx/vy 各轴满量程；未对合速度限幅
 #define REMOTE_ROTATEMAX 5.0f
 
 
@@ -48,7 +48,9 @@
 #define PITCH_MIN_ANGLE -30.0f  // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 
 // 私有宏,自动将编码器转换成角度值
-#define YAW_ALIGN_ANGLE 281.6f // 对齐时的角度,0-360
+// 2026-12-23 实测 follow 对齐时大 Yaw total_angle = 10.9431992 rad（含多圈，约 626.999°）。
+// 云台板只上传 total_angle 归一化后的 0~360° 值，这里取 mod 360° = 266.9991°。
+#define YAW_ALIGN_ANGLE 280.5391093f // 对齐时的角度,0-360（-1.38685417 rad 归一化）
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI)  // pitch水平时电机的角度,0-360
 #define GYRO2GIMBAL_DIR_YAW 1    // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1  // 陀螺仪数据相较于云台的pitch的方向,1为相同,-1为相反

@@ -82,8 +82,8 @@
 #define REMOTE_PITCH_DIRECTION (+1.0f)
 #define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
 #define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
-// 水平过洞模式的大 Yaw 停靠角，相对竖直中位的偏移量，deg。
-#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (52.4585547f)
+// 水平过洞模式的大 Yaw 关节角目标，大 Yaw 电机 total_angle 坐标，rad（约 -128.0561°）。
+#define SENTRY_HORIZONTAL_BIG_YAW_RAD (-2.235f)
 
 
 static Shoot_Init_Config_s shoot_init_config = {
@@ -287,7 +287,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 20.0f,             // N*m/rad，速度误差积分增益
+                            .Ki = 25.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -367,8 +367,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .min_deg = -10.0f,
             .max_deg = 40.0f,
         },
-    // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
-    // 竖直、连发和水平稳定状态使用正常（硬）PID。见上面 motor_config。
+    // 双 Pitch 的"软" PID：折叠/让位切换过程和水平稳定状态（及死区回退）使用；
+    // 竖直、连发稳定状态使用正常（硬）PID。见上面 motor_config。
     .pitch_soft_pid_enable = 1,
     .pitch_soft_speed_PID =
         {

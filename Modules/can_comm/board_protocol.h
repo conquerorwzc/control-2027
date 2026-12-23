@@ -9,7 +9,7 @@
 typedef struct {
     int16_t vx_stick;
     int16_t vy_stick;
-    int16_t wz_stick;
+    int16_t wz_stick;  // 右摇杆水平轴；洞姿态下底盘直接用它旋转，导航档固定为 0
     int16_t dial;
     uint16_t gimbal_yaw_angle;  // 0-360 度
     uint8_t switch_right;

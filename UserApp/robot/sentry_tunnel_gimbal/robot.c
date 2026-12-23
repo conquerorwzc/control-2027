@@ -100,7 +100,6 @@ typedef enum {
 } HorizontalSeq_e;
 static HorizontalSeq_e horizontal_seq = HSEQ_IDLE;
 static float horizontal_return_yaw;
-static float horizontal_park_yaw;
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -111,7 +110,7 @@ static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容�
 static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让位动作的延迟，0 = 完全同时
 static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
 static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
-static const float kHorizontalYawParkTolDeg = 2.0f;      // 水平停靠/恢复到位容差
+static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平停靠/恢复到位容差
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
@@ -260,32 +259,71 @@ static uint8_t BigYawNearDeg(float target_deg)
            kHorizontalYawParkTolDeg;
 }
 
-// 左[上]进入时先转大 Yaw，停靠到位后才允许折叠；离开时先折回竖直，再恢复进入前目标。
-// 水平阶段用当前目标角加相对偏移作为停靠角。
+// 大 Yaw 关节角接近目标（大 Yaw 电机 total_angle，rad）。
+static uint8_t BigYawJointNear(float target_rad)
+{
+    if (robot->gimbal == NULL || robot->gimbal->big_yaw_motor == NULL)
+        return 0;
+    const DMMotorInstance *motor = robot->gimbal->big_yaw_motor;
+    if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return 0;
+    return fabsf((motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
+           kHorizontalYawParkTolDeg;
+}
+
+// 小 Yaw 是否已回到机械中位。
+static uint8_t SmallYawNearCenter(void)
+{
+    if (robot->gimbal == NULL || robot->gimbal->small_yaw_motor == NULL)
+        return 0;
+    const DMMotorInstance *motor = robot->gimbal->small_yaw_motor;
+    if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return 0;
+    return fabsf(Delta_Yaw(robot->gimbal)) <= kHorizontalYawParkTolDeg;
+}
+
+// 大 Yaw 切到关节角闭环时，小 Yaw 仍按世界航向目标闭环。
+// 把世界航向目标取成虚拟 IMU 航向，使小 Yaw 回到机械中位；虚拟 IMU 无效时退回当前头部航向。
+static void CenterSmallYaw(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    if (robot->gimbal == NULL)
+        return;
+    if (robot->gimbal->big_yaw_virtual_imu.valid)
+        gimbal_cmd->yaw = robot->gimbal->big_yaw_virtual_imu.YawTotalAngle;
+    else if (robot->gimbal->gimbal_IMU_data != NULL)
+        gimbal_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+}
+
+// 左[上]进入时先把大小 Yaw 都转到低头目标，两个 Yaw 都到位后才允许折叠；
+// 离开时先折回竖直，再恢复进入前的世界航向目标。
 // 返回本周期传给 UpdateFold 的姿态目标。
 static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd,
                                                         uint8_t fold_mode)
 {
     switch (horizontal_seq) {
     case HSEQ_IDLE:
+        gimbal_cmd->big_yaw_joint_lock = 0;
         if (fold_mode) {
-            // 退出水平后恢复进入前的目标，不使用虚拟 IMU 固定中位。
+            // 退出水平后恢复进入前的世界航向目标。
             horizontal_return_yaw = gimbal_cmd->yaw;
-            horizontal_park_yaw =
-                horizontal_return_yaw + wrap180(SENTRY_HORIZONTAL_YAW_OFFSET_DEG);
-            gimbal_cmd->yaw = horizontal_park_yaw;
+            gimbal_cmd->big_yaw_joint_lock = 1;
+            gimbal_cmd->big_yaw_joint_target_rad = SENTRY_HORIZONTAL_BIG_YAW_RAD;
+            CenterSmallYaw(gimbal_cmd);
             horizontal_seq = HSEQ_YAW_PARK;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
 
     case HSEQ_YAW_PARK:
+        gimbal_cmd->big_yaw_joint_lock = 1;
+        gimbal_cmd->big_yaw_joint_target_rad = SENTRY_HORIZONTAL_BIG_YAW_RAD;
+        CenterSmallYaw(gimbal_cmd);
         if (!fold_mode) {
+            gimbal_cmd->big_yaw_joint_lock = 0;
             horizontal_seq = HSEQ_YAW_RETURN;
             gimbal_cmd->yaw = horizontal_return_yaw;
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
-        gimbal_cmd->yaw = horizontal_park_yaw;
-        if (BigYawNearDeg(horizontal_park_yaw)) {
+        if (BigYawJointNear(SENTRY_HORIZONTAL_BIG_YAW_RAD) && SmallYawNearCenter()) {
             horizontal_seq = HSEQ_FOLD_DOWN;
             return GIMBAL_BIG_PITCH_HORIZONTAL;
         }
@@ -293,13 +331,16 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
 
     case HSEQ_FOLD_DOWN:
         // 水平折叠启动后即使离开左[上]也先折完，再由水平态折回，避免卡在中间姿态。
-        gimbal_cmd->yaw = horizontal_park_yaw;
+        gimbal_cmd->big_yaw_joint_lock = 1;
+        gimbal_cmd->big_yaw_joint_target_rad = SENTRY_HORIZONTAL_BIG_YAW_RAD;
+        CenterSmallYaw(gimbal_cmd);
         if (fold_state == FOLD_IDLE && fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) {
             horizontal_seq = HSEQ_HORIZONTAL;
             return GIMBAL_BIG_PITCH_HORIZONTAL;
         }
         if (fold_state == FOLD_IDLE && fold_pose != GIMBAL_BIG_PITCH_HORIZONTAL) {
             // 折叠超时/取消，停止进入水平并恢复原航向。
+            gimbal_cmd->big_yaw_joint_lock = 0;
             horizontal_seq = HSEQ_YAW_RETURN;
             gimbal_cmd->yaw = horizontal_return_yaw;
             return GIMBAL_BIG_PITCH_VERTICAL;
@@ -307,21 +348,29 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
         return GIMBAL_BIG_PITCH_HORIZONTAL;
 
     case HSEQ_HORIZONTAL:
+        gimbal_cmd->big_yaw_joint_lock = 1;
+        gimbal_cmd->big_yaw_joint_target_rad = SENTRY_HORIZONTAL_BIG_YAW_RAD;
+        CenterSmallYaw(gimbal_cmd);
         if (!fold_mode) {
             horizontal_seq = HSEQ_FOLD_UP;
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
-        // 稳定水平态不改 yaw 目标，保留右摇杆控制。
+        // 稳定水平态大 Yaw 锁关节角；右摇杆水平轴交给底盘控车旋转。
         return GIMBAL_BIG_PITCH_HORIZONTAL;
 
     case HSEQ_FOLD_UP:
+        gimbal_cmd->big_yaw_joint_lock = 1;
+        gimbal_cmd->big_yaw_joint_target_rad = SENTRY_HORIZONTAL_BIG_YAW_RAD;
+        CenterSmallYaw(gimbal_cmd);
         if (fold_state == FOLD_IDLE && fold_pose == GIMBAL_BIG_PITCH_VERTICAL) {
+            gimbal_cmd->big_yaw_joint_lock = 0;
             horizontal_seq = HSEQ_YAW_RETURN;
             gimbal_cmd->yaw = horizontal_return_yaw;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
 
     case HSEQ_YAW_RETURN:
+        gimbal_cmd->big_yaw_joint_lock = 0;
         gimbal_cmd->yaw = horizontal_return_yaw;
         if (BigYawNearDeg(horizontal_return_yaw)) {
             horizontal_seq = HSEQ_IDLE;
@@ -329,6 +378,7 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
         return GIMBAL_BIG_PITCH_VERTICAL;
 
     default:
+        gimbal_cmd->big_yaw_joint_lock = 0;
         horizontal_seq = HSEQ_IDLE;
         return GIMBAL_BIG_PITCH_VERTICAL;
     }
@@ -423,7 +473,9 @@ static void RemoteControlSet(void)
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
-    gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；稳定状态会切硬 PID
+    gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
+    gimbal_cmd->big_yaw_joint_lock = 0;
+    gimbal_cmd->big_yaw_joint_target_rad = 0.0f;
     // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
     gimbal_cmd->yaw_vel_ff = 0.0f;
     gimbal_cmd->pitch_vel_ff = 0.0f;
@@ -502,7 +554,7 @@ static void RemoteControlSet(void)
     const uint8_t nav_only = switch_is_mid(left);
 
     // 左[中]为导航模式，左[上]为水平折叠模式；两档都不启动摩擦轮和拨弹。
-    // 左[下]为待命。拨轮仍由 BoardCommSend() 下发给底盘选跟随/小陀螺。
+    // 左[下]为待命。右摇杆水平轴（导航档除外）和拨轮仍由 BoardCommSend() 下发给底盘。
     if (fold_mode || nav_only)
     {
         shoot_cmd->shoot_mode = SHOOT_OFF;
@@ -536,7 +588,7 @@ static void RemoteControlSet(void)
     robot->robot_mode = ROBOT_POWER_ON;
     gimbal_cmd->gimbal_mode = GIMBAL_ON;
 
-    // 进入/退出水平过洞的顺序控制；水平稳定态仍允许右摇杆改大 Yaw。
+    // 进入/退出水平过洞的顺序控制；水平档大 Yaw 锁电机关节角，稳定后由底盘用右摇杆水平轴控车旋转。
     const Gimbal_Big_Pitch_Pose_e requested_fold_pose =
         fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL : GIMBAL_BIG_PITCH_VERTICAL;
     const Gimbal_Big_Pitch_Pose_e horizontal_fold_want =
@@ -548,12 +600,14 @@ static void RemoteControlSet(void)
         horizontal_seq_yaw_locked || (fold_state != FOLD_IDLE) ||
         (fold_pose != requested_fold_pose);
     const uint8_t gimbal_pitch_remote_locked =
-        (horizontal_seq != HSEQ_IDLE) || fold_mode ||
+        nav_only || (horizontal_seq != HSEQ_IDLE) || fold_mode ||
         (fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) || (fold_state != FOLD_IDLE);
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     // 视觉跟踪与扫头会整体覆盖它；水平进入/折叠/恢复期间禁止大 Yaw 遥控。
-    if (!gimbal_yaw_remote_locked &&
+    // 左[中]导航屏蔽右摇杆输入；左[上]洞姿态把水平轴交给底盘直接控车旋转，不再改云台 Yaw。
+    const uint8_t right_stick_yaw_ignored = nav_only || fold_mode;
+    if (!gimbal_yaw_remote_locked && !right_stick_yaw_ignored &&
         fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
         gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
@@ -644,7 +698,10 @@ static void RemoteControlSet(void)
     // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直、连发和水平稳定状态都用硬 PID。
     // 大 Pitch 在竖直/连发期间由云台内部切到纯力矩顶限位（两个状态共用一套逻辑）；
     // 若实测超出竖直/连发位置死区，云台会锁存强制切回软 PID（这里的 0 不再生效）。
-    gimbal_cmd->pitch_soft_pid = gimbal_cmd->pitch_hold_active ? 1 : 0;
+    // 折叠/让位切换过程用软 PID；稳定水平（低头到位）也保持软 PID。
+    // 竖直稳定态仍切回硬 PID；大 Pitch 竖直/连发超出位置死区时，云台内部会锁存切回软 PID。
+    gimbal_cmd->pitch_soft_pid =
+        (gimbal_cmd->pitch_hold_active || fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) ? 1 : 0;
 }
 
 static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid)
@@ -711,10 +768,9 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
 
-    // 右摇杆只驱动云台 yaw，不再给底盘下发 wz：原实现是
-    //   transmit_data.value = (int16_t)rc->rc.rocker_r_;
-    // 这里显式写 0，而不是靠缓冲区初始值，避免以后有人复用 tx_buff 时出问题。
-    transmit_data.value = 0;
+    // 左[中]导航屏蔽右摇杆，不把水平轴下发给底盘；左[上]洞姿态下底盘用它直接控车旋转；
+    // 左[下]仍由云台自己用于 Yaw，底盘不会采用这个字段。
+    transmit_data.value = switch_is_mid(rc->rc.switch_left) ? 0 : (int16_t)rc->rc.rocker_r_;
     board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];
 

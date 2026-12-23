@@ -73,7 +73,7 @@ uint8_t has_non_zero_data(const Vision_Receive_s *data)
  *         以云台指向为 0 基准, 底盘车头相对它偏了多少度, 偏左(逆时针)为正
  * @note   推导: 原代码 offset_angle = -(ecd - YAW_ALIGN_ANGLE) 表示"云台相对底盘, 逆时针为正";
  *         "底盘相对云台"就是它的相反数, 即 +(ecd - YAW_ALIGN_ANGLE)。
- *         对齐位置由 YAW_CHASSIS_ALIGN_ECD 定义(云台与底盘同向)。
+ *         对齐位置由 YAW_ALIGN_ANGLE 定义(云台与底盘同向)。
  */
 #ifndef USE_LOCAL_RC
 static float ChassisToGimbalYaw(float yaw_ecd_angle)
@@ -209,7 +209,7 @@ static void RemoteControlSet()
         robot->control_mode = MANUAL_MODE;
     }
 
-    // 摇杆直接生成 m/s 目标，各轴满量程 2 m/s。
+    // 摇杆直接生成 m/s 目标，各轴满量程 REMOTE_SPEEDMAX。
     if (robot->control_mode == MANUAL_MODE) // 手动控制，遥控器控制量
     {
         chassis_ctrl_cmd->vx = RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l1,
@@ -222,42 +222,25 @@ static void RemoteControlSet()
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
     {
+        // 导航档完全采用导航指令，右摇杆在云台侧和底盘侧都屏蔽。
         NavigatorControlSet(rc_data_old->nav_vx, rc_data_old->nav_vy, rc_data_old->nav_wz,
                             rc_data_old->nav_valid);
     }
 
-    // 云台水平切换过渡态暂停 FOLLOW 和旋转，只保留平移；稳定水平态恢复 FOLLOW，
-    // 但以进入水平时的相对角作为新的跟随参考，避免一开启 follow 就追着原零位转。
-    static uint8_t horizontal_follow_target_valid;
-    static float horizontal_follow_target_angle;
+    // 左[上]洞姿态用右摇杆水平轴直接控车旋转（云台侧该档不再用它改 Yaw）。
+    // 导航档不进入这个分支，右摇杆输入不会叠加到导航指令上。
+    // 水平切换的过渡态暂停旋转，只保留平移。
     chassis_ctrl_cmd->follow_target_angle = 0.0f;
     if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED)
     {
-        horizontal_follow_target_valid = 0U;
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = 0.0f;
     }
-    else if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL)
+    else if ((sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL) ||
+             switch_is_up(rc_data[TEMP].rc.switch_left))
     {
-        if (!horizontal_follow_target_valid)
-        {
-            horizontal_follow_target_angle = chassis_ctrl_cmd->offset_angle;
-            horizontal_follow_target_valid = 1U;
-        }
-        chassis_ctrl_cmd->follow_target_angle = horizontal_follow_target_angle;
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
-        chassis_ctrl_cmd->wz = 0.0f;
-    }
-    else if (switch_is_up(rc_data[TEMP].rc.switch_left))
-    {
-        // 旧模式或未收到水平状态标志时保持原行为：左[上]强制跟随大 Yaw。
-        horizontal_follow_target_valid = 0U;
-        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
-        chassis_ctrl_cmd->wz = 0.0f;
-    }
-    else
-    {
-        horizontal_follow_target_valid = 0U;
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     }
 
     *rc_data_last = *rc_data;
@@ -568,8 +551,9 @@ static void DualBoardCtrlSet()
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
         rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
         rc_data_old->Spin_speed = sentry_rx->remote.dial;
-        // 水平过洞档由大 Yaw 单独改变枪口方向，小 Yaw 在云台侧保持中位，
-        // 因此底盘 FOLLOW 只跟随大 Yaw。竖直档继续使用大小 Yaw 的合成朝向。
+        // 水平过洞档由大 Yaw 单独改变枪口方向，小 Yaw 在云台侧保持中位；
+        // 平移坐标换算只用大 Yaw，稳定水平态的车体旋转由右摇杆直接给出，不再 FOLLOW。
+        // 竖直档继续使用大小 Yaw 的合成朝向。
         const float big_yaw_angle = (float)sentry_rx->remote.gimbal_yaw_angle;
         const float small_yaw_delta = (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
         rc_data_old->Yaw_motor_angle = switch_is_up(sentry_rx->switch_left)
