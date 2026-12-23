@@ -198,9 +198,12 @@ static void RemoteControlSet()
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_frame_cmd = 1;
     }
-    // 左[中]: 导航模式(速度指令来自导航小电脑); 左[下]: 手动。
-    // 左[上]由云台用于低头过洞，底盘仍按手动摇杆处理，不能沿用导航速度。
+    // 左[中]/[上]: 导航模式(速度指令来自导航小电脑); 左[下]: 手动。
+#if SENTRY_RC_MODE
+    if (switch_is_mid(rc_data[TEMP].rc.switch_left) || switch_is_up(rc_data[TEMP].rc.switch_left))
+#else
     if (switch_is_mid(rc_data[TEMP].rc.switch_left))
+#endif
     {
         robot->control_mode = NAVIGATOR_MODE;
     }
@@ -236,12 +239,25 @@ static void RemoteControlSet()
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = 0.0f;
     }
-    else if ((sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL) ||
-             switch_is_up(rc_data[TEMP].rc.switch_left))
+    else if ((sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL)
+#if !SENTRY_RC_MODE
+             || switch_is_up(rc_data[TEMP].rc.switch_left)
+#endif
+             )
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     }
+
+#if SENTRY_RC_MODE
+    // 左[中]/[上]为导航时：右[上]扫头/不允许 follow；右[中]扫头结束恢复云台 follow。
+    if (robot->control_mode == NAVIGATOR_MODE &&
+        switch_is_mid(rc_data[TEMP].rc.switch_right))
+    {
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+#endif
 
     *rc_data_last = *rc_data;
 #endif
