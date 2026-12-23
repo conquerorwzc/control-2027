@@ -83,7 +83,7 @@
 #define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
 #define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
 // 水平过洞模式的大 Yaw 停靠角，相对竖直中位的偏移量，deg。
-#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (42.0363359f)
+#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (52.4585547f)
 
 
 static Shoot_Init_Config_s shoot_init_config = {
@@ -109,7 +109,10 @@ static Shoot_Init_Config_s shoot_init_config = {
     // 原 7.7139 比实测早 0.200 rad（11.46°），阶段一第三次数据按 7.9139 折叠后峰位在 φ≈+12~16°、
     // 泄力点在 18~20°；旧连发曲线（峰 +6.3°）和单发曲线均按旧锚点拟合，需按新数据重拟。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.9139f, // 手转实测接触角，相位零点；改锚点会整体旋转前馈曲线。
+    // 2026-12-23 手转三次接触角：5.51823473 / 5.53692675 / 5.51823473 rad；
+    // 圆周平均 5.52446532 rad（mod 30° 约 16.529°）；相位零点。
+    // 与上一轮相位差约 -0.41°；三次读数极差约 1.07°，建议继续复测确认。
+    .loader_contact_angle = 5.524465f,
     .loader_burst_pid = {
 #ifdef SHOOT_LOADER_CALIB_SLOW
         // 慢速扫相位：分段 FF 已把工作点拉到负载附近，PI 只补余量；
