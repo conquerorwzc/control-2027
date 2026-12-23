@@ -249,8 +249,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
+                            .Kp = 0.55f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Ki = 1.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -434,7 +434,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             // 旧模型（GRAVITY_FF_MODEL=0）参数，保留用于 A/B 回归。
             // 按新机械重新测量的零位更新，scale 暂沿用旧模型系数。
             .big_pitch_scale_nm = 1.46f,    // N*m，大轴近端重力矩系数，不含小轴末端偏心项
-            .small_pitch_scale_nm = -0.40f, // N*m，末端偏心重力矩系数，同时计入大 Pitch
+            .small_pitch_scale_nm = -0.43f, // N*m，末端偏心重力矩系数，同时计入大 Pitch
             .big_pitch_zero_rad = -0.70f,   // rad，两轴连线水平时的大轴反馈角
             .small_pitch_zero_rad = 0.11f,  // rad，大轴处于上述零位时末端重心方向水平的小轴反馈角
             .big_pitch_direction = 1.0f,   // 无量纲，正向直连为 1，反向直连为 -1
@@ -450,7 +450,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = 0.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {0.00271281344f, -0.00656881742f, 0.00377997407f},
+            .GyroOffset = {0.00283245253f, -0.00407282868f, 0.00320577482f},
         },
 #if GRAVITY_CALIB_ENABLE
     // 重力扫频点位示例（确认台架行程后再取消注释）。
