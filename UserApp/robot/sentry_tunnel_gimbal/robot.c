@@ -27,6 +27,8 @@ CANCommInstance *can_comm_instance = NULL;
 CANCommInstance *angle_comm_instance = NULL;
 // 底盘 -> 云台 的反向报文，CANCommGet() 拿到后一直有效。
 static const ChassisToGimbal_s *chassis_rx = NULL;
+static uint32_t last_chassis_feedback_ms;
+static uint8_t chassis_feedback_received;
 static Int16ToBytes transmit_data;
 static SentryGimbalToChassis_s send_data;
 // 导航反馈缓冲由本板持有，navigator_send() 只在 UART DMA 空闲时读取它。
@@ -676,8 +678,20 @@ static void FillNavSpeedFeedback(void)
 
 static void FillNavAttitude(void)
 {
-    // 洞哨当前没有与底盘共用的导航 yaw 零位标定，先保持协议字段为 0。
     nav_send_data.yaw = 0.0f;
+    if (chassis_rx != NULL && can_comm_instance != NULL)
+    {
+        // 角度和有效位来自同一包；与自转补偿共用整包到达时间，不依赖速度观测器有效位。
+        taskENTER_CRITICAL();
+        if (CANCommHasReceived(can_comm_instance) && CANCommIsOnline(can_comm_instance) &&
+            chassis_feedback_received &&
+            (uint32_t)(HAL_GetTick() - last_chassis_feedback_ms) <= CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS &&
+            chassis_rx->chassis_yaw_valid == 1U &&
+            chassis_rx->chassis_to_gimbal_yaw_x100 >= -18000 &&
+            chassis_rx->chassis_to_gimbal_yaw_x100 <= 18000)
+            nav_send_data.yaw = (float)chassis_rx->chassis_to_gimbal_yaw_x100 * 0.01f;
+        taskEXIT_CRITICAL();
+    }
     nav_send_data.gimbal_gyro_wz = 0.0f;
     if (robot->gimbal == NULL)
         return;
@@ -847,8 +861,6 @@ void RobotInit(void)
 
 static void UpdateChassisSpinFeedback(void)
 {
-    static uint32_t last_feedback_ms;
-    static uint8_t feedback_received;
     const uint32_t now_ms = HAL_GetTick();
     Gimbal_Ctrl_Cmd_s *cmd = &robot->gimbal->gimbal_ctrl_cmd;
     cmd->chassis_rotate_wz = 0.0f;
@@ -863,12 +875,12 @@ static void UpdateChassisSpinFeedback(void)
     if (can_comm_instance->update_flag)
     {
         CANCommGet(can_comm_instance); // 消费新包标志；其他接收者仍使用原有稳定缓冲区指针。
-        last_feedback_ms = now_ms;
-        feedback_received = 1;
+        last_chassis_feedback_ms = now_ms;
+        chassis_feedback_received = 1;
     }
     valid = CANCommHasReceived(can_comm_instance) && CANCommIsOnline(can_comm_instance) &&
-            chassis_rx->chassis_speed_valid == 1u && feedback_received &&
-            (uint32_t)(now_ms - last_feedback_ms) <= CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS;
+            chassis_rx->chassis_speed_valid == 1u && chassis_feedback_received &&
+            (uint32_t)(now_ms - last_chassis_feedback_ms) <= CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS;
     wz_mrad_s = chassis_rx->chassis_wz_mrad_s;
     taskEXIT_CRITICAL();
     if (!valid)
