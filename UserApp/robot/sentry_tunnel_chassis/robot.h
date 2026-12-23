@@ -23,7 +23,7 @@ typedef enum {
   NAVIGATOR_MODE,    // 自动控制
 } Control_Mode_e;
 
-// 线上接收使用 SentryGimbalToChassis_s（40 字节），回传使用 ChassisToGimbal_s（24 字节）。
+// 线上接收使用 SentryGimbalToChassis_s（45 字节），回传使用 ChassisToGimbal_s（24 字节）。
 // 以下 Send_Data_* 仅作为 robot.c 内部控制输入的适配格式。
 #pragma pack(1)
 
@@ -42,6 +42,8 @@ typedef struct {
   float nav_vy;    // m/s
   float nav_wz;    // rad/s
   uint8_t nav_valid;  // 1: 500ms 看门狗内收到过有效帧; 0: 导航离线, 底盘按零速处理
+  uint8_t passage_flag;  // 0=普通/释放，1=增量对齐，2=保持航向
+  float passage_yaw_delta;  // flag=1 时的剩余有符号角差，rad
 } Send_Data_RC;
 #elifdef USE_DUAL_RC_NEW
 typedef struct {
@@ -57,16 +59,18 @@ typedef struct {
   float nav_vy;
   float nav_wz;
   uint8_t nav_valid;
+  uint8_t passage_flag;
+  float passage_yaw_delta;
 } Send_Data_RC_NEW;
 #endif
 #pragma pack()
 
 /* 内部适配格式长度检查；不作为 sentry_tunnel_gimbal 的线上载荷。 */
 #ifdef USE_DUAL_RC
-_Static_assert(sizeof(Send_Data_RC) == 29, "上行包(云台->底盘)必须为 29 字节");
+_Static_assert(sizeof(Send_Data_RC) == 34, "内部导航适配包必须为 34 字节");
 #define Send_Data_Up                                    Send_Data_RC
 #elifdef USE_DUAL_RC_NEW
-_Static_assert(sizeof(Send_Data_RC_NEW) == 30, "上行包(云台->底盘)必须为 30 字节");
+_Static_assert(sizeof(Send_Data_RC_NEW) == 35, "内部导航适配包必须为 35 字节");
 #define Send_Data_Up                                    Send_Data_RC_NEW
 #endif
 
@@ -83,7 +87,7 @@ typedef struct {
   referee_info_t* referee_data;     // 用于获取裁判系统的数据
   Vision_Receive_s* vision_recv_data;
   // 导航小电脑接在云台板 UART7, 底盘板不再直接持有导航串口实例;
-  // 导航速度指令经 CAN1 0x210 的 nav_vx/nav_vy/nav_wz/nav_valid 字段获取。
+  // 导航速度和过洞字段经 CAN1 0x210 转发获取。
   SuperCapInstance* super_cap;
   ChassisInstance* chassis;
   GimbalInstance* gimbal;

@@ -2,7 +2,7 @@
  * @file    navigator.c
  * @brief   下位机侧导航通信协议实现 (SRM 校内赛导航通信协议 V1.0.0)
  * @note    串口: 由 navigator_init() 传入，115200 8N1, 无流控; 全部小端
- *          上 -> 下: 19 字节速度指令帧(无 cmd_id)
+ *          上 -> 下: 24 字节速度与过洞指令帧(无 cmd_id)
  *          下 -> 上: 9+data_length 字节反馈帧(有 cmd_id: 0x0001 / 0x000B / 0x0010)
  */
 #include "navigator.h"
@@ -12,6 +12,8 @@
 #include "crc_func.h"
 #include "daemon.h"
 #include "referee.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 /* 模块运行时数据 */
 static navigator_recv_t recv_data;
@@ -119,7 +121,7 @@ void navigator_send(UART_HandleTypeDef *instance, referee_info_t *referee_data, 
     robot_status.power_management_shooter_output = referee_data->GameRobotState.power_management_shooter_output;
     NavigatorTransmit(NAV_CMD_ID_ROBOT_STATUS, (const uint8_t *)&robot_status, sizeof(robot_status), tx_buffer[1]);
   } else {
-    /* cmd_id = 0x0010 机器人速度与角速度, 数据段 20 字节 */
+    /* cmd_id = 0x0010 机器人速度与过洞动作状态，数据段 21 字节 */
     navigator_send_t speed = *robot_speed  ; /* 假设 referee_info_t 中包含 navigator_send_t 类型的 Speed */
     NavigatorTransmit(NAV_CMD_ID_ROBOT_SPEED, (const uint8_t *)&speed, sizeof(speed), tx_buffer[2]);
   }
@@ -132,10 +134,10 @@ void navigator_send(UART_HandleTypeDef *instance, referee_info_t *referee_data, 
 /**
  * @brief 解析一帧 上->下 速度指令帧
  * @param frame 指向帧起点(SOF), 调用者保证可读 NAV_CMD_FRAME_LEN 字节
- * @param cmd   输出: 校验通过时写入 12 字节数据段(vx/vy/wz)
+ * @param cmd   输出: 校验通过时写入 17 字节数据段(vx/vy/wz/过洞字段)
  * @param seq   输出: 帧流水号, 可为 NULL
  * @return 1: 校验全部通过; 0: 该位置不是合法帧(调用者应滑动 1 字节重新同步)
- * @note   data_length 必须为 12, 长度不符的帧整帧丢弃, 即使 CRC 全对也不写入控制量
+ * @note   data_length 必须为 17, 长度不符的帧整帧丢弃, 即使 CRC 全对也不写入控制量
  */
 static uint8_t NavigatorParseCmdFrame(const uint8_t *frame, robot_cmd_t *cmd, uint8_t *seq) {
   /* 1. 帧头 CRC8, 覆盖偏移 0-3, 初值 0xFF */
@@ -143,7 +145,7 @@ static uint8_t NavigatorParseCmdFrame(const uint8_t *frame, robot_cmd_t *cmd, ui
     return 0;
   }
 
-  /* 2. 数据段长度必须为 12 */
+  /* 2. 数据段长度必须为 17 */
   uint16_t data_length = (uint16_t)(frame[1] | (frame[2] << 8));
   if (data_length != NAV_CMD_DATA_LEN) {
     return 0;
@@ -219,17 +221,30 @@ uint8_t NavigatorGetCmd(robot_cmd_t *cmd) {
     return 0;
   }
 
-  /* 看门狗: 超过 NAV_CMD_TIMEOUT_MS 没有收到有效帧则判定上位机离线
-   * data_valid 保证上电后、收到第一帧之前不会误判为有效 */
+  /* UART 中断更新整包，在短临界区内取一致快照。 */
+  taskENTER_CRITICAL();
   uint8_t valid = (uint8_t)(((uint32_t)(HAL_GetTick() - recv_data.last_update_ms) <= NAV_CMD_TIMEOUT_MS) &&
                             (recv_data.data_valid != 0));
   recv_data.data_valid = valid;
+  if (valid) {
+    *cmd = recv_data.robot_cmd;
+  }
+  taskEXIT_CRITICAL();
 
   if (valid) {
-    *cmd = recv_data.robot_cmd; /* 采用最后一次有效指令 */
-  } else {
-    memset(cmd, 0, sizeof(robot_cmd_t)); /* 超时: 速度归零 */
+    /* 位模式校验可保留在 Release 的 -Ofast 下，避免 NaN 进入动作/PID。 */
+    const float values[] = {cmd->speed_vector.vx, cmd->speed_vector.vy, cmd->speed_vector.wz, cmd->yaw_delta};
+    for (unsigned int i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+      uint32_t bits;
+      memcpy(&bits, &values[i], sizeof(bits));
+      if ((bits & 0x7f800000U) == 0x7f800000U)
+        valid = 0;
+    }
+    if (cmd->passage_flag > NAV_PASSAGE_HOLD || cmd->yaw_delta < -3.141593f || cmd->yaw_delta > 3.141593f)
+      valid = 0;
   }
+  if (!valid)
+    memset(cmd, 0, sizeof(*cmd));
 
   return valid;
 }
@@ -295,13 +310,19 @@ navigator_recv_t *navigator_init(UART_HandleTypeDef *usart_handle) {
 void NavigatorSelfTest(void) {
   static const uint8_t kCrcSeed[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
 
-  /* 文档 §5.1: 上->下 三条参考帧 */
-  static const uint8_t kRefVx1[NAV_CMD_FRAME_LEN] = {0xA5, 0x0C, 0x00, 0x01, 0x26, 0x00, 0x00, 0x80, 0x3F, 0x00,
-                                                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6B, 0xA3};
-  static const uint8_t kRefStop[NAV_CMD_FRAME_LEN] = {0xA5, 0x0C, 0x00, 0x01, 0x26, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x9F};
-  static const uint8_t kRefVx1VyNeg1Wz3[NAV_CMD_FRAME_LEN] = {0xA5, 0x0C, 0x00, 0x01, 0x26, 0x00, 0x00, 0x80, 0x3F,
-                                                              0x00, 0x00, 0x80, 0xBF, 0x00, 0x00, 0x40, 0x40, 0xD3, 0x96};
+  /* 上->下协议参考帧，数据段为 vx/vy/wz/passage_flag/yaw_delta。 */
+  static const uint8_t kRefVx1[NAV_CMD_FRAME_LEN] = {
+    0xA5, 0x11, 0x00, 0x01, 0x7C, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE1, 0x64};
+  static const uint8_t kRefStop[NAV_CMD_FRAME_LEN] = {
+    0xA5, 0x11, 0x00, 0x01, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0xB7};
+  static const uint8_t kRefAlign[NAV_CMD_FRAME_LEN] = {
+    0xA5, 0x11, 0x00, 0x01, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3F, 0x28, 0x75};
+  static const uint8_t kRefHold[NAV_CMD_FRAME_LEN] = {
+    0xA5, 0x11, 0x00, 0x01, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x90, 0xA1};
   /* 文档 §4.3: 下->上 0x0001 参考帧 */
   static const uint8_t kRefGameStatus[20] = {0xA5, 0x0B, 0x00, 0x01, 0x5C, 0x01, 0x00, 0xAA, 0x2C, 0x01,
                                              0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xEF, 0x74};
@@ -315,26 +336,31 @@ void NavigatorSelfTest(void) {
   NAV_SELFTEST_CHECK(get_CRC8_check_sum((unsigned char *)kCrcSeed, 9, PROTOCOL_CRC8_INIT) == 0x0B, "crc8 self-check");
   NAV_SELFTEST_CHECK(get_CRC16_check_sum((uint8_t *)kCrcSeed, 9, PROTOCOL_CRC16_INIT) == 0x6F91, "crc16 self-check");
 
-  /* 3. 逐字节解析 §5.1 参考帧 */
+  /* 3. 逐字节解析普通指令参考帧 */
   memset(&cmd, 0, sizeof(cmd));
   NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(kRefVx1, &cmd, &seq) == 1, "parse vx=1,vy=0,wz=0");
   NAV_SELFTEST_CHECK(cmd.speed_vector.vx == 1.0f && cmd.speed_vector.vy == 0.0f && cmd.speed_vector.wz == 0.0f,
                      "vx=1,vy=0,wz=0 values");
   NAV_SELFTEST_CHECK(seq == 0x01, "seq of reference frame");
+  NAV_SELFTEST_CHECK(cmd.passage_flag == NAV_PASSAGE_NORMAL && cmd.yaw_delta == 0.0f,
+                     "normal passage fields");
 
   memset(&cmd, 0xFF, sizeof(cmd));
   NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(kRefStop, &cmd, &seq) == 1, "parse stop frame");
   NAV_SELFTEST_CHECK(cmd.speed_vector.vx == 0.0f && cmd.speed_vector.vy == 0.0f && cmd.speed_vector.wz == 0.0f,
                      "stop frame values");
 
-  NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(kRefVx1VyNeg1Wz3, &cmd, &seq) == 1, "parse vx=1,vy=-1,wz=3");
-  NAV_SELFTEST_CHECK(cmd.speed_vector.vx == 1.0f && cmd.speed_vector.vy == -1.0f && cmd.speed_vector.wz == 3.0f,
-                     "vx=1,vy=-1,wz=3 values");
+  NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(kRefAlign, &cmd, &seq) == 1, "parse passage align");
+  NAV_SELFTEST_CHECK(cmd.passage_flag == NAV_PASSAGE_ALIGN && cmd.yaw_delta == 0.5f,
+                     "align flag and yaw delta values");
+  NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(kRefHold, &cmd, &seq) == 1, "parse passage hold");
+  NAV_SELFTEST_CHECK(cmd.passage_flag == NAV_PASSAGE_HOLD && cmd.yaw_delta == 0.0f,
+                     "hold flag and zero yaw delta values");
 
-  /* 5. data_length != 12: 整帧丢弃 */
+  /* data_length != 17: 整帧丢弃 */
   memcpy(frame, kRefVx1, NAV_CMD_FRAME_LEN);
-  frame[1] = 0x0D;
-  NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(frame, &cmd, &seq) == 0, "reject data_length != 12");
+  frame[1] = 0x10;
+  NAV_SELFTEST_CHECK(NavigatorParseCmdFrame(frame, &cmd, &seq) == 0, "reject data_length != 17");
 
   /* CRC16 出错: 整帧丢弃 */
   memcpy(frame, kRefVx1, NAV_CMD_FRAME_LEN);

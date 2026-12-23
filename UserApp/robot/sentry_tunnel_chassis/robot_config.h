@@ -194,7 +194,7 @@ static SuperCap_Init_Config_s super_cap_config = {
 static CANComm_Init_Config_s comm_config = {
   // 长度必须与对端(gimbal)的 send/recv_data_len 一一对应, 用 sizeof 直接绑定结构体
 #ifdef USE_DUAL_RC
-  .recv_data_len = sizeof(SentryGimbalToChassis_s), // 与 sentry_tunnel_gimbal 的 40 字节报文一致
+  .recv_data_len = sizeof(SentryGimbalToChassis_s), // 与 sentry_tunnel_gimbal 的 45 字节报文一致
 #else
   .recv_data_len = (uint8_t)sizeof(Send_Data_Up),
 #endif
