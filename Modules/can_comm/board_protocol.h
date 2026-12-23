@@ -37,7 +37,9 @@ typedef struct {
     int16_t chassis_wz_mrad_s; // [18..19] 融合角速度 wz，mrad/s
     uint8_t chassis_speed_valid; // [20] 1: 观测反馈有效，0: 无效或数据过期
     int16_t chassis_to_gimbal_yaw_x100; // [21..22] 底盘相对云台偏角，0.01°，逆时针为正
-    uint8_t chassis_yaw_valid;         // [23] 1: 相对角有效；0: 未收到角度或双板离线
+    uint8_t chassis_yaw_valid : 1;     // [23] bit0，相对角有效
+    uint8_t passage_flag : 2;          // bit1..2，0 空闲，1 对齐中，2 航向到位
+    uint8_t reserved_status : 5;
 } ChassisToGimbal_s;
 
 /* 云台 -> 底盘 的角度高速报文：独立 CAN ID，只带"头部相对底盘"的两个角度量，

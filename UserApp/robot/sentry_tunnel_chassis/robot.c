@@ -19,6 +19,7 @@ static RobotInstance *robot;
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
 static uint8_t nav_cmd_valid;
+static uint8_t passage_active;
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
 static Shoot_Ctrl_Cmd_s *shoot_ctrl_cmd;
 static Vision_Receive_s *vision_recv_data;
@@ -27,6 +28,8 @@ static Vision_Receive_s *vision_recv_data;
 #ifndef USE_LOCAL_RC
 static Send_Data_RC *rc_data_old;
 static const SentryGimbalToChassis_s *sentry_rx;
+static SentryGimbalToChassis_s sentry_snapshot;
+static uint32_t passage_last_can_ms;
 static uint8_t sentry_follow_flags;
 #endif
 static RC_ctrl_t *rc_data;
@@ -369,6 +372,56 @@ static void EmergencyHandler()
 #endif
 }
 
+#if defined(USE_DUAL_RC) && !defined(USE_LOCAL_RC)
+// 复用 CHASSIS_HOLD 的航向 PID。yaw_delta 是新导航帧的剩余误差，同帧只更新一次目标。
+static void PassageControlSet(void)
+{
+    static uint8_t last_nav_seq;
+    static uint8_t last_passage_flag;
+    chassis_tx.passage_flag = NAV_PASSAGE_IDLE;
+    const uint8_t flag = rc_data_old->passage_flag;
+    const float delta = rc_data_old->passage_yaw_delta;
+    const INS_t *imu = robot->chassis->chassis_IMU;
+    if (robot->control_mode != NAVIGATOR_MODE || !nav_cmd_valid ||
+        chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
+        flag == NAV_PASSAGE_NORMAL)
+    {
+        passage_active = 0;
+        return;
+    }
+
+    if (flag > NAV_PASSAGE_HOLD || !NavValueValid(delta) || fabsf(delta) > 3.141593f ||
+        (uint32_t)(HAL_GetTick() - passage_last_can_ms) > 100U ||
+        imu == NULL || !imu->init || !NavValueValid(imu->YawTotalAngle) || !NavValueValid(imu->Gyro[2]))
+    {
+        passage_active = 0;
+        chassis_ctrl_cmd->vx = chassis_ctrl_cmd->vy = chassis_ctrl_cmd->wz = 0.0f;
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        return;
+    }
+
+    const uint8_t nav_seq = sentry_rx->remote.reserved[0];
+    if (!passage_active || (flag == NAV_PASSAGE_ALIGN && nav_seq != last_nav_seq) ||
+        (flag == NAV_PASSAGE_HOLD && last_passage_flag != NAV_PASSAGE_HOLD))
+    {
+        // 进入 HOLD 锁住当前航向，超时保姿不会继续追逐先前尚未完成的转角。
+        chassis_ctrl_cmd->yaw_hold_ref = imu->YawTotalAngle +
+            (flag == NAV_PASSAGE_ALIGN ? delta * RAD_2_DEGREE : 0.0f);
+        if (!passage_active)
+            PIDClear(&robot->chassis->yaw_hold_pid);
+    }
+    last_nav_seq = nav_seq;
+    last_passage_flag = flag;
+    passage_active = 1;
+    chassis_ctrl_cmd->wz = 0.0f;
+    chassis_ctrl_cmd->chassis_mode = CHASSIS_HOLD;
+    // 采用现有 FOLLOW 的 2°死区与通用航向保持的 0.1 rad/s 静止门限。
+    const float error_deg = chassis_ctrl_cmd->yaw_hold_ref - imu->YawTotalAngle;
+    chassis_tx.passage_flag = fabsf(error_deg) <= 2.0f && fabsf(imu->Gyro[2]) < 0.1f
+                                 ? NAV_PASSAGE_ALIGNED : NAV_PASSAGE_BUSY;
+}
+#endif
+
 #ifndef DISABLE_YAW_HOLD
 // 手动与导航共用：旋转指令进入死区后，等待实测角速度稳定再锁定当前航向。
 static void YawHoldControlSet()
@@ -563,7 +616,12 @@ static void DualBoardCtrlSet()
     {
 #ifdef USE_DUAL_RC
         // 云台报文与 sentry_chassis 相同；适配到本底盘已有控制入口，不改变 SI 速度解算。
-        CANCommGet(can_comm_instance);
+        taskENTER_CRITICAL();
+        if (can_comm_instance->update_flag)
+            passage_last_can_ms = HAL_GetTick();
+        memcpy(&sentry_snapshot, CANCommGet(can_comm_instance), sizeof(sentry_snapshot));
+        taskEXIT_CRITICAL();
+        sentry_rx = &sentry_snapshot;
         sentry_follow_flags = sentry_rx->follow_flags;
         rc_data_old->Rc_vx = sentry_rx->remote.vx_stick;
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
@@ -583,6 +641,8 @@ static void DualBoardCtrlSet()
         rc_data_old->nav_vy = sentry_rx->nav_vy;
         rc_data_old->nav_wz = sentry_rx->nav_wz;
         rc_data_old->nav_valid = sentry_rx->nav_valid;
+        rc_data_old->passage_flag = sentry_rx->passage_flag;
+        rc_data_old->passage_yaw_delta = sentry_rx->passage_yaw_delta;
 #elif defined(USE_DUAL_RC_NEW)
         *rc_data_new = *(Send_Data_RC_NEW *)CANCommGet(can_comm_instance);
 #endif
@@ -623,8 +683,12 @@ static void DualBoardCtrlSet()
 #ifdef USE_DUAL_RC
         sentry_follow_flags = 0U;
         rc_data_old->nav_valid = 0;
+        rc_data_old->passage_flag = NAV_PASSAGE_NORMAL;
+        rc_data_old->passage_yaw_delta = 0.0f;
 #elif defined(USE_DUAL_RC_NEW)
         rc_data_new->nav_valid = 0;
+        rc_data_new->passage_flag = NAV_PASSAGE_NORMAL;
+        rc_data_new->passage_yaw_delta = 0.0f;
 #endif
     }
 }
@@ -737,11 +801,15 @@ void RobotCMDTask()
     RemoteControlSet();
     // MouseKeySet();
     EmergencyHandler();  // 处理模块离线和遥控器急停等紧急情况
+#if defined(USE_DUAL_RC) && !defined(USE_LOCAL_RC)
+    PassageControlSet();
+#endif
 #ifndef USE_LOCAL_RC
     NotifyControlModeChange();
 #endif
 #ifndef DISABLE_YAW_HOLD
-    YawHoldControlSet(); // 三轴指令和急停处理之后，统一选择旋转或航向保持。
+    if (!passage_active)
+        YawHoldControlSet(); // 过洞请求使用自己的目标，普通航向保持不覆盖它。
 #endif
 }
 

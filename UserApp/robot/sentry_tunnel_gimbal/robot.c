@@ -33,6 +33,11 @@ static Int16ToBytes transmit_data;
 static SentryGimbalToChassis_s send_data;
 // 导航反馈缓冲由本板持有，navigator_send() 只在 UART DMA 空闲时读取它。
 static navigator_send_t nav_send_data;
+static robot_cmd_t nav_cmd;
+static uint8_t nav_cmd_valid;
+static uint8_t nav_cmd_seq;
+static uint8_t nav_passage_active;
+static uint8_t nav_passage_fold;
 static referee_info_t nav_referee;
 // 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
 static Vision_Receive_s *vision_recv_data = NULL;
@@ -471,6 +476,7 @@ static void SweepUpdate(Gimbal_Ctrl_Cmd_s *gimbal_cmd, float dt_s)
 static void RemoteControlSet(void)
 {
     Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
+    nav_passage_active = 0;
 
     // 扫头按真实 dt 积分；首拍或任务被长时间阻塞时按 1 ms 兜底。
     const float now_ms = DWT_GetTimeline_ms();
@@ -518,9 +524,18 @@ static void RemoteControlSet(void)
     }
 
 
+    nav_passage_active = nav_cmd_valid && nav_cmd.passage_flag != NAV_PASSAGE_NORMAL &&
+                         switch_is_mid(left) && (switch_is_mid(right) || switch_is_up(right)) &&
+                         can_comm_instance != NULL && CANCommHasReceived(can_comm_instance) &&
+                         CANCommIsOnline(can_comm_instance);
+    // 通信中断保持低姿态。有效的释放请求或离开导航档才恢复，防止梁下自动抬起。
+    if (!switch_is_mid(left) || (nav_cmd_valid && nav_cmd.passage_flag == NAV_PASSAGE_NORMAL))
+        nav_passage_fold = 0;
+    else if (nav_passage_active)
+        nav_passage_fold = 1;
 #if SENTRY_RC_MODE
-    const uint8_t fold_mode = 0;
-    const uint8_t nav_only = 0;
+    const uint8_t fold_mode = nav_passage_fold;
+    const uint8_t nav_only = nav_passage_fold;
     const uint8_t left_up = switch_is_up(left);
 
     // 旧模式：左[中]只开摩擦轮；左[上]开摩擦轮并按时间触发单发/连发。
@@ -563,7 +578,7 @@ static void RemoteControlSet(void)
         robot->robot_mode = ROBOT_POWER_ON;
     }
 #else
-    const uint8_t fold_mode = switch_is_up(left);
+    const uint8_t fold_mode = switch_is_up(left) || nav_passage_fold;
     const uint8_t nav_only = switch_is_mid(left);
 
     // 左[中]为导航模式，左[上]为水平折叠模式；两档都不启动摩擦轮和拨弹。
@@ -575,6 +590,17 @@ static void RemoteControlSet(void)
         shoot_cmd->load_mode = LOAD_STOP;
     }
 #endif
+
+    if (nav_passage_fold || horizontal_seq != HSEQ_IDLE || fold_state != FOLD_IDLE ||
+        fold_pose != GIMBAL_BIG_PITCH_VERTICAL)
+    {
+        shoot_cmd->shoot_mode = SHOOT_OFF;
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        shoot_cmd->load_mode = LOAD_STOP;
+#if SENTRY_RC_MODE
+        ResetLoaderTrigger(now_ms);
+#endif
+    }
 
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
     // 右[中]/右[上] 都使能云台。
@@ -624,7 +650,7 @@ static void RemoteControlSet(void)
         fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
         gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // ---- 当前模式左[上]折叠到水平；旧模式始终竖直 ----
+    // 手动折叠或导航过洞复用同一折叠序列。
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
     UpdateFold(gimbal_cmd, horizontal_fold_want);
 
@@ -717,13 +743,15 @@ static void RemoteControlSet(void)
         (gimbal_cmd->pitch_hold_active || fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) ? 1 : 0;
 }
 
-static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid)
+static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid,
+                       uint8_t *passage_flag, float *passage_yaw_delta)
 {
-    robot_cmd_t cmd;
-    *valid = NavigatorGetCmd(&cmd);
-    *vx = *valid ? cmd.speed_vector.vx : 0.0f;
-    *vy = *valid ? cmd.speed_vector.vy : 0.0f;
-    *wz = *valid ? cmd.speed_vector.wz : 0.0f;
+    *valid = nav_cmd_valid;
+    *vx = *valid ? nav_cmd.speed_vector.vx : 0.0f;
+    *vy = *valid ? nav_cmd.speed_vector.vy : 0.0f;
+    *wz = *valid ? nav_cmd.speed_vector.wz : 0.0f;
+    *passage_flag = nav_passage_active ? nav_cmd.passage_flag : NAV_PASSAGE_NORMAL;
+    *passage_yaw_delta = nav_passage_active ? nav_cmd.yaw_delta : 0.0f;
 }
 
 // 底盘板已经把融合速度旋转到云台系，导航 0x0010 直接使用该反馈。
@@ -766,14 +794,47 @@ static void FillNavAttitude(void)
         nav_send_data.gimbal_gyro_wz = robot->gimbal->gimbal_IMU_data->Gyro[2];
 }
 
+static void __attribute__((optimize("no-finite-math-only"))) FillNavPassageFeedback(void)
+{
+    nav_send_data.passage_flag = NAV_PASSAGE_IDLE;
+    if (!nav_passage_active || robot->gimbal->gimbal_ctrl_cmd.gimbal_mode == GIMBAL_POWER_OFF)
+        return;
+    nav_send_data.passage_flag = NAV_PASSAGE_BUSY;
+    uint8_t chassis_flag = NAV_PASSAGE_IDLE;
+    taskENTER_CRITICAL();
+    if (chassis_rx != NULL && CANCommHasReceived(can_comm_instance) && CANCommIsOnline(can_comm_instance) &&
+        chassis_feedback_received &&
+        (uint32_t)(HAL_GetTick() - last_chassis_feedback_ms) <= CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS)
+        chassis_flag = chassis_rx->passage_flag;
+    taskEXIT_CRITICAL();
+    if (chassis_flag != NAV_PASSAGE_ALIGNED)
+        return;
+    nav_send_data.passage_flag = NAV_PASSAGE_ALIGNED;
+    const GimbalInstance *gimbal = robot->gimbal;
+    if (horizontal_seq == HSEQ_HORIZONTAL && fold_state == FOLD_IDLE &&
+        fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL &&
+        gimbal->big_pitch_motor != NULL && gimbal->big_yaw_motor != NULL &&
+        gimbal->small_yaw_motor != NULL && gimbal->gimbal_IMU_data != NULL &&
+        gimbal->big_pitch_hard_fault == AXIS_LIMIT_OK && gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK &&
+        isfinite(gimbal->big_pitch_motor->measure.total_angle) &&
+        isfinite(gimbal->big_yaw_motor->measure.total_angle) &&
+        isfinite(gimbal->small_yaw_motor->measure.total_angle) &&
+        isfinite(gimbal->gimbal_IMU_data->PitchTotalAngle) &&
+        isfinite(gimbal->gimbal_IMU_data->Gyro[0]) && BigPitchNear(GIMBAL_BIG_PITCH_HORIZONTAL) &&
+        SmallPitchNearDeg(0.0f) && SmallYawNearCenter() && BigYawJointNear(horizontal_big_yaw_target) &&
+        DaemonIsOnline(gimbal->big_pitch_motor->daemon) &&
+        DaemonIsOnline(gimbal->big_yaw_motor->daemon) && DaemonIsOnline(gimbal->small_yaw_motor->daemon))
+        nav_send_data.passage_flag = NAV_PASSAGE_READY;
+}
+
 /**
- * @brief 双板通信发送：保留原 24 字节布局，追加导航数据，总长 40 字节。
+ * @brief 双板通信发送：保留原 24 字节布局，追加导航和过洞协议字段，总长 45 字节。
  *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
  */
 static void BoardCommSend(void)
 {
     // RobotTask 约 1kHz，这里按 BOARD_COMM_PERIOD_MS 门控到约 100Hz；
-    // 哨兵 40B 载荷加协议头尾共拆 6 个 CAN 帧。
+    // 哨兵 45B 载荷加协议头尾共拆 7 个 CAN 帧。
     static float last_ms = -BOARD_COMM_PERIOD_MS;
     float now_ms = DWT_GetTimeline_ms();
     if (now_ms - last_ms < BOARD_COMM_PERIOD_MS)
@@ -843,9 +904,11 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[16] = 0;
 
     memcpy(&send_data.remote, board_can_comm_data.tx_buff, sizeof(send_data.remote));
+    send_data.remote.reserved[0] = nav_cmd_seq;
     send_data.switch_left = rc->rc.switch_left;
     send_data.rc_online = RemoteControlIsOnline();
-    FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid);
+    FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid,
+               &send_data.passage_flag, &send_data.passage_yaw_delta);
     // 切换过渡态暂停底盘 FOLLOW；稳定水平态通知底盘使用新的跟随参考角。
     if (horizontal_seq == HSEQ_HORIZONTAL)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_HORIZONTAL;
@@ -978,6 +1041,11 @@ static void NotifyDualBoardCommLost(void)
 
 void RobotCMDTask(void)
 {
+    // 与 CAN 转发共用一份 UART 快照，seq 保证底盘不会重复应用同一增量。
+    taskENTER_CRITICAL();
+    nav_cmd_valid = NavigatorGetCmd(&nav_cmd);
+    nav_cmd_seq = robot->navigator_data != NULL ? robot->navigator_data->seq : 0;
+    taskEXIT_CRITICAL();
     NotifyDualBoardCommLost();
     UpdateChassisSpinFeedback();
     RemoteControlSet();
@@ -991,6 +1059,7 @@ void RobotTask(void)
     ShootTask();
     FillNavSpeedFeedback();
     FillNavAttitude();
+    FillNavPassageFeedback();
     if (chassis_rx != NULL && CANCommIsOnline(can_comm_instance))
         nav_referee.GameRobotState.robot_id = chassis_rx->robot_id;
     navigator_send(&huart7, &nav_referee, &nav_send_data);
