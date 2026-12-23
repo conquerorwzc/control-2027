@@ -6,8 +6,7 @@
 
 > TODO:
 >
-> 1. 补全标志位解析和发送设置的代码
-> 2. 增加发送给视觉数据的时间戳用于数据对齐
+> 增加发送给视觉数据的时间戳用于数据对齐
 
 
 
@@ -120,7 +119,6 @@ static void DecodeVision()
 {
     static uint16_t flag_register;
     get_protocol_info(vision_usart_instance->recv_buff, &flag_register, (uint8_t*)&recv_data.pitch);
-    // TODO: code to resolve flag_register;
 }
 ```
 

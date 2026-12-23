@@ -167,7 +167,6 @@ void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
             *spi_instance[i]->cs_pin_state =
                 spi_instance[i]->CS_State =
                     HAL_GPIO_ReadPin(spi_instance[i]->GPIOx, spi_instance[i]->cs_pin);
-            // @todo 后续添加holdon模式,由用户自行决定何时释放片选,允许进行连续传输
             if (spi_instance[i]->callback != NULL) // 回调函数不为空, 则调用回调函数
                 spi_instance[i]->callback(spi_instance[i]);
             return;

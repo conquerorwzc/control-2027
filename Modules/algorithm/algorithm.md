@@ -2,10 +2,6 @@
 
 <p align='right'>neozng1@hnu.edu.cn</p>
 
-> TODO:
-> 1. 实现麦轮和全向轮的速度解算
-> 2. 实现一些通用的滤波器，如指数平均，窗平均，低通等
-
 ## 总览和使用
 
 module层的algorithm提供了一些供其他模块以及app的应用层使用的算法，包括：
