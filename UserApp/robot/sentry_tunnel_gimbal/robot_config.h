@@ -82,8 +82,8 @@
 #define REMOTE_PITCH_DIRECTION (+1.0f)
 #define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
 #define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
-// 水平过洞模式的大 Yaw 停靠角，相对竖直中位的偏移量，deg。
-#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (52.4585547f)
+// 水平过洞模式的大 Yaw 关节角目标，大 Yaw 电机 total_angle 坐标，rad（约 -128.0561°）。
+#define SENTRY_HORIZONTAL_BIG_YAW_RAD (-2.235f)
 
 
 static Shoot_Init_Config_s shoot_init_config = {
@@ -109,10 +109,9 @@ static Shoot_Init_Config_s shoot_init_config = {
     // 原 7.7139 比实测早 0.200 rad（11.46°），阶段一第三次数据按 7.9139 折叠后峰位在 φ≈+12~16°、
     // 泄力点在 18~20°；旧连发曲线（峰 +6.3°）和单发曲线均按旧锚点拟合，需按新数据重拟。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    // 2026-12-23 手转三次接触角：5.51823473 / 5.53692675 / 5.51823473 rad；
-    // 圆周平均 5.52446532 rad（mod 30° 约 16.529°）；相位零点。
-    // 与上一轮相位差约 -0.41°；三次读数极差约 1.07°，建议继续复测确认。
-    .loader_contact_angle = 5.524465f,
+    // 2026-12-23 手转三次接触角：7.31612873 / 7.31612873 / 7.31612873 rad；
+    // 三次一致，mod 30° 约 29.183°；相位零点。
+    .loader_contact_angle = 7.3161287f,
     .loader_burst_pid = {
 #ifdef SHOOT_LOADER_CALIB_SLOW
         // 慢速扫相位：分段 FF 已把工作点拉到负载附近，PI 只补余量；
@@ -287,7 +286,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 20.0f,             // N*m/rad，速度误差积分增益
+                            .Ki = 25.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -367,8 +366,8 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .min_deg = -10.0f,
             .max_deg = 40.0f,
         },
-    // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
-    // 竖直、连发和水平稳定状态使用正常（硬）PID。见上面 motor_config。
+    // 双 Pitch 的"软" PID：折叠/让位切换过程和水平稳定状态（及死区回退）使用；
+    // 竖直、连发稳定状态使用正常（硬）PID。见上面 motor_config。
     .pitch_soft_pid_enable = 1,
     .pitch_soft_speed_PID =
         {

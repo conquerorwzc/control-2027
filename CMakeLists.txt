@@ -44,8 +44,8 @@ if (NOT EXISTS "${ROBOT_CMAKE}")
 endif ()
 
 # 云台板为 stm32-f4，底盘板 infantry_steering_chassis 为 stm32-h7，与 ROBOT_TYPE 同步切换。
-#set(MCU_TYPE "stm32-h7")
-set(MCU_TYPE "stm32-f4")
+set(MCU_TYPE "stm32-h7")
+#set(MCU_TYPE "stm32-f4")
 
 # 递归包含头文件的函数
 function(include_sub_directories_recursively root_dir)

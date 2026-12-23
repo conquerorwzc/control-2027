@@ -60,7 +60,7 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
 // 当前标定：水平 DOWN_ANGLE，竖直 UP_ANGLE，竖直机械限位 BIG_PITCH_STOP_ANGLE。
 #define UP_ANGLE (0.700145149f)
-#define DOWN_ANGLE (-0.517852783f)
+#define DOWN_ANGLE (-0.572785378f)
 
 // 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
 #define BIG_PITCH_STOP_ANGLE (0.800145149f)
@@ -147,6 +147,10 @@ typedef struct {
     float yaw;                // 连续航向目标，deg；虚拟 IMU 模式下为大小 Yaw 共用的目标
     float pitch;              // 枪口绝对 Pitch 目标，单位 deg
     float big_yaw;            // 大 Yaw 角度环目标，deg；虚拟 IMU 模式下已转换到电机正方向
+    // 1 = 大 Yaw 不用虚拟 IMU 世界航向，改为按电机 total_angle 关节角闭环（水平洞姿态）。
+    // 此时 big_yaw_joint_target_rad 生效，单位 rad，坐标系与 big_yaw_motor->measure.total_angle 一致。
+    uint8_t big_yaw_joint_lock;
+    float big_yaw_joint_target_rad;
     float chassis_rotate_wz;  // 独立补偿配置使用 rad/s、逆时针正；旧 robot 保持原 wz 编码
     uint8_t chassis_rotate_wz_valid;  // 独立补偿配置使用：收到有效、在线的实测角速度时置 1
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
@@ -156,8 +160,8 @@ typedef struct {
     uint8_t pitch_hold_active;
     // 1 = 大小 Pitch 都换用"软" PID，0 = 用初始化时配置的正常（硬）PID。
     // 只有 pitch_soft_pid_enable = 1 时才生效。
-    // 由机器人层每周期给出：折叠/让位切换过程中 -> 1，其余稳定状态（竖直 / 连发 /
-    // 水平档）-> 0。大 Pitch 在竖直和连发期间会切到纯力矩顶限位，见
+    // 由机器人层每周期给出：折叠/让位切换过程中和水平稳定态 -> 1，竖直/连发稳定态
+    // -> 0。大 Pitch 在竖直和连发期间会切到纯力矩顶限位，见
     // gimbal->big_pitch_torque_active，此时它的角度环/速度环都不参与计算。
     // 若大 Pitch 超出竖直/连发位置死区，云台会锁存切回软 PID 纠偏（见
     // gimbal->big_pitch_deadzone_fallback），不再使用这里的 0。
@@ -351,8 +355,8 @@ typedef struct {
     BurstFeedforward_Init_Config_s burst_config;
     VisionFeedforward_Init_Config_s vision_ff_config;  // 视觉速度/加速度前馈增益
     ImuPitchLimit_Init_Config_s small_pitch_imu_limit;  // 小 Pitch 的 IMU 反馈限位（±deg）
-    // 双 Pitch 的"软" PID：折叠/让位切换过程（及死区回退）使用；
-    // 竖直、连发和水平稳定状态使用硬 PID。enable = 0 时始终用上面 motor_config 里的 PID。
+    // 双 Pitch 的"软" PID：折叠/让位切换过程和水平稳定状态（及死区回退）使用；
+    // 竖直、连发稳定状态使用硬 PID。enable = 0 时始终用上面 motor_config 里的 PID。
     PID_Init_Config_s pitch_soft_speed_PID;        // 小 Pitch 软速度环：rad/s -> N*m
     PID_Init_Config_s pitch_soft_angle_PID;        // 小 Pitch 软位置环：deg -> rad/s
     PID_Init_Config_s big_pitch_soft_speed_PID;    // 大 Pitch 软速度环：rad/s -> N*m
@@ -371,6 +375,7 @@ typedef struct {
     DMMotorInstance* small_pitch_motor;
     INS_t* gimbal_IMU_data;  // 枪口 IMU 数据；电机编码器用于关节相对角度和机械限位
     BigYawVirtualImuInstance big_yaw_virtual_imu;
+    float big_yaw_joint_feedback_deg;  // 关节角反馈，deg，供 big_yaw_joint_lock 使用
     GravityFeedforwardInstance gravity_feedforward;
     PitchFeedforwardInstance pitch_feedforward;
     BigYawFeedforwardInstance big_yaw_feedforward;

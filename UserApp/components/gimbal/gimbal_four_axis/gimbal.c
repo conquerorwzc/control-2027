@@ -1047,6 +1047,28 @@ static void __attribute__((optimize("no-finite-math-only"))) ControlBigYawVirtua
     DMMotorEnable(motor);
 }
 
+// 水平洞姿态专用：大 Yaw 不跟虚拟 IMU 世界航向，直接按电机关节角闭环。
+// 反馈指针在 GimbalTask 进入/退出该模式时切换，切换时清 PID 防止旧积分跳变。
+static void __attribute__((optimize("no-finite-math-only"))) ControlBigYawJoint(void)
+{
+    DMMotorInstance *motor = gimbal->big_yaw_motor;
+    if (motor == NULL || big_yaw_guard_fault)
+        return;
+
+    if (!DaemonIsOnline(motor->daemon) || !(motor->dt > 0.0f) ||
+        !isfinite(motor->measure.total_angle) || !isfinite(gimbal_ctrl_cmd->big_yaw_joint_target_rad)) {
+        DMMotorStop(motor);
+        return;
+    }
+
+    gimbal->big_yaw_joint_feedback_deg = motor->measure.total_angle * RAD_2_DEGREE;
+    gimbal_ctrl_cmd->big_yaw = gimbal_ctrl_cmd->big_yaw_joint_target_rad * RAD_2_DEGREE;
+    if (UpdateBigYawGuard()) {
+        DMMotorSetPIDRef(motor, gimbal_ctrl_cmd->big_yaw);
+        DMMotorEnable(motor);
+    }
+}
+
 static void StopGimbal(void)
 {
     ClearPitchFeedforward();
@@ -1370,7 +1392,7 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
 }
 
 /**
- * @brief 双 Pitch 双 PID 切换：折叠/让位切换过程用软 PID，竖直/连发/水平稳定态用硬 PID。
+ * @brief 双 Pitch 双 PID 切换：折叠/让位切换过程和水平稳定态用软 PID，竖直/连发稳定态用硬 PID。
  *        竖直或连发时大 Pitch 超出位置死区后，锁存强制切回软 PID。
  *
  * 触发由机器人层给（gimbal_ctrl_cmd->pitch_soft_pid），这里只在值变化的那一拍
@@ -1456,6 +1478,21 @@ void GimbalTask(void)
         return;
     }
 
+    // 水平洞姿态的大 Yaw 关节角闭环：切换反馈源和清除 PID 只在进入/退出的第一拍做。
+    const uint8_t big_yaw_joint_mode = use_virtual_yaw && gimbal_ctrl_cmd->big_yaw_joint_lock;
+    static uint8_t big_yaw_joint_mode_active;
+    if (use_virtual_yaw && big_yaw_joint_mode != big_yaw_joint_mode_active) {
+        DMMotorInstance *big_yaw_motor = gimbal->big_yaw_motor;
+        if (big_yaw_motor != NULL) {
+            big_yaw_motor->motor_controller.other_angle_feedback_ptr =
+                big_yaw_joint_mode ? &gimbal->big_yaw_joint_feedback_deg
+                                   : &gimbal->big_yaw_virtual_imu.angle_feedback_deg;
+            PIDClear(&big_yaw_motor->motor_controller.angle_PID);
+            PIDClear(&big_yaw_motor->motor_controller.speed_PID);
+        }
+        big_yaw_joint_mode_active = big_yaw_joint_mode;
+    }
+
 #if GRAVITY_CALIB_ENABLE
     // 标定分支完全接管双 Pitch：不跑模式切换、限位回位和大 Yaw 跟随。
     // 上升沿/下降沿都由 GravityCalibTask() 内部处理，退出后下一拍恢复正常控制。
@@ -1484,14 +1521,20 @@ void GimbalTask(void)
     //      否则小 Yaw 关节被一点点吃掉、枪口看起来歪一点；
     //   3) 视觉目标角速度：由机器人层填 yaw_vel_ff（rad/s），非视觉模式必须为 0。
     // 小 Yaw 锁限位时置 0，避免拖着走。
-    gimbal->big_yaw_chassis_spin_ff.speed_rad_s =
-        gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK ? BigYawChassisSpinFeedforward() : 0.0f;
-    gimbal->big_yaw_feedforward.speed_rad_s =
-        (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
-            ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
-               gimbal->big_yaw_chassis_spin_ff.speed_rad_s +
-               gimbal_ctrl_cmd->yaw_vel_ff)
-            : 0.0f;
+    // 关节角闭环时目标相对底盘固定，不需要世界航向/底盘自旋前馈。
+    if (big_yaw_joint_mode) {
+        gimbal->big_yaw_chassis_spin_ff.speed_rad_s = 0.0f;
+        gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
+    } else {
+        gimbal->big_yaw_chassis_spin_ff.speed_rad_s =
+            gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK ? BigYawChassisSpinFeedforward() : 0.0f;
+        gimbal->big_yaw_feedforward.speed_rad_s =
+            (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
+                ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
+                   gimbal->big_yaw_chassis_spin_ff.speed_rad_s +
+                   gimbal_ctrl_cmd->yaw_vel_ff)
+                : 0.0f;
+    }
 
     
     // 平放档/折下过程：枪口 IMU 俯仰锁 0，遥控俯仰不生效（限位仍在后面做最后夹紧）。
@@ -1515,7 +1558,10 @@ void GimbalTask(void)
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。
     if (use_virtual_yaw) {
-        ControlBigYawVirtualImu();
+        if (big_yaw_joint_mode)
+            ControlBigYawJoint();
+        else
+            ControlBigYawVirtualImu();
     } else if (UpdateBigYawGuard()) {
         DMMotorSetPIDRef(gimbal->big_yaw_motor, gimbal_ctrl_cmd->big_yaw * DEGREE_2_RAD);
         DMMotorEnable(gimbal->big_yaw_motor);
