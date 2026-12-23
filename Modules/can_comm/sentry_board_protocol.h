@@ -15,7 +15,10 @@ typedef struct {
     uint8_t nav_valid;
     uint8_t switch_left;
     uint8_t rc_online;
-    uint8_t follow_flags;     // bit0 = 水平切换过渡，暂停旋转；bit1 = 水平稳定态，右摇杆可控制底盘旋转
+    union {
+        uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态，保持新的相对角
+        uint8_t follow_disabled;  // 兼容原 0/1 写法，与 follow_flags 共用一个字节
+    };
 } SentryGimbalToChassis_s;
 #pragma pack()
 

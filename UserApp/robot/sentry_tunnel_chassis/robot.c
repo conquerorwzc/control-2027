@@ -519,6 +519,23 @@ static void __attribute__((optimize("no-finite-math-only"))) FillChassisSpeedFee
     chassis_tx.chassis_speed_valid = 1;
 }
 
+static void __attribute__((optimize("no-finite-math-only"))) FillChassisYawFeedback(void)
+{
+    chassis_tx.chassis_to_gimbal_yaw_x100 = 0;
+    chassis_tx.chassis_yaw_valid = 0U;
+    if (can_comm_instance == NULL || chassis_ctrl_cmd == NULL ||
+        !CANCommHasReceived(can_comm_instance) || !CANCommIsOnline(can_comm_instance))
+        return;
+
+    // 与底盘实际坐标变换使用同一零位；反馈定义与 offset_angle 互为相反数。
+    const float yaw_deg = -chassis_ctrl_cmd->offset_angle;
+    if (!isfinite(yaw_deg) || fabsf(yaw_deg) > 180.0f)
+        return;
+
+    chassis_tx.chassis_to_gimbal_yaw_x100 = SpeedFeedbackToInt16(yaw_deg, 100.0f);
+    chassis_tx.chassis_yaw_valid = 1U;
+}
+
 void Chassis_CANCommSend()
 {
     if (can_comm_instance == NULL)
@@ -536,6 +553,7 @@ void Chassis_CANCommSend()
     // 旧舵轮编码保留为 0；洞哨导航与大 Yaw 补偿共用下方实测 chassis_wz_mrad_s / 有效位。
     chassis_tx.chassis_yaw_rate = 0;
     FillChassisSpeedFeedback();
+    FillChassisYawFeedback();
     CANCommSend(can_comm_instance, (uint8_t *)&chassis_tx);
 }
 // 解析底盘板收到的遥控数据
@@ -612,6 +630,24 @@ static void DualBoardCtrlSet()
 }
 #endif
 #ifndef USE_LOCAL_RC
+static void NotifyDualBoardCommLost(void)
+{
+    static uint8_t lost_notified;
+    if (can_comm_instance == NULL)
+        return;
+
+    // 上电等待原有守护超时；恢复后重新允许下一次掉线报警。
+    if (CANCommIsOnline(can_comm_instance))
+    {
+        if (CANCommHasReceived(can_comm_instance))
+            lost_notified = 0U;
+        return;
+    }
+    // 入队成功后才锁存，避免蜂鸣器未就绪或队列满时漏报。
+    if (!lost_notified && BuzzerNotify(BUZZER_PATTERN_COMM_LOST, NULL) == BUZZER_OK)
+        lost_notified = 1U;
+}
+
 static void NotifyControlModeChange(void)
 {
     static uint8_t mode_seen;
@@ -695,6 +731,7 @@ void RobotCMDTask()
         Chassis_CANCommSend();
     }
     DualBoardCtrlSet();
+    NotifyDualBoardCommLost();
 #endif
     CalcOffsetAngle();
     RemoteControlSet();
