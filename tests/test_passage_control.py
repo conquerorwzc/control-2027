@@ -192,7 +192,8 @@ int main(void) {
   puts("PASS actual gimbal request logic folds, retains posture on UART/CAN loss, releases explicitly and obeys switches");
 }
 '''
-    assert 'const uint8_t fold_mode = nav_passage_fold;' in gimbal
+    assert '|| nav_passage_fold;' in gimbal
+    assert 'const uint8_t auto_aim_allowed = (left_mid || left_up) && !nav_passage_fold;' in gimbal
     assert 'const uint8_t fold_mode = switch_is_up(left) || nav_passage_fold;' in gimbal
     wire_main = r'''
 static uint8_t tx_seq;
