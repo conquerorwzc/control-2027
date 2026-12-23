@@ -44,7 +44,7 @@ static const Chassis_Param_s kChassisParam = {
     .lift =
         {
             .radius_mm = {30.0f, 30.0f, 50.0f, 50.0f}, // 模数 2，前 30 齿、后 50 齿
-            .front_min_mm = -260.0f,
+            .front_min_mm = -270.0f,
             .rear_min_mm = -280.0f,
             .speed_mm_s = 110.0f,
             .sync_gain = 2.0f,
