@@ -12,7 +12,7 @@ add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)
 # 遥控左拨杆控制模式：
 # 0 = 水平折叠模式：左[中]仅导航、左[上]水平折叠、无射击
 # 1 = 摩擦轮模式：左[中]摩擦轮、左[上]摩擦轮+拨弹/视觉开火
-add_compile_definitions(SENTRY_RC_MODE=0)
+add_compile_definitions(SENTRY_RC_MODE=1)
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/shoot/${SHOOT_TYPE})
