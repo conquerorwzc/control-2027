@@ -46,7 +46,7 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
 // 由靠位自动推导；以后重新标定只改 BIG_PITCH_STOP_ANGLE，不要再单独改这里。
 #define UP_ANGLE (BIG_PITCH_STOP_ANGLE + UP_ANGLE_BACKOFF_RAD)
-#define DOWN_ANGLE (1.154f)
+#define DOWN_ANGLE (1.054f)
 
 // 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
 // 0.20 rad（约 11.5°）覆盖 UP_ANGLE 与靠位之间的固定回退量（约 0.132 rad），并留出余量。
