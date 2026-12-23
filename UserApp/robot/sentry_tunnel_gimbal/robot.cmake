@@ -5,13 +5,13 @@ set(GIMBAL_TYPE gimbal_four_axis)
 set(MCU_TYPE "stm32-h7")
 set(SHOOT_TYPE shoot_dm_single)
 add_compile_definitions(FRICTION_NUM=3)
-# 重力前馈重新标定前，竖直/连发也先用位置环，避免纯力矩顶靠位抖动
-add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=0)
+# 竖直/连发恢复纯力矩顶靠位（依赖重力前馈和顶靠位力矩标定）
+add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=1)
 # 暂时取消小 Pitch 编码器窗口限位，仅保留 IMU 限位
 add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)
 # 遥控左拨杆控制模式：
-# 0 = 当前模式：左[中]仅导航、左[上]水平折叠、无射击
-# 1 = 旧模式：左[中]摩擦轮、左[上]摩擦轮+拨弹/视觉开火
+# 0 = 水平折叠模式：左[中]仅导航、左[上]水平折叠、无射击
+# 1 = 摩擦轮模式：左[中]摩擦轮、左[上]摩擦轮+拨弹/视觉开火
 add_compile_definitions(SENTRY_RC_MODE=0)
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE})

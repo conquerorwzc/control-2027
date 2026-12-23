@@ -82,8 +82,8 @@
 #define REMOTE_PITCH_DIRECTION (+1.0f)
 #define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
 #define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
-// 水平过洞模式的大 Yaw 停靠角，虚拟 IMU YawTotalAngle，deg，绝对世界航向。
-#define SENTRY_HORIZONTAL_YAW_PARK_DEG (36.6124763f)
+// 水平过洞模式的大 Yaw 停靠角，相对竖直中位的偏移量，deg。
+#define SENTRY_HORIZONTAL_YAW_OFFSET_DEG (52.4585547f)
 
 
 static Shoot_Init_Config_s shoot_init_config = {
@@ -109,7 +109,10 @@ static Shoot_Init_Config_s shoot_init_config = {
     // 原 7.7139 比实测早 0.200 rad（11.46°），阶段一第三次数据按 7.9139 折叠后峰位在 φ≈+12~16°、
     // 泄力点在 18~20°；旧连发曲线（峰 +6.3°）和单发曲线均按旧锚点拟合，需按新数据重拟。
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
-    .loader_contact_angle = 7.9139f, // 手转实测接触角，相位零点；改锚点会整体旋转前馈曲线。
+    // 2026-12-23 手转三次接触角：5.51823473 / 5.53692675 / 5.51823473 rad；
+    // 圆周平均 5.52446532 rad（mod 30° 约 16.529°）；相位零点。
+    // 与上一轮相位差约 -0.41°；三次读数极差约 1.07°，建议继续复测确认。
+    .loader_contact_angle = 5.524465f,
     .loader_burst_pid = {
 #ifdef SHOOT_LOADER_CALIB_SLOW
         // 慢速扫相位：分段 FF 已把工作点拉到负载附近，PI 只补余量；
@@ -247,7 +250,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .speed_PID =
                         {
                             .Kp = 0.3f,              // N*m/(rad/s)，速度误差到力矩的比例增益
-                            .Ki = 2.0f,              // N*m/rad，速度误差积分增益
+                            .Ki = 5.0f,              // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,              // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
@@ -257,7 +260,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         },
                     .angle_PID =
                         {
-                            .Kp = 0.6f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
+                            .Kp = 0.7f,        // (rad/s)/deg，IMU 角度误差到目标速度的比例增益//0.8
                             .Ki = 0.0f,         // (rad/s)/(deg*s)，角度误差积分增益
                             .Kd = 0.003f,         // (rad/s)/(deg/s)，角度误差微分增益
                             .DeadBand = 0.01f,  // deg，IMU 角度误差死区
@@ -345,7 +348,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     // UP_ANGLE→BIG_PITCH_STOP_ANGLE 自动决定）。竖直稳定态和连发态都走纯力矩：
     // big_total_nm = 重力前馈 + 顶靠位力矩，用来把枪管顶在竖直限位上。
     // small_pitch_nm 仍只在连发（发弹）期间作为小 Pitch 前馈。
-    .burst_config = {.big_pitch_nm = 1.0f, .small_pitch_nm = 0.025f},
+    .burst_config = {.big_pitch_nm = 1.5f, .small_pitch_nm = 0.025f},
     .vision_ff_config = {
         .vel_ff_yaw = 0.0f,
         .vel_ff_pitch = 0.0f,

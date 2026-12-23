@@ -59,11 +59,11 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 // UP_ANGLE：竖直切换/软 PID 回退时的竖直位置目标（限位往后一点的位置）。
 // 竖直/连发纯力矩模式顶到的实测靠位见下面的 BIG_PITCH_STOP_ANGLE。
 // 当前标定：水平 DOWN_ANGLE，竖直 UP_ANGLE，竖直机械限位 BIG_PITCH_STOP_ANGLE。
-#define UP_ANGLE (0.74f)
+#define UP_ANGLE (0.700145149f)
 #define DOWN_ANGLE (-0.517852783f)
 
 // 竖直状态 / 连发状态共用的纯力矩靠位（实测限位值）；位置死区以它为中心。
-#define BIG_PITCH_STOP_ANGLE (0.76f)
+#define BIG_PITCH_STOP_ANGLE (0.800145149f)
 // 竖直/连发位置死区半径：纯力矩生效期间实测离靠位超过该值就退出并切回软 PID。
 // 0.20 rad（约 11.5°）；靠位角和 UP_ANGLE 重标后仍以此判定是否离开竖直靠位。
 #define BIG_PITCH_STOP_DEADZONE_RAD (0.20f)
