@@ -628,6 +628,24 @@ static void DualBoardCtrlSet()
 }
 #endif
 #ifndef USE_LOCAL_RC
+static void NotifyDualBoardCommLost(void)
+{
+    static uint8_t lost_notified;
+    if (can_comm_instance == NULL)
+        return;
+
+    // 上电等待原有守护超时；恢复后重新允许下一次掉线报警。
+    if (CANCommIsOnline(can_comm_instance))
+    {
+        if (CANCommHasReceived(can_comm_instance))
+            lost_notified = 0U;
+        return;
+    }
+    // 入队成功后才锁存，避免蜂鸣器未就绪或队列满时漏报。
+    if (!lost_notified && BuzzerNotify(BUZZER_PATTERN_COMM_LOST, NULL) == BUZZER_OK)
+        lost_notified = 1U;
+}
+
 static void NotifyControlModeChange(void)
 {
     static uint8_t mode_seen;
@@ -711,6 +729,7 @@ void RobotCMDTask()
         Chassis_CANCommSend();
     }
     DualBoardCtrlSet();
+    NotifyDualBoardCommLost();
 #endif
     CalcOffsetAngle();
     RemoteControlSet();

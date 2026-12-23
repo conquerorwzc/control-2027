@@ -6,6 +6,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "bsp_dwt.h"
+#include "buzzer.h"
 #include "board_protocol.h"
 #include "daemon.h"
 #include "general_def.h"
@@ -875,8 +876,27 @@ static void UpdateChassisSpinFeedback(void)
     cmd->chassis_rotate_wz_valid = 1;
 }
 
+static void NotifyDualBoardCommLost(void)
+{
+    static uint8_t lost_notified;
+    if (can_comm_instance == NULL)
+        return;
+
+    // 上电等待原有守护超时；恢复后重新允许下一次掉线报警。
+    if (CANCommIsOnline(can_comm_instance))
+    {
+        if (CANCommHasReceived(can_comm_instance))
+            lost_notified = 0U;
+        return;
+    }
+    // 入队成功后才锁存，避免蜂鸣器未就绪或队列满时漏报。
+    if (!lost_notified && BuzzerNotify(BUZZER_PATTERN_COMM_LOST, NULL) == BUZZER_OK)
+        lost_notified = 1U;
+}
+
 void RobotCMDTask(void)
 {
+    NotifyDualBoardCommLost();
     UpdateChassisSpinFeedback();
     RemoteControlSet();
 }
