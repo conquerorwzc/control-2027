@@ -32,7 +32,7 @@
 // 遥控原始通道 [-660, 660] 直接映射为 SI 目标速度，与轮径/减速比无关。
 #define REMOTE_CHANNEL_MAX 660.0f
 #define REMOTE_DIAL_DEADBAND 20.0f
-#define REMOTE_STICK_DEADBAND 250.0f  // 摇杆死区：中位 ±250 内输出 0，超出部分线性拉伸回满量程
+#define REMOTE_STICK_DEADBAND 50.0f   // 摇杆死区：中位 ±50 内输出 0，超出部分线性拉伸回满量程
 #define REMOTE_SPEEDMAX 4.5f  //m/s vx/vy 各轴满量程；未对合速度限幅
 #define REMOTE_ROTATEMAX 5.0f
 
@@ -133,7 +133,9 @@ static Chassis_Init_Config_s chassis_init_config = {
     .wheel_motor_config[2] = WHEEL_MOTOR_CONFIG(&hcan2,3),
     .wheel_motor_config[3] = WHEEL_MOTOR_CONFIG(&hcan2,1),
     .follow_pid = {
-        .Kp = 0.10f, .Ki = 0.00338f, .Kd = 0.0f, // 低速起调：角度误差 deg，输出 rad/s；方向待实车核验
+        .Kp = 0.0f,//0.10f,
+        .Ki = 0.0f,//0.00338f,
+        .Kd = 0.0f, // 低速起调：角度误差 deg，输出 rad/s；方向待实车核验
         .DeadBand = 0.5f, // deg
         .MaxOut = 4.0f,   // 跟随角速度贡献上限 rad/s，不含速度外环修正
         .IntegralLimit = 0.0f,

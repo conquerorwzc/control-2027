@@ -1541,11 +1541,15 @@ void GimbalTask(void)
     HoldPitchTargetLevel();
 
     // 小轴编码器机械限位；超过硬限位时锁存零力矩。
-    if (use_virtual_yaw && (!big_yaw_virtual_armed || !gimbal->big_yaw_virtual_imu.valid))
+    // 大 Yaw 关节锁模式不使用虚拟 IMU 闭环，不能因为虚拟 IMU 未武装而把
+    // 遥控器/自瞄的 yaw 目标覆盖成当前头部朝向。
+    if (use_virtual_yaw && !big_yaw_joint_mode &&
+        (!big_yaw_virtual_armed || !gimbal->big_yaw_virtual_imu.valid))
         gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
     const float small_yaw_target_deg = UpdateGimbalLimits();
     // 小轴角度反馈为 deg，速度反馈为 rad/s；角度 PID 的输出须按 rad/s 整定。
-    if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK && (!use_virtual_yaw || gimbal->big_yaw_virtual_imu.valid))
+    if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK &&
+        (!use_virtual_yaw || big_yaw_joint_mode || gimbal->big_yaw_virtual_imu.valid))
         DMMotorSetPIDRef(gimbal->small_yaw_motor, small_yaw_target_deg);
     if (gimbal->small_pitch_hard_fault == AXIS_LIMIT_OK)
         DMMotorSetPIDRef(gimbal->small_pitch_motor, gimbal_ctrl_cmd->pitch);

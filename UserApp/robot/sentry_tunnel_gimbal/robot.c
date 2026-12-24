@@ -98,6 +98,11 @@ static float horizontal_big_yaw_target;
 static float horizontal_hold_yaw;
 // 使能后的首次回位：大小 Pitch 到位前通知底盘不要进入 FOLLOW。
 static uint8_t enable_pitch_recovering;
+#if SENTRY_RC_MODE
+static uint8_t yaw_small_priority_active;
+static uint8_t yaw_small_assist_active;
+static float yaw_small_big_target_rad;
+#endif
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -111,6 +116,12 @@ static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
 static const float kChassisAlignTolDeg = 2.0f;
+#if SENTRY_RC_MODE
+// 竖直模式小 Yaw 优先：小 Yaw 超过启动角后由大 Yaw 补位，回到停止角内锁住大 Yaw。
+static const float kYawAssistStartDeg = 30.0f;
+static const float kYawAssistStopDeg = 1.0f;
+static const float kYawAssistMaxRateRadS = 2.0f;
+#endif
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
@@ -265,18 +276,6 @@ static float CurrentBigYawJoint(void)
     if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
         return 0.0f;
     return motor->measure.total_angle;
-}
-
-// 大 Yaw 关节角接近目标（大 Yaw 电机 total_angle，rad）。
-static uint8_t BigYawJointNear(float target_rad)
-{
-    if (robot->gimbal == NULL || robot->gimbal->big_yaw_motor == NULL)
-        return 0;
-    const DMMotorInstance *motor = robot->gimbal->big_yaw_motor;
-    if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
-        return 0;
-    return fabsf(WrapRadPi(motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
-           kHorizontalYawParkTolDeg;
 }
 
 static uint8_t BigYawChassisAlignNear(float target_rad)
@@ -440,6 +439,60 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
     }
 }
 
+#if SENTRY_RC_MODE
+static void ResetYawSmallPriority(void)
+{
+    yaw_small_priority_active = 0;
+    yaw_small_assist_active = 0;
+}
+
+// 竖直模式下让小 Yaw 先跟随目标；小 Yaw 接近限位后，大 Yaw 再补位，
+// 把小 Yaw 拉回中位附近。水平折叠序列接管时退出该模式。
+static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_mode, float dt_s)
+{
+    if (fold_mode || horizontal_seq != HSEQ_IDLE) {
+        ResetYawSmallPriority();
+        return;
+    }
+
+    if (!yaw_small_priority_active) {
+        yaw_small_priority_active = 1;
+        yaw_small_assist_active = 0;
+        yaw_small_big_target_rad = CurrentBigYawJoint();
+    }
+
+    const float small_yaw_deg = Delta_Yaw(robot->gimbal);
+    if (!yaw_small_assist_active) {
+        if (fabsf(small_yaw_deg) > kYawAssistStartDeg)
+            yaw_small_assist_active = 1;
+    }
+
+    if (yaw_small_assist_active) {
+        if (fabsf(small_yaw_deg) <= kYawAssistStopDeg) {
+            yaw_small_assist_active = 0;
+        } else {
+            // 补位目标必须由当前头部误差反推绝对关节角，不能把每个周期的小 Yaw
+            // 偏角不断累加：大 Yaw 响应滞后时累加目标会持续越过真正需要的位置，
+            // 小 Yaw 反向偏转后又反向累加，形成大幅往复震荡。
+            const float head_yaw_deg = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+            const float head_error_deg = wrap180(gimbal_cmd->yaw - head_yaw_deg);
+            const float desired_big_target_rad =
+                CurrentBigYawJoint() + (head_error_deg + small_yaw_deg) * DEGREE_2_RAD;
+            float target_step = desired_big_target_rad - yaw_small_big_target_rad;
+            const float max_step = kYawAssistMaxRateRadS * dt_s;
+            if (target_step > max_step)
+                target_step = max_step;
+            else if (target_step < -max_step)
+                target_step = -max_step;
+            yaw_small_big_target_rad += target_step;
+        }
+    }
+
+    gimbal_cmd->big_yaw_joint_lock = 1;
+    gimbal_cmd->big_yaw_joint_target_rad = yaw_small_big_target_rad;
+}
+#endif
+
 /* ---- 扫头 ----
  * 右[上] = 直立档，折叠到位且丢目标后立刻开始扫头
  * （有视觉时：有目标优先跟踪，目标消失 500 ms 后回到扫头）：
@@ -531,7 +584,12 @@ static void RemoteControlSet(void)
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
     if (gimbal_was_off)
+    {
         enable_pitch_recovering = 0;
+#if SENTRY_RC_MODE
+        ResetYawSmallPriority();
+#endif
+    }
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
     gimbal_cmd->big_yaw_joint_lock = 0;
@@ -545,6 +603,9 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         ResetFoldWhenDisabled(gimbal_cmd);
+#if SENTRY_RC_MODE
+        ResetYawSmallPriority();
+#endif
         SweepAbort();
         return;
     }
@@ -554,6 +615,9 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         ResetFoldWhenDisabled(gimbal_cmd);
+#if SENTRY_RC_MODE
+        ResetYawSmallPriority();
+#endif
         SweepAbort();
         return;
     }
@@ -626,6 +690,9 @@ static void RemoteControlSet(void)
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
         ResetFoldWhenDisabled(gimbal_cmd);
+#if SENTRY_RC_MODE
+        ResetYawSmallPriority();
+#endif
         SweepAbort();
         return;
     }
@@ -643,6 +710,9 @@ static void RemoteControlSet(void)
         fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL : GIMBAL_BIG_PITCH_VERTICAL;
     const Gimbal_Big_Pitch_Pose_e horizontal_fold_want =
         UpdateHorizontalSequence(gimbal_cmd, fold_mode);
+#if SENTRY_RC_MODE
+    UpdateYawSmallPriority(gimbal_cmd, fold_mode, dt_s);
+#endif
     const uint8_t horizontal_seq_yaw_locked =
         (horizontal_seq == HSEQ_CHASSIS_ALIGN) || (horizontal_seq == HSEQ_YAW_CENTER) ||
         (horizontal_seq == HSEQ_FOLD_DOWN) || (horizontal_seq == HSEQ_FOLD_UP);

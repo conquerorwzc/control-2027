@@ -80,8 +80,8 @@
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
 #define REMOTE_PITCH_DIRECTION (+1.0f)
-#define REMOTE_YAW_DEADBAND 250.0f    // 右摇杆左右死区，原始通道值。
-#define REMOTE_PITCH_DEADBAND 250.0f  // 右摇杆上下死区，原始通道值。
+#define REMOTE_YAW_DEADBAND 50.0f     // 右摇杆左右死区，原始通道值。
+#define REMOTE_PITCH_DEADBAND 50.0f   // 右摇杆上下死区，原始通道值。
 static Shoot_Init_Config_s shoot_init_config = {
     .friction_motor_config = {
         FRICTION_MOTOR_CONFIG(5),
