@@ -96,6 +96,8 @@ static HorizontalSeq_e horizontal_seq = HSEQ_IDLE;
 static float horizontal_big_yaw_target;
 // 进入折叠时保持不变的世界航向；底盘旋转后大 Yaw 关节角逼近目标，再锁定关节回中小 Yaw。
 static float horizontal_hold_yaw;
+// 使能后的首次回位：大小 Pitch 到位前通知底盘不要进入 FOLLOW。
+static uint8_t enable_pitch_recovering;
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -524,8 +526,11 @@ static void RemoteControlSet(void)
     Shoot_Ctrl_Cmd_s *shoot_cmd = &robot->shoot->shoot_ctrl_cmd;
     *shoot_cmd = (Shoot_Ctrl_Cmd_s){0};
 
+    const uint8_t gimbal_was_off = (gimbal_cmd->gimbal_mode == GIMBAL_POWER_OFF);
     robot->robot_mode = ROBOT_POWER_OFF;
     gimbal_cmd->gimbal_mode = GIMBAL_POWER_OFF;
+    if (gimbal_was_off)
+        enable_pitch_recovering = 0;
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
     gimbal_cmd->big_yaw_joint_lock = 0;
@@ -673,6 +678,14 @@ static void RemoteControlSet(void)
     else if (SmallPitchNearDeg(0.0f))
         aim_small_settled = 1;
     const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
+
+    // 使能首拍记录回位等待；水平折叠/进入折叠时不等待竖直回位。
+    if (gimbal_was_off && gimbal_cmd->gimbal_mode != GIMBAL_POWER_OFF)
+        enable_pitch_recovering = (horizontal_seq == HSEQ_IDLE) ? 1U : 0U;
+    if (enable_pitch_recovering &&
+        (fold_mode || horizontal_seq != HSEQ_IDLE ||
+         (fold_ready && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL) && SmallPitchNearDeg(0.0f))))
+        enable_pitch_recovering = 0;
 
     // 视觉跟踪：当前模式的导航档/折叠档不接管；旧模式恢复旧的跟踪逻辑。
     const uint8_t horizontal_seq_idle = (horizontal_seq == HSEQ_IDLE);
@@ -922,7 +935,9 @@ static void BoardCommSend(void)
     FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid,
                &send_data.passage_flag, &send_data.passage_yaw_delta);
     // 切换过渡态暂停底盘 FOLLOW；稳定水平态通知底盘使用新的跟随参考角。
-    if (horizontal_seq == HSEQ_CHASSIS_ALIGN)
+    if (enable_pitch_recovering)
+        send_data.follow_flags = SENTRY_FOLLOW_FLAG_WAIT_PITCH;
+    else if (horizontal_seq == HSEQ_CHASSIS_ALIGN)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_ALIGN;
     else if (horizontal_seq == HSEQ_HORIZONTAL)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_HORIZONTAL;

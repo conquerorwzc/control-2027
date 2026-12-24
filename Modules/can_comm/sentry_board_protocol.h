@@ -9,6 +9,8 @@ typedef enum
     SENTRY_FOLLOW_FLAG_HORIZONTAL = 1u << 1,
     // 进入水平折叠时由底盘 FOLLOW 对齐到标定的大 Yaw 关节角。
     SENTRY_FOLLOW_FLAG_ALIGN = 1u << 2,
+    // 云台使能后等待大/小 Pitch 回位完成，期间底盘不进入 FOLLOW。
+    SENTRY_FOLLOW_FLAG_WAIT_PITCH = 1u << 3,
 } SentryFollowFlag_e;
 
 // 水平过洞折叠的大 Yaw 关节目标（rad）。云台与底盘共用，底盘据此计算 FOLLOW 目标。

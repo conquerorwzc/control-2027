@@ -262,13 +262,21 @@ static void RemoteControlSet()
     // 水平切换的过渡态暂停旋转，只保留平移。
     const uint8_t align_follow =
         (SENTRY_RC_MODE && (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN)) ? 1U : 0U;
+    const uint8_t wait_pitch =
+        (SENTRY_RC_MODE && (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH)) ? 1U : 0U;
 #if SENTRY_RC_MODE
     chassis_ctrl_cmd->follow_target_angle =
         align_follow ? HorizontalFollowTargetAngleDeg() : 0.0f;
 #else
     chassis_ctrl_cmd->follow_target_angle = 0.0f;
 #endif
-    if (align_follow)
+    if (wait_pitch)
+    {
+        // 云台使能后先等大/小 Pitch 回位，期间底盘不进入 FOLLOW。
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else if (align_follow)
     {
         // 进入水平折叠：底盘 FOLLOW 转到标定的大 Yaw 关节角。
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
@@ -291,7 +299,7 @@ static void RemoteControlSet()
 
 #if SENTRY_RC_MODE
     // 左[中]/[上]为导航时：右[上]扫头/不允许 follow；右[中]扫头结束恢复云台 follow。
-    if (!align_follow && robot->control_mode == NAVIGATOR_MODE &&
+    if (!wait_pitch && !align_follow && robot->control_mode == NAVIGATOR_MODE &&
         switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
@@ -438,6 +446,7 @@ static void PassageControlSet(void)
     if (robot->control_mode != NAVIGATOR_MODE || !nav_cmd_valid ||
         chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ||
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH) ||
         flag == NAV_PASSAGE_NORMAL)
     {
         passage_active = 0;
