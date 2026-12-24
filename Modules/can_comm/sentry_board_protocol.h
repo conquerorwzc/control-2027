@@ -27,7 +27,7 @@ typedef struct {
     uint8_t switch_left;
     uint8_t rc_online;
     union {
-        uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态；bit2 = 底盘对齐到水平大 Yaw 目标
+        uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态；bit2 = 底盘对齐；bit3 = 等待 Pitch 回位
         uint8_t follow_disabled;  // 兼容原 0/1 写法，与 follow_flags 共用一个字节
     };
     uint8_t passage_flag;  // 0=普通/释放，1=增量对齐，2=保持航向

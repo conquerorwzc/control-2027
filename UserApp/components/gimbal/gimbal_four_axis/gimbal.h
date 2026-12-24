@@ -344,7 +344,7 @@ typedef struct {
 } BigYawVirtualImuInstance;
 
 typedef struct {
-    Motor_Init_Config_s big_yaw_motor_config;      // DM-J4310
+    Motor_Init_Config_s big_yaw_motor_config;      // DM-J4310M
     Motor_Init_Config_s small_yaw_motor_config;    // DM-J4310
     Motor_Init_Config_s big_pitch_motor_config;    // DM-J4310
     Motor_Init_Config_s small_pitch_motor_config;  // DM-J4310

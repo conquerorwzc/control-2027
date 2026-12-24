@@ -54,7 +54,7 @@ static uint8_t HasVisionTarget(const Vision_Receive_s *data)
 }
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
-// DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
+// DM-J4310/J4310M 的累计角度反馈为 rad，板间报文使用 deg。
 static float Delta_Yaw(const GimbalInstance *gimbal_ins)
 {
     const float small_yaw_rad = gimbal_ins->small_yaw_motor->measure.total_angle;
@@ -63,11 +63,10 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
 }
 
 /* ---- 大 Pitch 折叠流程 ----
- * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。大小 Pitch 同时动作：
- *   竖 -> 平：① 小 Pitch -> 让位角 与 大 Pitch 折下 同时开始
- *              ② 大 Pitch 到位后，小 Pitch -> 0
- *   平 -> 竖：① 小 Pitch -> 让位角 与 大 Pitch 抬起 同时开始
- *              ② 小 Pitch -> 0
+ * 水平折叠由 fold_mode 触发：左[下]+右[上]，或导航过洞请求。
+ * 两个方向都不抬小 Pitch：始终把 IMU Pitch 保持 0，只让大 Pitch 动：
+ *   竖 -> 平：大 Pitch 折下
+ *   平 -> 竖：大 Pitch 抬起
  * kFoldBigDelayMs 可给大 Pitch 加一点延迟（默认 0 = 完全同时）。
  * 折叠期间 pitch_hold_active = 1，禁止 HoldPitchTargetLevel() 把目标改成 0。
  * 大 Pitch 超时未到位则结束流程、保持当前姿态。 */
@@ -82,7 +81,8 @@ typedef enum {
 static FoldState_e fold_state = FOLD_IDLE;
 static Gimbal_Big_Pitch_Pose_e fold_pose = GIMBAL_BIG_PITCH_VERTICAL;  // 当前稳定姿态
 static float fold_stage_start_ms;
-// 左[上]水平过洞的进入/退出顺序：先大小 Yaw 到位再折叠；
+// 水平过洞的进入/退出顺序：进入由底盘 FOLLOW 把大 Yaw 关节对齐到目标，
+// 再回中小 Yaw 后折叠；
 // 退出先折直，Yaw 保持当前世界朝向不动，之后由底盘 FOLLOW 对齐。
 typedef enum {
     HSEQ_IDLE = 0,
@@ -339,7 +339,8 @@ static void FinishHorizontalToVertical(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
     horizontal_seq = HSEQ_IDLE;
 }
 
-// 左[上]进入时先把大小 Yaw 都转到低头目标，两个 Yaw 都到位后才允许折叠；
+// 进入水平时保持当前世界朝向，由底盘 FOLLOW 把大 Yaw 关节带到目标；
+// 大 Yaw 到位后锁关节、回中小 Yaw，再允许折叠。
 // 离开时先折回竖直，Yaw 保持当前世界朝向不动，由底盘 FOLLOW 对齐。
 // 返回本周期传给 UpdateFold 的姿态目标。
 static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd,
@@ -397,7 +398,7 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
         return GIMBAL_BIG_PITCH_VERTICAL;
 
     case HSEQ_FOLD_DOWN:
-        // 水平折叠启动后即使离开左[上]也先折完，再由水平态折回，避免卡在中间姿态。
+        // 水平折叠启动后即使 fold_mode 取消也先折完，再由水平态折回，避免卡在中间姿态。
         gimbal_cmd->big_yaw_joint_lock = 1;
         gimbal_cmd->big_yaw_joint_target_rad = horizontal_big_yaw_target;
         CenterSmallYaw(gimbal_cmd);
@@ -654,13 +655,13 @@ static void RemoteControlSet(void)
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     // 视觉跟踪与扫头会整体覆盖它；水平进入/折叠/恢复期间禁止大 Yaw 遥控。
-    // 左[中]导航屏蔽右摇杆输入；左[上]洞姿态把水平轴交给底盘直接控车旋转，不再改云台 Yaw。
+    // 左[中]导航屏蔽右摇杆输入；水平档（左[下]+右[上]）把水平轴交给底盘直接控车旋转，不再改云台 Yaw。
     const uint8_t right_stick_yaw_ignored = nav_only || fold_mode;
     if (!gimbal_yaw_remote_locked && !right_stick_yaw_ignored &&
         fabsf((float)robot->rc_data[TEMP].rc.rocker_r_) > REMOTE_YAW_DEADBAND)
         gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // ---- 当前模式左[上]折叠到水平；旧模式始终竖直 ----
+    // ---- 当前模式由 fold_mode 触发水平折叠；旧模式按左[上]折叠 ----
     gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
     UpdateFold(gimbal_cmd, horizontal_fold_want);
 
@@ -691,8 +692,8 @@ static void RemoteControlSet(void)
     const uint8_t horizontal_seq_idle = (horizontal_seq == HSEQ_IDLE);
     const uint8_t vision_track =
         horizontal_seq_idle && !fold_mode && auto_aim_allowed && has_target && aim_ready;
-    // 扫头：导航档（左[中]）和待命档都允许，折叠档禁用；右[上]且竖直到位、
-    // 连续 500 ms 没有目标就立刻开始。
+    // 扫头：非折叠状态下右[上]、竖直到位且连续 500 ms 无目标；
+    // 左[中]/左[上]均可，左[下]+右[上]属于水平折叠。
     const uint8_t want_sweep =
         horizontal_seq_idle && !fold_mode && switch_is_up(right) && fold_ready && !has_target &&
         (now_ms - vision_last_target_ms >= 500.0f);
@@ -853,13 +854,13 @@ static void __attribute__((optimize("no-finite-math-only"))) FillNavPassageFeedb
 }
 
 /**
- * @brief 双板通信发送：保留原 24 字节布局，追加导航数据，总长 40 字节。
+ * @brief 双板通信发送：远端 24 字节布局后追加导航/过洞数据，当前总长 45 字节。
  *        [0..7] 左右摇杆与拨轮，[8..9] 大 Yaw 角度 0~360°，[10] 右拨杆。
  */
 static void BoardCommSend(void)
 {
     // RobotTask 约 1kHz，这里按 BOARD_COMM_PERIOD_MS 门控到约 100Hz；
-    // 哨兵 40B 载荷加协议头尾共拆 6 个 CAN 帧。
+    // 当前 45B 载荷加协议头尾共拆 7 个 CAN 帧。
     static float last_ms = -BOARD_COMM_PERIOD_MS;
     float now_ms = DWT_GetTimeline_ms();
     if (now_ms - last_ms < BOARD_COMM_PERIOD_MS)
@@ -879,8 +880,8 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
 
-    // 左[中]导航屏蔽右摇杆，不把水平轴下发给底盘；左[上]洞姿态下底盘用它直接控车旋转；
-    // 左[下]仍由云台自己用于 Yaw，底盘不会采用这个字段。
+    // 左[中]导航屏蔽右摇杆，不把水平轴下发给底盘；左[下]+右[上]水平档下底盘用它直接控车旋转；
+    // 左[下]竖直手动档仍由云台自己用于 Yaw，底盘不会采用这个字段。
     transmit_data.value = switch_is_mid(rc->rc.switch_left) ? 0 : (int16_t)rc->rc.rocker_r_;
     board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];

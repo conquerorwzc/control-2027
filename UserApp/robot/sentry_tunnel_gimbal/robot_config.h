@@ -18,7 +18,7 @@
 // （0x12 是大 Pitch 的 Master 反馈 ID，原来的角度高速报文正好撞上它）。
 #define BOARD_TX_ID 0x210
 #define BOARD_RX_ID 0x211
-// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；24B 载荷拼成 28B 帧、拆 4 个 CAN 帧。
+// 发送周期（ms）。遥控源本身约 70Hz，100Hz 已足够；45B 载荷拼成 49B 帧、拆 7 个 CAN 帧。
 #define BOARD_COMM_PERIOD_MS 10.0f
 // 仅大 Yaw 自转补偿使用的反馈新鲜度；不改原双板通信 10s 离线判定。
 #define CHASSIS_SPIN_FEEDBACK_TIMEOUT_MS 100U
@@ -175,7 +175,7 @@ static Shoot_Init_Config_s shoot_init_config = {
 
 /*
 | 对象 | 角度反馈 | 速度反馈 | 速度环输出 |
-| 大 Yaw：DM-J4310 | 虚拟 IMU 累计航向，deg | 电机速度，rad/s | DM 力矩指令 |
+| 大 Yaw：DM-J4310M | 虚拟 IMU 累计航向，deg | 电机速度，rad/s | DM 力矩指令 |
 | 大 Pitch：DM-J4310 | 电机累计角度，rad | 电机速度，rad/s | DM 力矩指令 |
 | 小 Yaw：DM-J4310 | IMU 累计 Yaw，° | `Gyro[2]`，rad/s | DM 力矩指令，N*m |
 | 小 Pitch：DM-J4310 | IMU Pitch，° | `Gyro[0]`，rad/s | DM 力矩指令 |
@@ -211,7 +211,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅,4310额定3，峰值7
                             .IntegralLimit = 3.0f,  // N*m，积分输出限幅
-                            .Output_LPF_RC = 0.0005f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Output_LPF_RC = 0.0005f, // s，输出低通(约318Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
@@ -250,7 +250,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 3.0f,   // N*m，积分输出限幅；新前馈残差 <0.12，留一点余量
-                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约80Hz@1kHz)，压 IMU 陀螺噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
@@ -278,7 +278,6 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .tx_period_ms = 2,  // 大 Yaw 500 Hz（原为给 CAN1 让带宽降到 200 Hz，见 2f0009b）
             .controller_param_init_config =
                 {
-//TODO：大YAW参数目前无法确认这是12/11极限版本
                     .speed_PID =
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
@@ -287,7 +286,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
                             .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.1f,  // N*m，积分输出限幅
-                            .Output_LPF_RC = 0.002f, // s，输出低通(约53Hz@1kHz)，压编码器速度噪声
+                            .Output_LPF_RC = 0.002f, // s，输出低通(约80Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
@@ -324,7 +323,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                             .DeadBand = 0.0f,          // rad/s，速度误差死区
                             .MaxOut = 10.0f,           // N*m，数值复用大 Pitch 速度环
                             .IntegralLimit = 3.5f,   // N*m，数值复用大 Pitch 速度环
-                            .Output_LPF_RC = 0.002f,  // s，输出低通(约53Hz@1kHz)，压 IMU 陀螺噪声
+                            .Output_LPF_RC = 0.002f,  // s，输出低通(约80Hz@1kHz)，压 IMU 陀螺噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
                         },
                     .angle_PID =
@@ -476,7 +475,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
 };
 #endif
 
-// 双板通信配置：24 字节遥控/云台数据，CAN1 发送。
+// 双板通信配置：CAN1 接收 24B 底盘反馈，发送 sizeof(SentryGimbalToChassis_s)=45B 数据。
 static CANComm_Init_Config_s comm_config = {
     .recv_data_len = 24,
     .send_data_len = sizeof(SentryGimbalToChassis_s),
@@ -489,7 +488,7 @@ static CANComm_Init_Config_s comm_config = {
     },
 };
 
-// 仅作为 24 字节发送缓冲使用，不做 CAN 注册（H7/F4 通用，不依赖 CANInstance 的 txconf 类型）。
+// 仅作为 24 字节遥控数据缓冲使用，不包含导航扩展，不做 CAN 注册（H7/F4 通用，不依赖 CANInstance 的 txconf 类型）。
 typedef struct {
     uint8_t tx_buff[sizeof(GimbalToChassis_s)];
 } BoardCommBuffer_s;
