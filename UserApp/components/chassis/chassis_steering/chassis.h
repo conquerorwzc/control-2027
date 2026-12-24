@@ -38,7 +38,7 @@ typedef enum
     WHEEL_COUNT,
 } Chassis_Wheel_Index_e;
 
-#define MAX_WHEEL_SPEED 40000.0f
+#define MAX_WHEEL_SPEED 54000.0f
 
 typedef enum
 {

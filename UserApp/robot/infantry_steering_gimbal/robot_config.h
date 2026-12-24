@@ -62,7 +62,7 @@
 #ifdef SHOOT_LOADER_CALIB_SLOW
 #define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；只决定连发速度，模式由左拨杆短按/长按决定
 #else
-#define LOADER_STEP_PERIOD_UP_MS 67U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
+#define LOADER_STEP_PERIOD_UP_MS 50U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
 #endif
 
 //遥控器方向
@@ -416,7 +416,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
             .Yaw = -90.0f,
             .Pitch = 180.0f,
             .Roll = 0.0f,
-            .GyroOffset = {0.00394105166f, -0.00444323523f, -0.00210900069f},
+            .GyroOffset = {0.00411490025f, -0.00407819077f, -0.00198221812f},
         },
 #if GRAVITY_CALIB_ENABLE
     // 重力扫频点位示例（确认台架行程后再取消注释）。

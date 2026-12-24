@@ -133,11 +133,14 @@ DMMotorInstance* DMMotorInit(Motor_Init_Config_s* config) {
   config->can_init_config.id = motor;
   motor->motor_can_instance = CANRegister(&config->can_init_config);
 
+  // 离线超时的单位不是 ms，而是 DaemonTask 的节拍数：该任务 100 Hz，
+  // 20 拍 ≈ 200 ms，与 gimbal.c 里虚拟 IMU 的反馈老化阈值（SystemCoreClock / 5）对齐。
+  // 注意：这是所有 DM 电机共用的默认值，改大后每台 DM 电机的离线判定都会变慢。
   // todo: 有shit，开了之后有时候电机控不了
   Daemon_Init_Config_s conf = {
       .callback = DMMotorLostCallback,
       .owner_id = motor,
-      .reload_count = 10,
+      .reload_count = 20,
   };
   motor->daemon = DaemonRegister(&conf);
 

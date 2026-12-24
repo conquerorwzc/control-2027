@@ -129,38 +129,53 @@ static void IMU_LeverArm_Compensation(float accel[3], float gyro[3], float offse
   accel[Z] -= a_c[Z];
 }
 
+/* 陀螺仪零偏在线标定持续时间，单位秒。改这里即可调整“擦零漂”时长。
+ * 采样约每 2 ms 一次（1 ms 温度控制 + 1 ms 采样间隔，另有 SPI 读取耗时），
+ * 60 s 约 3 万次采样；按实际时间累计，不再依赖 sample_count。 */
+#define INS_GYRO_CALI_DURATION_S 60.0f
+
 /**
  * @brief 调试用陀螺仪校准函数，用于测量陀螺仪零偏值
- * @param sample_count 采样次数
+ * @param duration_s 采样持续时间，单位 s；窗口从 IMU 温度进入 39~41°C 后开始计时
  * @return void
  */
-static void INS_CalibrateGyroForDebug(uint16_t sample_count) {
+static void INS_CalibrateGyroForDebug(float duration_s) {
   float gyro_sum[3] = {0.0f, 0.0f, 0.0f};
+  uint32_t sample_count = 0U;
 
   // 重置陀螺仪偏差值
   for (uint8_t i = 0; i < 3; i++) {
     BMI088.GyroOffset[i] = 0.0f;
   }
 
-  // 采集指定次数的数据
-  for (uint16_t i = 0; i < sample_count; i++) {
+  // 先等温度进入 39~41°C，升温等待不计入标定窗口
+  do {
+    BMI088_Read(&BMI088);
+    IMU_Temperature_Ctrl();
+    DWT_Delay(0.001);
+  } while (BMI088.Temperature <= 39.0f || BMI088.Temperature >= 41.0f);
+
+  const float start_time = DWT_GetTimeline_s();
+  do {
+    // 累加陀螺仪读数（当前读数已由上一轮/上面的温度等待读取）
+    for (uint8_t j = 0; j < 3; j++) {
+      gyro_sum[j] += BMI088.Gyro[j];
+    }
+    sample_count++;
+    DWT_Delay(0.001);  // 1ms延时
 
     do {
       BMI088_Read(&BMI088);
       IMU_Temperature_Ctrl();
       DWT_Delay(0.001);
     } while (BMI088.Temperature <= 39.0f || BMI088.Temperature >= 41.0f);
-
-    // 累加陀螺仪读数
-    for (uint8_t j = 0; j < 3; j++) {
-      gyro_sum[j] += BMI088.Gyro[j];
-    }
-    DWT_Delay(0.001);  // 1ms延时
-  }
+  } while (DWT_GetTimeline_s() - start_time < duration_s);
 
   // 计算平均值作为零偏
-  for (uint8_t i = 0; i < 3; i++) {
-    BMI088.GyroOffset[i] = gyro_sum[i] / sample_count;
+  if (sample_count > 0U) {
+    for (uint8_t i = 0; i < 3; i++) {
+      BMI088.GyroOffset[i] = gyro_sum[i] / (float)sample_count;
+    }
   }
 }
 
@@ -203,7 +218,7 @@ INS_t *INS_Init(IMU_Init_Config_s *imu_init_config) {
       BMI088.GyroOffset[i]=imu_init_config->GyroOffset[i];
   }
   else {
-    INS_CalibrateGyroForDebug(5000);
+    INS_CalibrateGyroForDebug(INS_GYRO_CALI_DURATION_S);
   }
 
   // 手动计算加速度缩放因子，因为我们跳过了完整的校准过程
