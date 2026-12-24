@@ -128,6 +128,25 @@ static float RemoteAxisToWz(int16_t channel, float deadband)
 {
     return -RemoteChannelToOutput(channel, deadband, REMOTE_ROTATEMAX);
 }
+
+#if SENTRY_RC_MODE
+// 目标大 Yaw 关节角换算为底盘 FOLLOW 的 offset_angle 目标。
+// offset_angle = YAW_ALIGN_ANGLE - 归一化的大 Yaw 角，与 CalcOffsetAngle() 的符号约定一致。
+static float HorizontalFollowTargetAngleDeg(void)
+{
+    float joint_deg = kSentryHorizontalBigYawRad * RAD_2_DEGREE;
+    joint_deg = fmodf(joint_deg, 360.0f);
+    if (joint_deg < 0.0f)
+        joint_deg += 360.0f;
+
+    float target = YAW_ALIGN_ANGLE - joint_deg;
+    while (target > 180.0f)
+        target -= 360.0f;
+    while (target <= -180.0f)
+        target += 360.0f;
+    return target;
+}
+#endif
 #ifndef USE_LOCAL_RC
 // 云台板从 UART7 接收导航速度，经 CAN1 0x210 的 nav_* 字段转发。
 // 导航和两种遥控共用三轴指令入口，保存本周期指令是否有效。
@@ -241,8 +260,21 @@ static void RemoteControlSet()
     // 左[上]洞姿态用右摇杆水平轴直接控车旋转（云台侧该档不再用它改 Yaw）。
     // 导航档不进入这个分支，右摇杆输入不会叠加到导航指令上。
     // 水平切换的过渡态暂停旋转，只保留平移。
+    const uint8_t align_follow =
+        (SENTRY_RC_MODE && (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN)) ? 1U : 0U;
+#if SENTRY_RC_MODE
+    chassis_ctrl_cmd->follow_target_angle =
+        align_follow ? HorizontalFollowTargetAngleDeg() : 0.0f;
+#else
     chassis_ctrl_cmd->follow_target_angle = 0.0f;
-    if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED)
+#endif
+    if (align_follow)
+    {
+        // 进入水平折叠：底盘 FOLLOW 转到标定的大 Yaw 关节角。
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED)
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = 0.0f;
@@ -259,7 +291,7 @@ static void RemoteControlSet()
 
 #if SENTRY_RC_MODE
     // 左[中]/[上]为导航时：右[上]扫头/不允许 follow；右[中]扫头结束恢复云台 follow。
-    if (robot->control_mode == NAVIGATOR_MODE &&
+    if (!align_follow && robot->control_mode == NAVIGATOR_MODE &&
         switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
@@ -405,6 +437,7 @@ static void PassageControlSet(void)
     const INS_t *imu = robot->chassis->chassis_IMU;
     if (robot->control_mode != NAVIGATOR_MODE || !nav_cmd_valid ||
         chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ||
         flag == NAV_PASSAGE_NORMAL)
     {
         passage_active = 0;
@@ -653,7 +686,9 @@ static void DualBoardCtrlSet()
         // 竖直档继续使用大小 Yaw 的合成朝向。
         const float big_yaw_angle = (float)sentry_rx->remote.gimbal_yaw_angle;
         const float small_yaw_delta = (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
-        rc_data_old->Yaw_motor_angle = switch_is_up(sentry_rx->switch_left)
+        const uint8_t horizontal_yaw =
+            (sentry_follow_flags & (SENTRY_FOLLOW_FLAG_ALIGN | SENTRY_FOLLOW_FLAG_HORIZONTAL)) != 0;
+        rc_data_old->Yaw_motor_angle = (switch_is_up(sentry_rx->switch_left) || horizontal_yaw)
                                            ? big_yaw_angle
                                            : big_yaw_angle + small_yaw_delta;
         rc_data_old->Switch_right = sentry_rx->remote.switch_right;

@@ -2,8 +2,17 @@
 
 #include "board_protocol.h"
 
-#define SENTRY_FOLLOW_FLAG_DISABLED 0x01U
-#define SENTRY_FOLLOW_FLAG_HORIZONTAL 0x02U
+typedef enum
+{
+    SENTRY_FOLLOW_FLAG_NONE = 0,
+    SENTRY_FOLLOW_FLAG_DISABLED = 1u << 0,
+    SENTRY_FOLLOW_FLAG_HORIZONTAL = 1u << 1,
+    // 进入水平折叠时由底盘 FOLLOW 对齐到标定的大 Yaw 关节角。
+    SENTRY_FOLLOW_FLAG_ALIGN = 1u << 2,
+} SentryFollowFlag_e;
+
+// 水平过洞折叠的大 Yaw 关节目标（rad）。云台与底盘共用，底盘据此计算 FOLLOW 目标。
+static const float kSentryHorizontalBigYawRad = -2.235f;
 
 // 哨兵专用扩展：遥控数据、云台系导航速度与过洞航向请求。
 #pragma pack(1)
@@ -16,7 +25,7 @@ typedef struct {
     uint8_t switch_left;
     uint8_t rc_online;
     union {
-        uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态，保持新的相对角
+        uint8_t follow_flags;     // bit0 = 暂停 FOLLOW；bit1 = 水平稳定态；bit2 = 底盘对齐到水平大 Yaw 目标
         uint8_t follow_disabled;  // 兼容原 0/1 写法，与 follow_flags 共用一个字节
     };
     uint8_t passage_flag;  // 0=普通/释放，1=增量对齐，2=保持航向

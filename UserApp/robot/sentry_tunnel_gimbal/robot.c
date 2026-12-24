@@ -86,13 +86,16 @@ static float fold_stage_start_ms;
 // 退出先折直，Yaw 保持当前世界朝向不动，之后由底盘 FOLLOW 对齐。
 typedef enum {
     HSEQ_IDLE = 0,
-    HSEQ_YAW_PARK,
+    HSEQ_CHASSIS_ALIGN,
     HSEQ_FOLD_DOWN,
     HSEQ_HORIZONTAL,
     HSEQ_FOLD_UP,
+    HSEQ_YAW_CENTER,
 } HorizontalSeq_e;
 static HorizontalSeq_e horizontal_seq = HSEQ_IDLE;
 static float horizontal_big_yaw_target;
+// 进入折叠时保持不变的世界航向；底盘旋转后大 Yaw 关节角逼近目标，再锁定关节回中小 Yaw。
+static float horizontal_hold_yaw;
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -104,6 +107,8 @@ static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让�
 static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
 static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
+// 底盘 FOLLOW 是外环，稳态误差比云台直接闭环大；进入折叠的首次关节对齐不能沿用 0.5°。
+static const float kChassisAlignTolDeg = 3.0f;
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
@@ -268,8 +273,19 @@ static uint8_t BigYawJointNear(float target_rad)
     const DMMotorInstance *motor = robot->gimbal->big_yaw_motor;
     if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
         return 0;
-    return fabsf((motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
+    return fabsf(WrapRadPi(motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
            kHorizontalYawParkTolDeg;
+}
+
+static uint8_t BigYawChassisAlignNear(float target_rad)
+{
+    if (robot->gimbal == NULL || robot->gimbal->big_yaw_motor == NULL)
+        return 0;
+    const DMMotorInstance *motor = robot->gimbal->big_yaw_motor;
+    if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
+        return 0;
+    return fabsf(WrapRadPi(motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
+           kChassisAlignTolDeg;
 }
 
 // 小 Yaw 是否已回到机械中位。
@@ -283,16 +299,31 @@ static uint8_t SmallYawNearCenter(void)
     return fabsf(Delta_Yaw(robot->gimbal)) <= kHorizontalYawParkTolDeg;
 }
 
+// 读取当前头部世界航向。
+static uint8_t GetGimbalWorldYaw(float *yaw)
+{
+    if (robot->gimbal == NULL || yaw == NULL)
+        return 0;
+    if (robot->gimbal->big_yaw_virtual_imu.valid)
+    {
+        *yaw = robot->gimbal->big_yaw_virtual_imu.YawTotalAngle;
+        return 1;
+    }
+    else if (robot->gimbal->gimbal_IMU_data != NULL)
+    {
+        *yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+        return 1;
+    }
+    return 0;
+}
+
 // 大 Yaw 切到关节角闭环时，小 Yaw 仍按世界航向目标闭环。
 // 把世界航向目标取成虚拟 IMU 航向，使小 Yaw 回到机械中位；虚拟 IMU 无效时退回当前头部航向。
 static void CenterSmallYaw(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 {
-    if (robot->gimbal == NULL)
-        return;
-    if (robot->gimbal->big_yaw_virtual_imu.valid)
-        gimbal_cmd->yaw = robot->gimbal->big_yaw_virtual_imu.YawTotalAngle;
-    else if (robot->gimbal->gimbal_IMU_data != NULL)
-        gimbal_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+    float yaw;
+    if (GetGimbalWorldYaw(&yaw))
+        gimbal_cmd->yaw = yaw;
 }
 
 // 退出水平：释放大 Yaw 关节角锁，Yaw 保持当前世界朝向不主动转回；
@@ -300,12 +331,9 @@ static void CenterSmallYaw(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 static void FinishHorizontalToVertical(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 {
     gimbal_cmd->big_yaw_joint_lock = 0;
-    if (robot->gimbal != NULL) {
-        if (robot->gimbal->big_yaw_virtual_imu.valid)
-            gimbal_cmd->yaw = robot->gimbal->big_yaw_virtual_imu.YawTotalAngle;
-        else if (robot->gimbal->gimbal_IMU_data != NULL)
-            gimbal_cmd->yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
-    }
+    float yaw;
+    if (GetGimbalWorldYaw(&yaw))
+        gimbal_cmd->yaw = yaw;
     horizontal_seq = HSEQ_IDLE;
 }
 
@@ -322,15 +350,37 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
             // 关节目标取与当前大 Yaw 关节角最近的等价角，避免绕一整圈。
             const float current_joint = CurrentBigYawJoint();
             horizontal_big_yaw_target =
-                current_joint + WrapRadPi(SENTRY_HORIZONTAL_BIG_YAW_RAD - current_joint);
-            gimbal_cmd->big_yaw_joint_lock = 1;
-            gimbal_cmd->big_yaw_joint_target_rad = horizontal_big_yaw_target;
-            CenterSmallYaw(gimbal_cmd);
-            horizontal_seq = HSEQ_YAW_PARK;
+                current_joint + WrapRadPi(kSentryHorizontalBigYawRad - current_joint);
+            float hold_yaw;
+            if (robot->gimbal != NULL && robot->gimbal->gimbal_IMU_data != NULL)
+                horizontal_hold_yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
+            else if (GetGimbalWorldYaw(&hold_yaw))
+                horizontal_hold_yaw = hold_yaw;
+            else
+                horizontal_hold_yaw = gimbal_cmd->yaw;
+            gimbal_cmd->yaw = horizontal_hold_yaw;
+            horizontal_seq = HSEQ_CHASSIS_ALIGN;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
 
-    case HSEQ_YAW_PARK:
+    case HSEQ_CHASSIS_ALIGN:
+        // 大 Yaw 关节不锁，保持世界航向；由底盘 FOLLOW 旋转，直到关节角到达标定目标。
+        gimbal_cmd->big_yaw_joint_lock = 0;
+        gimbal_cmd->yaw = horizontal_hold_yaw;
+        if (!fold_mode) {
+            FinishHorizontalToVertical(gimbal_cmd);
+            return GIMBAL_BIG_PITCH_VERTICAL;
+        }
+        if (BigYawChassisAlignNear(horizontal_big_yaw_target)) {
+            // 大 Yaw 由底盘带到目标后锁关节，再回中小 Yaw，避免继续由底盘拖动。
+            gimbal_cmd->big_yaw_joint_lock = 1;
+            gimbal_cmd->big_yaw_joint_target_rad = horizontal_big_yaw_target;
+            CenterSmallYaw(gimbal_cmd);
+            horizontal_seq = HSEQ_YAW_CENTER;
+        }
+        return GIMBAL_BIG_PITCH_VERTICAL;
+
+    case HSEQ_YAW_CENTER:
         gimbal_cmd->big_yaw_joint_lock = 1;
         gimbal_cmd->big_yaw_joint_target_rad = horizontal_big_yaw_target;
         CenterSmallYaw(gimbal_cmd);
@@ -338,7 +388,7 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
             FinishHorizontalToVertical(gimbal_cmd);
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
-        if (BigYawJointNear(horizontal_big_yaw_target) && SmallYawNearCenter()) {
+        if (SmallYawNearCenter()) {
             horizontal_seq = HSEQ_FOLD_DOWN;
             return GIMBAL_BIG_PITCH_HORIZONTAL;
         }
@@ -588,8 +638,8 @@ static void RemoteControlSet(void)
     const Gimbal_Big_Pitch_Pose_e horizontal_fold_want =
         UpdateHorizontalSequence(gimbal_cmd, fold_mode);
     const uint8_t horizontal_seq_yaw_locked =
-        (horizontal_seq == HSEQ_YAW_PARK) || (horizontal_seq == HSEQ_FOLD_DOWN) ||
-        (horizontal_seq == HSEQ_FOLD_UP);
+        (horizontal_seq == HSEQ_CHASSIS_ALIGN) || (horizontal_seq == HSEQ_YAW_CENTER) ||
+        (horizontal_seq == HSEQ_FOLD_DOWN) || (horizontal_seq == HSEQ_FOLD_UP);
     const uint8_t gimbal_yaw_remote_locked =
         horizontal_seq_yaw_locked || (fold_state != FOLD_IDLE) ||
         (fold_pose != requested_fold_pose);
@@ -782,7 +832,8 @@ static void __attribute__((optimize("no-finite-math-only"))) FillNavPassageFeedb
         isfinite(gimbal->small_yaw_motor->measure.total_angle) &&
         isfinite(gimbal->gimbal_IMU_data->PitchTotalAngle) &&
         isfinite(gimbal->gimbal_IMU_data->Gyro[0]) && BigPitchNear(GIMBAL_BIG_PITCH_HORIZONTAL) &&
-        SmallPitchNearDeg(0.0f) && SmallYawNearCenter() && BigYawJointNear(horizontal_big_yaw_target) &&
+        SmallPitchNearDeg(0.0f) && SmallYawNearCenter() &&
+        BigYawChassisAlignNear(horizontal_big_yaw_target) &&
         DaemonIsOnline(gimbal->big_pitch_motor->daemon) &&
         DaemonIsOnline(gimbal->big_yaw_motor->daemon) && DaemonIsOnline(gimbal->small_yaw_motor->daemon))
         nav_send_data.passage_flag = NAV_PASSAGE_READY;
@@ -871,7 +922,9 @@ static void BoardCommSend(void)
     FillNavCmd(&send_data.nav_vx, &send_data.nav_vy, &send_data.nav_wz, &send_data.nav_valid,
                &send_data.passage_flag, &send_data.passage_yaw_delta);
     // 切换过渡态暂停底盘 FOLLOW；稳定水平态通知底盘使用新的跟随参考角。
-    if (horizontal_seq == HSEQ_HORIZONTAL)
+    if (horizontal_seq == HSEQ_CHASSIS_ALIGN)
+        send_data.follow_flags = SENTRY_FOLLOW_FLAG_ALIGN;
+    else if (horizontal_seq == HSEQ_HORIZONTAL)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_HORIZONTAL;
     else if (horizontal_seq != HSEQ_IDLE)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_DISABLED;
