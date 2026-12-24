@@ -24,7 +24,7 @@ typedef struct {
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
- * @details 左拨杆下档选中底盘，右拨杆中档控制抬升和引导，上档控制勾取和牵引。
+ * @details 左拨杆下档选中底盘，右拨杆中档控制抬升和引导，中档拨至上档触发一次牵引，回中继续执行。
  *          普通切出时保持位置，全停时失能。各档位均按 100 Hz 转发遥控量和全停状态。
  */
 void RobotTask(void);

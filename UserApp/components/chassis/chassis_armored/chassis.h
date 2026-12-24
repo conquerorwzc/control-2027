@@ -33,13 +33,22 @@ typedef enum
     SIDE_COUNT  // 勾取与牵引的总轴数，作为数组长度和循环上界。
 } SideIndex;
 
-/** 右拨杆选择的手动模式。 */
+typedef enum
+{
+    SIDE_IDLE,    // 等待两侧牵引回零和新的触发指令。
+    SIDE_EXTEND,  // 两侧牵引向前伸至软件上限。
+    SIDE_HOOK,    // 牵引保持前端位置，两侧勾取正转至各自堵转失能。
+    SIDE_RETRACT, // 勾取保持失能，两侧牵引回收至接头位置。
+    SIDE_DONE     // 保持接头位置，主控复位前不再触发。
+} SideStage;
+
+/** 底盘当前控制模式。 */
 typedef enum
 {
     CHASSIS_OFF,        // 全停或尚未选中过底盘，各组停止输出。
     CHASSIS_HOLD,       // 普通切出底盘档，麦轮零速，保持已建立的位置参考。
     CHASSIS_LIFT_GUIDE, // 右拨杆中档。右摇杆控制抬升和引导。
-    CHASSIS_TRACTION    // 右拨杆上档。右摇杆横向控制勾取、纵向控制牵引，已回零的抬升冻结轨迹，引导保持目标。
+    CHASSIS_TRACTION    // 右拨杆上档。已回零的抬升冻结轨迹，引导保持目标。
 } ChassisMode;
 
 #define CHASSIS_CMD_TOPIC "armored_chassis_cmd"
@@ -50,7 +59,8 @@ typedef struct
     ChassisMode mode;           // 本周期有效的手动档位或失能状态。
     float forward, left, dial;  // 归一化的车体平移和转向输入
     float lift, guide;          // 手动升降、引导
-    float side_2006, side_3508; // 勾取、牵引的归一化杆量。回中时停止累加目标角，已记零的轴继续保持位置。
+    bool start_traction;        // 仅在底盘中档切至上档的当周期置位。
+    // float side_2006, side_3508; // 原手动勾取、牵引杆量。
 } Chassis_Ctrl_Cmd_s;
 
 /** 抬升几何与回零参数。上挡块为 0 mm，齿条向下伸出为负。 */
@@ -68,8 +78,9 @@ typedef struct
 // CAN3 的角度和角速度均以转子为基准。电流阈值与驱动反馈 real_current 使用相同计数单位。
 typedef struct
 {
-    float rate_2006_deg_s, rate_3508_deg_s, home_rate_deg_s; // 勾取、牵引满杆速率及牵引回零速率幅值（°/s）。
-    float max_3508_deg; // 左右牵引相对各自后挡块的最大正向目标角（转子 °）。
+    float rate_2006_deg_s, rate_3508_deg_s, home_rate_deg_s; // 勾取、牵引及牵引回零速率幅值（°/s）。
+    float max_3508_deg, retract_3508_deg; // 相对各自后挡块的前伸上限和接头位置（转子 °）。
+    float arrive_error_deg, arrive_time_s; // 双侧到位容差（°）和连续确认时间（s）。
 
     // M2006 在运动和位置保持期间都检测堵转，左右轴分别判定。
     float hook_stall_speed_deg_s;         // 转速绝对值低于此值时视为低速（°/s）。
@@ -134,6 +145,8 @@ typedef struct
     float home_elapsed_s[SIDE_COUNT];      // 3508 本轮搜索总时长（s），短暂触挡不清零。
     float contact_s[SIDE_COUNT];           // 2006 疑似堵转或 3508 疑似触挡的连续时间（s）。
     bool hook_stalled[SIDE_COUNT];         // 2006 堵转后仅锁定对应轴，切档不解除，主控复位后清零。
+    SideStage stage;                       // 左右两组轴共用的牵引阶段。
+    float arrive_s;                        // 两台 3508 同时到位的连续时间（s）。
     uint32_t last_tick;                    // 四轴共用的上次 DWT 时间戳。
 } SideState;
 

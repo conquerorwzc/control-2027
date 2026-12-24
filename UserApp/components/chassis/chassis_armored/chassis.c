@@ -312,18 +312,40 @@ static void GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
 /**
  * @brief 逐轴处理勾取堵转失能、牵引回零和正常位置闭环。
  * @param[in,out] chassis 持有四轴各自的零位、目标及回零计时。
- * @param[in] mode 普通切出时只保持已记零的轴，不继续寻零。
- * @param[in] stick_2006 两台 M2006 的归一化横向指令。
- * @param[in] stick_3508 两台 M3508 的归一化竖向指令。
+ * @param[in] cmd 切出底盘时只保持已记零的轴，全停时失能。
  * @note M2006 首次使能时原地记零，堵转后单轴锁定。M3508 向后找挡块，触挡后以此为零位。
  */
-static void SideTask(ChassisInstance *chassis, ChassisMode mode, float stick_2006, float stick_3508)
+static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
 {
     SideState *side = &chassis->side;
     const SideParam *param = &chassis->param->side;
+    const ChassisMode mode = cmd->mode;
 
     // 失能时也更新时间戳，增量只使用相邻两次任务调用的时间间隔。
     const float dt = DWT_GetDeltaT(&side->last_tick);
+
+    const bool starting = cmd->start_traction && side->stage == SIDE_IDLE && side->zero_recorded[LEFT_3508] &&
+                          side->zero_recorded[RIGHT_3508];
+    // 回中不打断牵引。全停或切出底盘时取消未完成的动作，已完成的流程不再触发。
+    if (mode == CHASSIS_OFF || mode == CHASSIS_HOLD)
+    {
+        if (side->stage != SIDE_DONE)
+            side->stage = SIDE_IDLE;
+        side->arrive_s = 0.0f;
+    }
+    else if (starting)
+    {
+        side->stage = SIDE_EXTEND;
+    }
+    else if (side->stage == SIDE_HOOK && side->hook_stalled[LEFT_2006] && side->hook_stalled[RIGHT_2006])
+    {
+        side->stage = SIDE_RETRACT;
+    }
+
+    const bool extending = side->stage == SIDE_EXTEND;
+    const bool moving = extending || side->stage == SIDE_RETRACT;
+    const float target_deg = extending ? param->max_3508_deg : param->retract_3508_deg;
+    bool arrived = true;
 
     for (unsigned int i = 0; i < SIDE_COUNT; ++i)
     {
@@ -340,6 +362,9 @@ static void SideTask(ChassisInstance *chassis, ChassisMode mode, float stick_200
         if (mode == CHASSIS_OFF || (mode == CHASSIS_HOLD && !side->zero_recorded[i]) ||
             !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
         {
+            if (is_3508)
+                arrived = false; // 本轴没有有效反馈，不能确认双侧到位。
+
             // 未确认的堵转或触挡计时不能跨越失能和反馈中断。
             side->contact_s[i] = 0.0f;
             if (is_3508 && !side->zero_recorded[i])
@@ -430,19 +455,46 @@ static void SideTask(ChassisInstance *chassis, ChassisMode mode, float stick_200
             continue;
         }
 
-        const float stick = is_3508 ? stick_3508 : stick_2006;
-        const float rate_deg_s = is_3508 ? param->rate_3508_deg_s : param->rate_2006_deg_s;
-        float offset_deg = side->offset_deg[i] + stick * rate_deg_s * dt;
+        float offset_deg = side->offset_deg[i];
+        // 原手动控制：按摇杆量逐周期累加相对目标角。
+        // const float stick = is_3508 ? cmd->side_3508 : cmd->side_2006;
+        // const float rate_deg_s = is_3508 ? param->rate_3508_deg_s : param->rate_2006_deg_s;
+        // offset_deg += stick * rate_deg_s * dt;
         if (is_3508)
         {
-            // 回零后只保存行程内的目标，持续顶杆也能在反向拨杆时立即回退。
+            if (moving)
+            {
+                // 触发时从各自的实测位置起步，之后按速率推进目标，最后一步贴合端点。
+                const float position_deg = motor->measure.total_angle - side->zero_deg[i];
+                if (starting)
+                    offset_deg = position_deg;
+                const float step_deg = param->rate_3508_deg_s * dt;
+                offset_deg = extending ? fminf(target_deg, offset_deg + step_deg)
+                                       : fmaxf(target_deg, offset_deg - step_deg);
+                arrived &= offset_deg == target_deg && fabsf(position_deg - target_deg) <= param->arrive_error_deg;
+            }
             offset_deg = fmaxf(0.0f, fminf(param->max_3508_deg, offset_deg));
+        }
+        else if (side->stage == SIDE_HOOK)
+        {
+            offset_deg += param->rate_2006_deg_s * dt;
         }
         side->offset_deg[i] = offset_deg;
 
-        // 位置环以多圈角为参考。杆量为零时仍须计算两级 PID，才能保持上次的相对目标。
+        // 位置环以多圈角为参考。目标不变时仍计算两级 PID，保持当前位置指令。
         DJIMotorSetPIDRef(motor, side->zero_deg[i] + offset_deg);
         DJIMotorEnable(motor);
+    }
+
+    // 两侧目标均走完，且实际位置同时进入误差带并持续到位，才切换阶段。
+    if (moving)
+    {
+        side->arrive_s = arrived ? side->arrive_s + dt : 0.0f;
+        if (side->arrive_s >= param->arrive_time_s)
+        {
+            side->stage = extending ? SIDE_HOOK : SIDE_DONE;
+            side->arrive_s = 0.0f;
+        }
     }
 }
 
@@ -455,7 +507,7 @@ void ChassisTask(ChassisInstance *chassis)
     {
         LiftTask(chassis, false, false, 0.0f);
         GuideTask(chassis, false, 0.0f);
-        SideTask(chassis, cmd.mode, 0.0f, 0.0f);
+        SideTask(chassis, &cmd);
         for (unsigned i = 0; i < CORNER_COUNT; ++i)
             DJIMotorStop(chassis->wheel[i]);
         chassis->rotate_command = 0.0f;
@@ -467,7 +519,7 @@ void ChassisTask(ChassisInstance *chassis)
     DriveWheels(chassis, &cmd);
     LiftTask(chassis, true, cmd.mode != CHASSIS_LIFT_GUIDE, cmd.lift);
     GuideTask(chassis, true, cmd.guide);
-    SideTask(chassis, cmd.mode, cmd.side_2006, cmd.side_3508);
+    SideTask(chassis, &cmd);
     for (unsigned i = 0; i < CORNER_COUNT; ++i)
         DJIMotorEnable(chassis->wheel[i]);
 }

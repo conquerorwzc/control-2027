@@ -120,8 +120,11 @@ void RobotTask(void)
         else
         {
             cmd.mode = CHASSIS_TRACTION;
-            cmd.side_3508 = RemoteAxis(remote.rc.rocker_r1);
-            cmd.side_2006 = -RemoteAxis(remote.rc.rocker_r_);
+            // 只有底盘中档切到上档才触发，持杆、上电或失联恢复时不补发。
+            cmd.start_traction = robot.chassis_mode == CHASSIS_LIFT_GUIDE;
+            // 保留原手动勾取、牵引映射，半自动期间不叠加摇杆指令。
+            // cmd.side_3508 = RemoteAxis(remote.rc.rocker_r1);
+            // cmd.side_2006 = -RemoteAxis(remote.rc.rocker_r_);
         }
         // 左摇杆纵轴按实车前进方向取反；拨轮保留原符号，在底盘解算时处理转向。
         cmd.forward = -RemoteAxis(remote.rc.rocker_l1);
