@@ -18,6 +18,8 @@
 
 static ShootInstance *shoot;
 
+static void UpdateFrictionReady(void);
+
 typedef enum
 {
     LOADER_NORMAL = 0, // 正常拨弹，尚无有效的受阻检测窗口。
@@ -45,6 +47,8 @@ ShootInstance *ShootInit(Shoot_Init_Config_s *shoot_init_config)
     shoot = (ShootInstance *)zmalloc(sizeof(ShootInstance));
     // 固定参数只保存引用，配置对象需在整个发射任务期间保持有效。
     shoot->config = shoot_init_config;
+    shoot->friction_ready_target = 0.0f;
+    shoot->friction_ready_band = 0;
     for (int i = 0; i < FRICTION_NUM; ++i)
     {
         shoot_init_config->friction_motor_config[i].controller_param_init_config.current_feedforward_ptr =
@@ -85,6 +89,98 @@ static void FrictionControl(void)
         DJIMotorSetPIDRef(motor, shoot->config->friction_coefficients[i] * shoot->friction_set);
         DJIMotorEnable(motor);
     }
+    UpdateFrictionReady();
+}
+
+static void ResetFrictionReadyState(void)
+{
+    shoot->friction_ready = 0;
+    shoot->friction_ready_band = 0;
+    shoot->friction_ready_since_ms = 0;
+}
+
+// 摩擦轮发射互锁：所有轮速都进入目标窗口并保持一段时间后才允许拨弹。
+static void UpdateFrictionReady(void)
+{
+    const Shoot_Init_Config_s *config = shoot->config;
+    if (!config->friction_fire_interlock_enable) {
+        shoot->friction_ready = 1;
+        shoot->friction_ready_band = 0;
+        return;
+    }
+
+    const float target = shoot->friction_set;
+    if (target == 0.0f) {
+        shoot->friction_ready_target = 0.0f;
+        ResetFrictionReadyState();
+        return;
+    }
+
+    // 摩擦轮目标改变后重新计稳定时间，不能沿用旧目标的判定。
+    if (shoot->friction_ready_target != target) {
+        shoot->friction_ready_target = target;
+        ResetFrictionReadyState();
+    }
+
+    const float enter_ratio = config->friction_ready_tol_ratio > 0.0f
+                                  ? config->friction_ready_tol_ratio : 0.05f;
+    const float exit_ratio = config->friction_ready_exit_ratio > enter_ratio
+                                 ? config->friction_ready_exit_ratio : enter_ratio * 2.0f;
+    const float min_tol = config->friction_ready_min_tol_aps > 0.0f
+                              ? config->friction_ready_min_tol_aps : 1000.0f;
+    const uint32_t hold_ms = config->friction_ready_hold_ms != 0U
+                                 ? config->friction_ready_hold_ms : 200U;
+
+    uint8_t enter_ok = 1;
+    uint8_t exit_ok = 1;
+    for (uint8_t i = 0; i < FRICTION_NUM; ++i) {
+        const DJIMotorInstance *motor = shoot->friction_motor[i];
+        if (motor == NULL || motor->motor_can_instance == NULL ||
+            !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8U ||
+            !isfinite(motor->measure.speed_aps)) {
+            enter_ok = 0;
+            exit_ok = 0;
+            break;
+        }
+        const float motor_target = config->friction_coefficients[i] * target;
+        const float error = fabsf(motor->measure.speed_aps - motor_target);
+        const float enter_tol = fmaxf(min_tol, fabsf(motor_target) * enter_ratio);
+        const float exit_tol = fmaxf(min_tol, fabsf(motor_target) * exit_ratio);
+        if (error > enter_tol)
+            enter_ok = 0;
+        if (error > exit_tol)
+            exit_ok = 0;
+    }
+
+    if (shoot->friction_ready) {
+        if (!exit_ok)
+            ResetFrictionReadyState();
+        return;
+    }
+    if (!enter_ok) {
+        ResetFrictionReadyState();
+        return;
+    }
+
+    const uint32_t now = osKernelSysTick();
+    if (!shoot->friction_ready_band) {
+        shoot->friction_ready_band = 1;
+        shoot->friction_ready_since_ms = now;
+        if (hold_ms == 0U)
+            shoot->friction_ready = 1;
+        return;
+    }
+    if ((uint32_t)(now - shoot->friction_ready_since_ms) >= hold_ms)
+        shoot->friction_ready = 1;
+}
+
+uint8_t ShootFrictionReady(const ShootInstance *instance)
+{
+    if (instance == NULL || instance->config == NULL)
+        return 0;
+    if (!instance->config->friction_fire_interlock_enable)
+        return 1;
+    return instance->friction_ready;
 }
 
 // 统一复位动作状态并设置正常单发/连发参数；退弹只在进入时额外缩小两个输出限幅。
@@ -296,8 +392,15 @@ static void LoaderControl(void)
     // 单发、连发命令直接指定正周期，单位为 ms；停止命令不使用周期。
     uint32_t period = cmd->load_period_ms;
     uint32_t now = osKernelSysTick();
+    Load_Mode_e effective_load_mode = cmd->load_mode;
+    // 每次发射入口都检查当前轮速；保留原始 load_mode，使摩擦轮继续按原前馈运行。
+    if (shoot->config->friction_fire_interlock_enable &&
+        (effective_load_mode == LOAD_1_BULLET || effective_load_mode == LOAD_BURSTFIRE) &&
+        !shoot->friction_ready) {
+        effective_load_mode = LOAD_STOP;
+    }
     // 联动、停止与反馈检查统一放在入口，不增加摩擦轮到速判定。
-    if (shoot->friction_set == 0.0f || cmd->load_mode == LOAD_STOP ||
+    if (shoot->friction_set == 0.0f || effective_load_mode == LOAD_STOP ||
         !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8U)
     {
         LoaderStop();
@@ -306,19 +409,19 @@ static void LoaderControl(void)
 
     // 一齿角度 / 周期得到平均角速度（rad/s），供检测、连发和单发速度前馈共用。
     float speed = shoot->config->loader_step_angle * 1000.0f / (float)period;
-    if (cmd->load_mode != shoot->last_load_mode)
+    if (effective_load_mode != shoot->last_load_mode)
     {
         // 外部模式改变会取消旧退弹动作，并从实际位置进入新模式。
-        LoaderMode(cmd->load_mode, now);
+        LoaderMode(effective_load_mode, now);
         motor->motor_controller.pid_ref = motor->measure.total_angle;
-        if (cmd->load_mode == LOAD_1_BULLET)
+        if (effective_load_mode == LOAD_1_BULLET)
             shoot->last_load_tick = now - period; // 进入单发立即启动第一颗。
     }
 
     // CHECK 不接管输出；BACK 才跳过正常控制，回退结束当周期可立即恢复。
     if (!LoaderJam(speed, now))
     {
-        if (cmd->load_mode == LOAD_BURSTFIRE)
+        if (effective_load_mode == LOAD_BURSTFIRE)
             LoaderBurst(speed, now);
         else
         {
@@ -351,7 +454,7 @@ static void LoaderControl(void)
         }
     }
     // 只记录外部命令模式，自动退弹状态单独由 loader_state 表示。
-    shoot->last_load_mode = cmd->load_mode;
+    shoot->last_load_mode = effective_load_mode;
 }
 
 void ShootTask(void)

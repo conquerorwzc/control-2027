@@ -15,10 +15,6 @@
 #include "vofa.h"
 
 
-#ifndef SENTRY_RC_MODE
-#define SENTRY_RC_MODE 0
-#endif
-
 static RobotInstance robot_instance;
 static RobotInstance *robot = &robot_instance;
 
@@ -98,11 +94,9 @@ static float horizontal_big_yaw_target;
 static float horizontal_hold_yaw;
 // 使能后的首次回位：大小 Pitch 到位前通知底盘不要进入 FOLLOW。
 static uint8_t enable_pitch_recovering;
-#if SENTRY_RC_MODE
 static uint8_t yaw_small_priority_active;
 static uint8_t yaw_small_assist_active;
 static float yaw_small_big_target_rad;
-#endif
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -116,12 +110,10 @@ static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
 static const float kChassisAlignTolDeg = 2.0f;
-#if SENTRY_RC_MODE
 // 竖直模式小 Yaw 优先：小 Yaw 超过启动角后由大 Yaw 补位，回到停止角内锁住大 Yaw。
-static const float kYawAssistStartDeg = 30.0f;
+static const float kYawAssistStartDeg = 15.0f;
 static const float kYawAssistStopDeg = 1.0f;
-static const float kYawAssistMaxRateRadS = 2.0f;
-#endif
+static const float kYawAssistMaxRateRadS = 4.0f;
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
@@ -439,7 +431,6 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
     }
 }
 
-#if SENTRY_RC_MODE
 static void ResetYawSmallPriority(void)
 {
     yaw_small_priority_active = 0;
@@ -450,6 +441,13 @@ static void ResetYawSmallPriority(void)
 // 把小 Yaw 拉回中位附近。水平折叠序列接管时退出该模式。
 static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_mode, float dt_s)
 {
+#if !SENTRY_YAW_SMALL_PRIORITY
+    (void)gimbal_cmd;
+    (void)fold_mode;
+    (void)dt_s;
+    ResetYawSmallPriority();
+    return;
+#else
     if (fold_mode || horizontal_seq != HSEQ_IDLE) {
         ResetYawSmallPriority();
         return;
@@ -472,12 +470,12 @@ static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_m
             yaw_small_assist_active = 0;
         } else {
             // 补位目标必须由当前头部误差反推绝对关节角，不能把每个周期的小 Yaw
-            // 偏角不断累加：大 Yaw 响应滞后时累加目标会持续越过真正需要的位置，
-            // 小 Yaw 反向偏转后又反向累加，形成大幅往复震荡。
+            // 偏角不断累加。大 Yaw 电机正方向与世界 Yaw 正向相反，所以头部误差
+            // 要取负号；写成 +head_error 会把“头部偏左”继续推向更左，形成正反馈。
             const float head_yaw_deg = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
             const float head_error_deg = wrap180(gimbal_cmd->yaw - head_yaw_deg);
             const float desired_big_target_rad =
-                CurrentBigYawJoint() + (head_error_deg + small_yaw_deg) * DEGREE_2_RAD;
+                CurrentBigYawJoint() + (small_yaw_deg - head_error_deg) * DEGREE_2_RAD;
             float target_step = desired_big_target_rad - yaw_small_big_target_rad;
             const float max_step = kYawAssistMaxRateRadS * dt_s;
             if (target_step > max_step)
@@ -490,8 +488,8 @@ static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_m
 
     gimbal_cmd->big_yaw_joint_lock = 1;
     gimbal_cmd->big_yaw_joint_target_rad = yaw_small_big_target_rad;
-}
 #endif
+}
 
 /* ---- 扫头 ----
  * 右[上] = 直立档，折叠到位且丢目标后立刻开始扫头
@@ -586,9 +584,7 @@ static void RemoteControlSet(void)
     if (gimbal_was_off)
     {
         enable_pitch_recovering = 0;
-#if SENTRY_RC_MODE
         ResetYawSmallPriority();
-#endif
     }
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
@@ -603,9 +599,7 @@ static void RemoteControlSet(void)
     if (robot->rc_data == NULL || !RemoteControlIsOnline())
     {
         ResetFoldWhenDisabled(gimbal_cmd);
-#if SENTRY_RC_MODE
         ResetYawSmallPriority();
-#endif
         SweepAbort();
         return;
     }
@@ -615,9 +609,7 @@ static void RemoteControlSet(void)
     if (switch_is_off(left) || switch_is_off(right))
     {
         ResetFoldWhenDisabled(gimbal_cmd);
-#if SENTRY_RC_MODE
         ResetYawSmallPriority();
-#endif
         SweepAbort();
         return;
     }
@@ -633,7 +625,6 @@ static void RemoteControlSet(void)
         nav_passage_fold = 1;
 
 
-#if SENTRY_RC_MODE
     const uint8_t left_mid = switch_is_mid(left);
     const uint8_t nav_only = nav_passage_fold;
     const uint8_t left_up = switch_is_up(left);
@@ -665,21 +656,6 @@ static void RemoteControlSet(void)
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
     }
-#else
-    const uint8_t fold_mode = switch_is_up(left) || nav_passage_fold;
-    const uint8_t nav_only = switch_is_mid(left);
-    const uint8_t auto_aim_allowed = !fold_mode && !nav_only;
-
-    // 左[中]为导航模式，左[上]为水平折叠模式；两档都不启动摩擦轮和拨弹。
-    // 左[下]为待命。右摇杆水平轴（导航档除外）和拨轮仍由 BoardCommSend() 下发给底盘。
-    if (fold_mode || nav_only)
-    {
-        shoot_cmd->shoot_mode = SHOOT_OFF;
-        shoot_cmd->friction_mode = FRICTION_OFF;
-        shoot_cmd->load_mode = LOAD_STOP;
-    }
-#endif
-
     // 右[下] = 整车急停：云台断能，发射也一起关（左拨杆不再起作用）；
     // 右[中]/右[上] 都使能云台。
     if (!(switch_is_mid(right) || switch_is_up(right)))
@@ -690,9 +666,7 @@ static void RemoteControlSet(void)
         shoot_cmd->friction_mode = FRICTION_OFF;
         shoot_cmd->load_mode = LOAD_STOP;
         ResetFoldWhenDisabled(gimbal_cmd);
-#if SENTRY_RC_MODE
         ResetYawSmallPriority();
-#endif
         SweepAbort();
         return;
     }
@@ -710,9 +684,7 @@ static void RemoteControlSet(void)
         fold_mode ? GIMBAL_BIG_PITCH_HORIZONTAL : GIMBAL_BIG_PITCH_VERTICAL;
     const Gimbal_Big_Pitch_Pose_e horizontal_fold_want =
         UpdateHorizontalSequence(gimbal_cmd, fold_mode);
-#if SENTRY_RC_MODE
     UpdateYawSmallPriority(gimbal_cmd, fold_mode, dt_s);
-#endif
     const uint8_t horizontal_seq_yaw_locked =
         (horizontal_seq == HSEQ_CHASSIS_ALIGN) || (horizontal_seq == HSEQ_YAW_CENTER) ||
         (horizontal_seq == HSEQ_FOLD_DOWN) || (horizontal_seq == HSEQ_FOLD_UP);
@@ -787,20 +759,19 @@ static void RemoteControlSet(void)
         // 四轴没有视觉专用控制路径，这里只是语义标签（GimbalTask 只认 POWER_OFF）。
         gimbal_cmd->gimbal_mode = GIMBAL_VISION;
 
-#if SENTRY_RC_MODE
         // 左[上]武装时才接受视觉 fire_flag；左[中]只看不打。
         if (left_up && vision_recv_data->shoot_receive.fire_flag == 1)
         {
             shoot_cmd->load_mode = LOAD_BURSTFIRE;
             shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
-            gimbal_cmd->burst_feedforward_enabled = 1;
+            // 拨弹盘由 Shoot 组件在摩擦轮稳定后才真正启动；云台连发前馈也受同一稳定判据约束。
+            gimbal_cmd->burst_feedforward_enabled = ShootFrictionReady(robot->shoot);
         }
         else
         {
             shoot_cmd->load_mode = LOAD_STOP;
             gimbal_cmd->burst_feedforward_enabled = 0;
         }
-#endif
 
     }
     else if (want_sweep)
@@ -808,16 +779,11 @@ static void RemoteControlSet(void)
         // 扫头：接管 yaw/pitch，停止拨弹。左[上]保持摩擦轮开启（omni_gimbal 逻辑）。
         gimbal_cmd->burst_feedforward_enabled = 0;
         shoot_cmd->load_mode = LOAD_STOP;
-#if SENTRY_RC_MODE
         if (!left_up)
         {
             shoot_cmd->shoot_mode = SHOOT_OFF;
             shoot_cmd->friction_mode = FRICTION_OFF;
         }
-#else
-        shoot_cmd->shoot_mode = SHOOT_OFF;
-        shoot_cmd->friction_mode = FRICTION_OFF;
-#endif
         SweepUpdate(gimbal_cmd, dt_s);
     }
     else

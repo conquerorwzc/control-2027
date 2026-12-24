@@ -129,7 +129,6 @@ static float RemoteAxisToWz(int16_t channel, float deadband)
     return -RemoteChannelToOutput(channel, deadband, REMOTE_ROTATEMAX);
 }
 
-#if SENTRY_RC_MODE
 // 目标大 Yaw 关节角换算为底盘 FOLLOW 的 offset_angle 目标。
 // offset_angle = YAW_ALIGN_ANGLE - 归一化的大 Yaw 角，与 CalcOffsetAngle() 的符号约定一致。
 static float HorizontalFollowTargetAngleDeg(void)
@@ -146,7 +145,6 @@ static float HorizontalFollowTargetAngleDeg(void)
         target += 360.0f;
     return target;
 }
-#endif
 #ifndef USE_LOCAL_RC
 // 云台板从 UART7 接收导航速度，经 CAN1 0x210 的 nav_* 字段转发。
 // 导航和两种遥控共用三轴指令入口，保存本周期指令是否有效。
@@ -221,11 +219,7 @@ static void RemoteControlSet()
         chassis_frame_cmd = 1;
     }
     // 左[中]/[上]: 导航模式(速度指令来自导航小电脑); 左[下]: 手动。
-#if SENTRY_RC_MODE
     if (switch_is_mid(rc_data[TEMP].rc.switch_left) || switch_is_up(rc_data[TEMP].rc.switch_left))
-#else
-    if (switch_is_mid(rc_data[TEMP].rc.switch_left))
-#endif
     {
         robot->control_mode = NAVIGATOR_MODE;
     }
@@ -243,7 +237,7 @@ static void RemoteControlSet()
                                                      REMOTE_SPEEDMAX); // 左移为 +y
         // 水平折叠姿态（左[下]+右[上]）仍按云台系解释平移，云台朝向就是操作员的前方。
         // 其他右[上]小陀螺/扫头模式按底盘系，避免云台扫动改变平移方向。
-        const uint8_t horizontal_gimbal_frame = SENTRY_RC_MODE && switch_is_down(rc_data[TEMP].rc.switch_left) &&
+        const uint8_t horizontal_gimbal_frame = switch_is_down(rc_data[TEMP].rc.switch_left) &&
                                                 (switch_is_up(rc_data[TEMP].rc.switch_right) ||
                                                  (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL));
         chassis_ctrl_cmd->cmd_frame =
@@ -261,15 +255,11 @@ static void RemoteControlSet()
     // 导航档不进入这个分支，右摇杆输入不会叠加到导航指令上。
     // 水平切换的过渡态暂停旋转，只保留平移。
     const uint8_t align_follow =
-        (SENTRY_RC_MODE && (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN)) ? 1U : 0U;
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ? 1U : 0U;
     const uint8_t wait_pitch =
-        (SENTRY_RC_MODE && (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH)) ? 1U : 0U;
-#if SENTRY_RC_MODE
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH) ? 1U : 0U;
     chassis_ctrl_cmd->follow_target_angle =
         align_follow ? HorizontalFollowTargetAngleDeg() : 0.0f;
-#else
-    chassis_ctrl_cmd->follow_target_angle = 0.0f;
-#endif
     if (wait_pitch)
     {
         // 云台使能后先等大/小 Pitch 回位，期间底盘不进入 FOLLOW。
@@ -287,17 +277,12 @@ static void RemoteControlSet()
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = 0.0f;
     }
-    else if ((sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL)
-#if !SENTRY_RC_MODE
-             || switch_is_up(rc_data[TEMP].rc.switch_left)
-#endif
-             )
+    else if (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL)
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
         chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     }
 
-#if SENTRY_RC_MODE
     // 左[中]/[上]为导航时：右[上]扫头/不允许 follow；右[中]扫头结束恢复云台 follow。
     if (!wait_pitch && !align_follow && robot->control_mode == NAVIGATOR_MODE &&
         switch_is_mid(rc_data[TEMP].rc.switch_right))
@@ -305,7 +290,6 @@ static void RemoteControlSet()
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
     }
-#endif
 
     *rc_data_last = *rc_data;
 #endif

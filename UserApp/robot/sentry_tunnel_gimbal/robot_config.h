@@ -12,7 +12,6 @@
 #error "Select exactly one board type."
 #endif
 
-
 // 双板通信：云台板发送 0x210，底盘板发送 0x211，走 CAN1。
 // 双板报文统一放在 0x210~0x213，避开 0x00~0x1F 的 DM 电机指令/反馈 ID
 // （0x12 是大 Pitch 的 Master 反馈 ID，原来的角度高速报文正好撞上它）。
@@ -74,7 +73,7 @@
 #ifdef SHOOT_LOADER_CALIB_SLOW
 #define LOADER_STEP_PERIOD_UP_MS 1001U // 慢速扫相位约 0.523 rad/s；只决定连发速度，模式由左拨杆短按/长按决定
 #else
-#define LOADER_STEP_PERIOD_UP_MS 67U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
+#define LOADER_STEP_PERIOD_UP_MS 100U // 10 Hz（1000/10=100）；改 50U 为 20 Hz。
 #endif
 
 //遥控器方向
@@ -93,6 +92,11 @@ static Shoot_Init_Config_s shoot_init_config = {
     // 仅作为摩擦轮限幅，实际目标由遥控命令指定。
     .friction_speed_min = FRICTION_SPEED_MIN_RPM * 6.0f,
     .friction_speed_max = FRICTION_SPEED_MAX_RPM * 6.0f,
+    .friction_fire_interlock_enable = 1,
+    .friction_ready_hold_ms = 200U,
+    .friction_ready_tol_ratio = 0.05f,
+    .friction_ready_exit_ratio = 0.10f,
+    .friction_ready_min_tol_aps = 1000.0f,
     .friction_single_current_ff = 350.0f, // 单发及仅开摩擦轮；置 0 关闭对应前馈。
 #ifdef SHOOT_LOADER_CALIB_SLOW
     // 慢速扫相位与单发一致，避免摩擦轮夹持力不同影响拨弹盘负载。
@@ -107,7 +111,7 @@ static Shoot_Init_Config_s shoot_init_config = {
     .loader_angle_tolerance = 0.03f, // 同时决定到位判定、力矩前馈门控与卡弹检测的“推进中”；放宽会让前馈提前退出、假到位并漂移齿相位。
     // 2026-12-23 手转三次接触角：7.31612873 / 7.31612873 / 7.31612873 rad；
     // 三次一致，mod 30° 约 29.183°；相位零点。
-    .loader_contact_angle = 7.3161287f,
+    .loader_contact_angle = 738.36554f,
     .loader_burst_pid = {
 #ifdef SHOOT_LOADER_CALIB_SLOW
         // 慢速扫相位：分段 FF 已把工作点拉到负载附近，PI 只补余量；

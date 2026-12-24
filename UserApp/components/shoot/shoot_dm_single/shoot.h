@@ -73,6 +73,11 @@ typedef struct
     float friction_coefficients[FRICTION_NUM];
     float friction_speed_min;
     float friction_speed_max;
+    uint8_t friction_fire_interlock_enable; // 1 = 等待摩擦轮稳定后才允许拨弹
+    uint32_t friction_ready_hold_ms;        // 所有摩擦轮持续在容差内多久后视为稳定
+    float friction_ready_tol_ratio;         // 启动稳定判据的相对转速容差
+    float friction_ready_exit_ratio;        // 稳定后失效判据的相对转速容差
+    float friction_ready_min_tol_aps;       // 相对容差之外的最小绝对容差，°/s
     float friction_single_current_ff; // 单发及仅开摩擦轮时的电流前馈，三轮共用。
     float friction_burst_current_ff;  // 连发电流前馈，单位为 C610 电流指令。
     float loader_step_angle;      // 一发对应的 J4310 电机角度，rad，正值。
@@ -91,6 +96,10 @@ typedef struct
     const Shoot_Init_Config_s *config; // 引用长期有效的初始化配置，不重复复制固定参数。
     float friction_set;
     float friction_current_ff; // 本周期选中的电流前馈，供三轮驱动读取。
+    float friction_ready_target; // 稳定判据对应的摩擦轮目标
+    uint32_t friction_ready_since_ms; // 三个轮子连续进入容差的起始时刻
+    uint8_t friction_ready;
+    uint8_t friction_ready_band;
     float loader_torque_feedforward;
     uint32_t last_load_tick;
     Load_Mode_e last_load_mode;
@@ -98,6 +107,9 @@ typedef struct
 
 /** @brief 注册三只 DJI 摩擦轮和一只 J4310；配置须在实例使用期间持续有效，当前仅初始化一个实例。 */
 ShootInstance *ShootInit(Shoot_Init_Config_s *shoot_init_config);
+
+/** @brief 摩擦轮是否已稳定到可以拨弹；互锁未启用时返回 1。 */
+uint8_t ShootFrictionReady(const ShootInstance *instance);
 
 /** @brief 单发以位置双环按周期逐颗拨弹，连发使用速度环；两种模式共用自动退弹状态机。 */
 void ShootTask(void);

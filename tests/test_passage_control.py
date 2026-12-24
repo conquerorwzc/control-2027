@@ -67,6 +67,7 @@ static SentryGimbalToChassis_s *sentry_rx = &sentry;
 static ChassisToGimbal_s chassis_tx;
 static uint8_t passage_active, nav_cmd_valid=1;
 static uint32_t passage_last_can_ms;
+static uint8_t sentry_follow_flags;
 static void PIDClear(int *pid) { *pid=0; }
 '''
     chassis_main = r'''
@@ -153,6 +154,7 @@ static int BigPitchNear(int pose) { (void)pose; return pose_near; }
 static int SmallPitchNearDeg(float angle) { (void)angle; return pose_near; }
 static int SmallYawNearCenter(void) { return pose_near; }
 static int BigYawJointNear(float angle) { (void)angle; return pose_near; }
+static int BigYawChassisAlignNear(float target) { (void)target; return pose_near; }
 '''
     gimbal_main = r'''
 int main(void) {
@@ -171,7 +173,7 @@ int main(void) {
 }
 '''
     request_start = gimbal.index('    nav_passage_active = nav_cmd_valid &&')
-    request_end = gimbal.index('#if SENTRY_RC_MODE', request_start)
+    request_end = gimbal.index('    const uint8_t left_mid = switch_is_mid(left);', request_start)
     request_logic = gimbal[request_start:request_end]
     request_test = gimbal_stubs + r'''
 static robot_cmd_t nav_cmd;
@@ -194,7 +196,7 @@ int main(void) {
 '''
     assert '|| nav_passage_fold;' in gimbal
     assert 'const uint8_t auto_aim_allowed = (left_mid || left_up) && !nav_passage_fold;' in gimbal
-    assert 'const uint8_t fold_mode = switch_is_up(left) || nav_passage_fold;' in gimbal
+    assert 'const uint8_t fold_mode = (left_down && right_up) || nav_passage_fold;' in gimbal
     wire_main = r'''
 static uint8_t tx_seq;
 ''' + function(navigator, 'NavigatorParseCmdFrame') + function(navigator, 'NavigatorPackFrame') + r'''
