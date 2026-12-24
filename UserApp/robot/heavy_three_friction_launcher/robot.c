@@ -12,7 +12,8 @@
 
 static RobotInstance robot;
 static bool loader_needs_stop = true;
-static const float kYawLimitDeg = 60.0f;
+static const float kYawMinDeg = -60.0f;
+static const float kYawMaxDeg = 100.0f;
 static const float kPitchMinDeg = -31.0f;
 static const float kPitchMaxDeg = 0.0f;
 static const float kYawStepDeg = -0.0002f;
@@ -35,7 +36,8 @@ static bool UpdateYawCenter(LauncherStage previous_stage, uint32_t elapsed_ms) {
         if (follow->offset_valid && !robot.control.chassis_angles_valid) return false;
         const float center = follow->offset_valid ? wrap180(chassis_yaw + follow->center_offset_deg)
                                                   : follow->center_deg;
-        if (fabsf(wrap180(robot.gimbal->gimbal_IMU_data->YawTotalAngle - center)) > kYawLimitDeg) return false;
+        const float relative_yaw = wrap180(robot.gimbal->gimbal_IMU_data->YawTotalAngle - center);
+        if (relative_yaw < kYawMinDeg || relative_yaw > kYawMaxDeg) return false;
         follow->center_deg = center;
         return true;
     }
@@ -100,7 +102,8 @@ static bool UsableTarget(const Vision_Receive_s *vision) {
     if (!FiniteAngle(yaw) || !FiniteAngle(pitch)) return false;
     if (yaw == 0.0f && pitch == 0.0f && vision->shoot_receive.fire_flag == 0) return false;
     // 视觉仍发 C 板空间角，不平移视觉目标，也不接受转弯后落在软件行程之外的目标。
-    return fabsf(yaw) <= kYawLimitDeg && fabsf(wrap180(yaw - robot.follow.center_deg)) <= kYawLimitDeg &&
+    const float relative_yaw = wrap180(yaw - robot.follow.center_deg);
+    return yaw >= kYawMinDeg && yaw <= kYawMaxDeg && relative_yaw >= kYawMinDeg && relative_yaw <= kYawMaxDeg &&
            pitch >= kPitchMinDeg && pitch <= kPitchMaxDeg;
 }
 
@@ -158,7 +161,7 @@ static bool UpdateGimbal(LauncherStage previous_stage) {
             relative_yaw += kYawStepDeg * robot.chassis_input.gimbal_yaw_cmd;
             cmd->pitch += kPitchStepDeg * robot.chassis_input.gimbal_pitch_cmd;
         }
-        cmd->yaw = robot.follow.center_deg + float_constrain(relative_yaw, -kYawLimitDeg, kYawLimitDeg);
+        cmd->yaw = robot.follow.center_deg + float_constrain(relative_yaw, kYawMinDeg, kYawMaxDeg);
         cmd->pitch = float_constrain(cmd->pitch, kPitchMinDeg, kPitchMaxDeg);
     }
     robot.vision_waiting = waiting;
