@@ -222,8 +222,13 @@ static void RemoteControlSet()
                                                     REMOTE_SPEEDMAX); // 前进为 +x
         chassis_ctrl_cmd->vy = -RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l_,
                                                      REMOTE_SPEEDMAX); // 左移为 +y
-        // 右拨杆[中]: 云台系；[上]: 底盘系。
-        chassis_ctrl_cmd->cmd_frame = chassis_frame_cmd ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
+        // 水平折叠姿态（左[下]+右[上]）仍按云台系解释平移，云台朝向就是操作员的前方。
+        // 其他右[上]小陀螺/扫头模式按底盘系，避免云台扫动改变平移方向。
+        const uint8_t horizontal_gimbal_frame = SENTRY_RC_MODE && switch_is_down(rc_data[TEMP].rc.switch_left) &&
+                                                (switch_is_up(rc_data[TEMP].rc.switch_right) ||
+                                                 (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL));
+        chassis_ctrl_cmd->cmd_frame =
+            (chassis_frame_cmd && !horizontal_gimbal_frame) ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
         chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.dial, REMOTE_DIAL_DEADBAND);
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
