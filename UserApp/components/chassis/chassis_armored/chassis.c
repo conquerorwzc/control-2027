@@ -310,10 +310,13 @@ static void GuideTask(ChassisInstance *chassis, bool enabled, float guide_stick)
 }
 
 /**
- * @brief 逐轴处理勾取堵转失能、牵引回零和正常位置闭环。
- * @param[in,out] chassis 持有四轴各自的零位、目标及回零计时。
- * @param[in] cmd 切出底盘时只保持已记零的轴，全停时失能。
- * @note M2006 首次使能时原地记零，堵转后单轴锁定。M3508 向后找挡块，触挡后以此为零位。
+ * @brief 每个底盘控制周期更新四轴的回零、半自动牵引和位置闭环。
+ * @param[in,out] chassis 保存各轴的零位、相对目标、堵转锁定和共用的牵引阶段。
+ * @param[in] cmd 本周期底盘模式和单次触发指令。切出底盘时保持已记零轴的目标，全停时失能。
+ * @details M3508 各自向后找挡块，记零后向前为正。M2006 首次使能时原地记零，正向为勾取方向。
+ *          两台 M3508 先伸出并保持在软件上限，随后两台 M2006 正转至各自堵转失能。
+ *          两侧勾取均已锁定后，M3508 回收到接头位置并保持。全过程使用转子多圈角，单位为度。
+ * @note 各轴在本周期计算位置环和速度环，电流指令由电机任务统一组帧发送。
  */
 static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
 {
@@ -324,9 +327,11 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
     // 失能时也更新时间戳，增量只使用相邻两次任务调用的时间间隔。
     const float dt = DWT_GetDeltaT(&side->last_tick);
 
+    // 触发只在本周期有效。回零在下方逐轴处理，若本周期才完成回零，需要重新上拨。
     const bool starting = cmd->start_traction && side->stage == SIDE_IDLE && side->zero_recorded[LEFT_3508] &&
                           side->zero_recorded[RIGHT_3508];
-    // 回中不打断牵引。全停或切出底盘时取消未完成的动作，已完成的流程不再触发。
+    // 右拨杆回中进入 CHASSIS_LIFT_GUIDE，牵引继续。全停或切出底盘则取消未完成的动作。
+    // 这里只结束阶段和到位计时，保留各轴零位、相对目标、堵转锁定以及已经完成的 SIDE_DONE。
     if (mode == CHASSIS_OFF || mode == CHASSIS_HOLD)
     {
         if (side->stage != SIDE_DONE)
@@ -339,9 +344,11 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
     }
     else if (side->stage == SIDE_HOOK && side->hook_stalled[LEFT_2006] && side->hook_stalled[RIGHT_2006])
     {
+        // 逐轴循环在确认堵转的当周期立即停该轴。下一周期读到两侧均锁定，才开始回收。
         side->stage = SIDE_RETRACT;
     }
 
+    // 只有伸出和回收更新牵引目标。勾取时保持前端位置，完成时保持接头位置。
     const bool extending = side->stage == SIDE_EXTEND;
     const bool moving = extending || side->stage == SIDE_RETRACT;
     const float target_deg = extending ? param->max_3508_deg : param->retract_3508_deg;
@@ -358,7 +365,8 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
             continue;
         }
 
-        // 在线且收过完整反馈帧后，才可用该轴反馈记零或闭环控制。
+        // 守护计数在首帧到达前可能非零，因此还要检查反馈帧长度。反馈中断只失能对应轴，
+        // 其余轴照常更新。任一牵引轴缺少有效反馈时，本周期不计入双侧到位时间。
         if (mode == CHASSIS_OFF || (mode == CHASSIS_HOLD && !side->zero_recorded[i]) ||
             !DaemonIsOnline(motor->daemon) || motor->motor_can_instance->rx_len != 8u)
         {
@@ -378,8 +386,8 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
 
         if (!is_3508)
         {
-            // 勾取在两个方向都可能顶住机构。用反馈幅值判定，回杆后保持位置时也继续计时。
-            // dt 是本次 SideTask 的间隔，连续时间按控制周期累计，任一条件不满足即清零。
+            // M2006 在勾取和保持位置时都可能顶住机构。转速和电流取绝对值，分别对左右轴计时。
+            // 锁定持续到主控复位。进入勾取阶段前已锁定的轴也保持失能，另一侧仍独立运行。
             const bool stalled = fabsf(motor->measure.speed_aps) < param->hook_stall_speed_deg_s &&
                                  fabsf((float)motor->measure.real_current) >= param->hook_stall_current;
             side->contact_s[i] = stalled ? side->contact_s[i] + dt : 0.0f;
@@ -425,7 +433,7 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
 
             side->home_elapsed_s[i] += dt;
 
-            // 两条件连续满足才确认挡块；任一条件中断就重新计时。
+            // 低速和高电流需连续满足才能确认后挡块。短暂脱离只清触挡计时，搜索总时长继续累计。
             const bool at_stop = fabsf(motor->measure.speed_aps) < param->contact_speed_deg_s &&
                                  fabsf((float)motor->measure.real_current) > param->contact_current;
             side->contact_s[i] = at_stop ? side->contact_s[i] + dt : 0.0f;
@@ -444,6 +452,7 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
                 continue;
             }
 
+            // 到达后挡块时用反馈多圈角替换搜索起点。此后软件上限和接头位置都以该零位为基准。
             side->zero_deg[i] = motor->measure.total_angle;
             side->offset_deg[i] = 0.0f;
             side->zero_recorded[i] = true;
@@ -456,7 +465,7 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
         }
 
         float offset_deg = side->offset_deg[i];
-        // 原手动控制：按摇杆量逐周期累加相对目标角。
+        // 保留原手动控制写法，对应 robot.c 中已注释的两路摇杆映射。
         // const float stick = is_3508 ? cmd->side_3508 : cmd->side_2006;
         // const float rate_deg_s = is_3508 ? param->rate_3508_deg_s : param->rate_2006_deg_s;
         // offset_deg += stick * rate_deg_s * dt;
@@ -464,19 +473,23 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
         {
             if (moving)
             {
-                // 触发时从各自的实测位置起步，之后按速率推进目标，最后一步贴合端点。
+                // 驱动已统一左右反馈方向。触发时从各自实测位置起步，避免从停机前的旧目标开始伸出。
                 const float position_deg = motor->measure.total_angle - side->zero_deg[i];
                 if (starting)
                     offset_deg = position_deg;
+                // 之后从上周期目标推进，单步最多走速率乘以 dt。剩余行程不足一步时直接取终点值。
                 const float step_deg = param->rate_3508_deg_s * dt;
                 offset_deg = extending ? fminf(target_deg, offset_deg + step_deg)
                                        : fmaxf(target_deg, offset_deg - step_deg);
+                // 前面的限幅会直接选中 target_deg，因此目标可以判等。实际反馈用容差判断，
+                // 两侧分别与同一终点比较，避免一侧超前、一侧滞后时平均值恰好落在终点。
                 arrived &= offset_deg == target_deg && fabsf(position_deg - target_deg) <= param->arrive_error_deg;
             }
             offset_deg = fmaxf(0.0f, fminf(param->max_3508_deg, offset_deg));
         }
         else if (side->stage == SIDE_HOOK)
         {
+            // 只有尚未锁定的 M2006 会执行到这里。左右安装方向的差异由驱动配置处理。
             offset_deg += param->rate_2006_deg_s * dt;
         }
         side->offset_deg[i] = offset_deg;
@@ -486,7 +499,8 @@ static void SideTask(ChassisInstance *chassis, const Chassis_Ctrl_Cmd_s *cmd)
         DJIMotorEnable(motor);
     }
 
-    // 两侧目标均走完，且实际位置同时进入误差带并持续到位，才切换阶段。
+    // 四轴处理完再统一切换阶段，保证左右使用同一阶段的指令。任一侧离开误差带就从头计时。
+    // 伸出确认后从下一周期开始勾取，回收确认后保持最后的目标，不再接受新的触发。
     if (moving)
     {
         side->arrive_s = arrived ? side->arrive_s + dt : 0.0f;

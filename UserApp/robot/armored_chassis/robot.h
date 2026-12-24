@@ -11,7 +11,7 @@ typedef struct {
     RC_ctrl_t *remote;
     const referee_info_t *referee;
     ChassisInstance chassis;
-    ChassisMode chassis_mode; // 全停后须重新选中底盘，才能进入位置保持。
+    ChassisMode chassis_mode; // 上一周期的有效模式，用于识别牵引触发和判断切出底盘后能否保持位置。
     Publisher_t *cmd_pub;
     CANCommInstance *launcher_comm;
     CANCommInstance *arm_comm;
@@ -24,7 +24,9 @@ typedef struct {
 void RobotInit(void);
 /**
  * @brief 将当前遥控帧转换为底盘命令，并在同一任务周期调度 ChassisTask。
- * @details 左拨杆下档选中底盘，右拨杆中档控制抬升和引导，中档拨至上档触发一次牵引，回中继续执行。
- *          普通切出时保持位置，全停时失能。各档位均按 100 Hz 转发遥控量和全停状态。
+ * @details 左拨杆下档选中底盘。两侧牵引回零后，右拨杆从中档拨至上档启动一次半自动牵引。
+ *          右拨杆回中后牵引继续执行，右摇杆恢复控制抬升和引导。左摇杆和拨轮仍控制行走。
+ *          切出底盘时取消未完成的牵引并保持已记零轴的目标。右拨杆下档或遥控失联时全停失能。
+ *          各档位均按 100 Hz 转发遥控量和全停状态。
  */
 void RobotTask(void);

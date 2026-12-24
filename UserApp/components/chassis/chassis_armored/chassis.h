@@ -33,6 +33,11 @@ typedef enum
     SIDE_COUNT  // 勾取与牵引的总轴数，作为数组长度和循环上界。
 } SideIndex;
 
+/**
+ * @brief 两台 M3508 牵引杆和两台 M2006 勾取电机共同执行一次接头牵引。
+ * @details 阶段由 SideTask 保存，右拨杆回中只改变 ChassisMode。左右轴分别记零、分别判断堵转，
+ *          伸出和回收共用双侧到位判据。完成后保持 SIDE_DONE，直到主控复位。
+ */
 typedef enum
 {
     SIDE_IDLE,    // 等待两侧牵引回零和新的触发指令。
@@ -59,7 +64,7 @@ typedef struct
     ChassisMode mode;           // 本周期有效的手动档位或失能状态。
     float forward, left, dial;  // 归一化的车体平移和转向输入
     float lift, guide;          // 手动升降、引导
-    bool start_traction;        // 仅在底盘中档切至上档的当周期置位。
+    bool start_traction;        // 中档拨至上档时仅置位一个周期。回零中和执行中收到的触发不排队。
     // float side_2006, side_3508; // 原手动勾取、牵引杆量。
 } Chassis_Ctrl_Cmd_s;
 
@@ -79,8 +84,8 @@ typedef struct
 typedef struct
 {
     float rate_2006_deg_s, rate_3508_deg_s, home_rate_deg_s; // 勾取、牵引及牵引回零速率幅值（°/s）。
-    float max_3508_deg, retract_3508_deg; // 相对各自后挡块的前伸上限和接头位置（转子 °）。
-    float arrive_error_deg, arrive_time_s; // 双侧到位容差（°）和连续确认时间（s）。
+    float max_3508_deg, retract_3508_deg; // 分别为伸出、回收的终点，均从各自后挡块向前量取（转子 °）。
+    float arrive_error_deg, arrive_time_s; // 单侧允许的绝对位置误差（°）及两侧同时满足的连续时间（s）。
 
     // M2006 在运动和位置保持期间都检测堵转，左右轴分别判定。
     float hook_stall_speed_deg_s;         // 转速绝对值低于此值时视为低速（°/s）。
@@ -134,8 +139,10 @@ typedef struct
     uint32_t last_tick;          // DWT 上次读数，供本机构单独计算相邻调用的时间差。
 } GuideState;
 
-// 在 Ozone 展开 robot.chassis.side.motor[i]，measure 为反馈，motor_controller 为该轴控制器。
-// 记零后，实际相对角为 motor[i]->measure.total_angle - zero_deg[i]，可与 offset_deg[i] 对比。
+// Ozone 中展开 robot.chassis.side。stage 为当前阶段，arrive_s 为两侧牵引同时到位的计时。
+// 勾取看 hook_stalled[0]、hook_stalled[1] 和对应电机的 stop_flag，左右可以先后失能。
+// 牵引看下标 2（左）和 3（右）。zero_recorded[i] 为真后，将实际相对角
+// motor[i]->measure.total_angle - zero_deg[i] 与该轴的目标 offset_deg[i] 对比，单位均为转子 °。
 typedef struct
 {
     DJIMotorInstance *motor[SIDE_COUNT];

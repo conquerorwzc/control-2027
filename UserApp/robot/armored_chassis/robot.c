@@ -120,7 +120,9 @@ void RobotTask(void)
         else
         {
             cmd.mode = CHASSIS_TRACTION;
-            // 只有底盘中档切到上档才触发，持杆、上电或失联恢复时不补发。
+            // 此时左拨杆在下档、右拨杆在上档。chassis_mode 仍保存上一周期的模式。
+            // 仅从底盘中档进入上档时发一次指令。上电、失联恢复或从其他机构切回时，
+            // 即使右拨杆已在上档，也要先回中再上拨才能触发。
             cmd.start_traction = robot.chassis_mode == CHASSIS_LIFT_GUIDE;
             // 保留原手动勾取、牵引映射，半自动期间不叠加摇杆指令。
             // cmd.side_3508 = RemoteAxis(remote.rc.rocker_r1);
@@ -135,8 +137,10 @@ void RobotTask(void)
     {
         cmd.mode = CHASSIS_HOLD;
     }
+    // 必须在本周期的拨杆判断结束后更新，否则会丢失中档到上档的变化。
     robot.chassis_mode = cmd.mode;
 
+    // 发布后同周期消费。下一周期 start_traction 随 cmd 重新初始化，动作进度由 SideTask 保存。
     PubPushMessage(robot.cmd_pub, &cmd);
     ChassisTask(&robot.chassis);
 
