@@ -352,7 +352,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
     .big_yaw_virtual_imu = {
         .enable = 1,
         // 小 Yaw 机械中位的编码器角，坐标系与 Delta_Yaw() 中 total_angle 一致；唯一来源，勿在别处重复定义。
-        .small_yaw_center_rad = (-2.22571945f),
+        .small_yaw_center_rad = (-2.21084118f),
         .motor_yaw_direction = (-1.0f),
     },
     .small_pitch_imu_limit =

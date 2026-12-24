@@ -109,8 +109,8 @@ static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让�
 static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
 static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
-// 底盘 FOLLOW 是外环，稳态误差比云台直接闭环大；进入折叠的首次关节对齐不能沿用 0.5°。
-static const float kChassisAlignTolDeg = 3.0f;
+// 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
+static const float kChassisAlignTolDeg = 2.0f;
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
