@@ -14,7 +14,7 @@
 #define SYSID_REAL_HARDWARE 1
 #endif
 #ifndef SYSID_EXPERIMENT
-#define SYSID_EXPERIMENT SYSID_WHEEL_IDENT
+#define SYSID_EXPERIMENT SYSID_HIP // 无簧单次扫频，前后髋默认反相。
 #endif
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
@@ -43,7 +43,8 @@
 #define SYSID_HIP_PATTERN (SYSID_EXPERIMENT == SYSID_HIP ? SYSID_HIP_BOTH_ANTI_PHASE : SYSID_HIP_FRONT)
 #endif
 #ifndef SYSID_TEST_SIDES
-#define SYSID_TEST_SIDES ((SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP || SYSID_EXPERIMENT == SYSID_WHEEL_IDENT) ? 3u : (1u << CHASSIS_RIGHT))
+#define SYSID_TEST_SIDES ((SYSID_EXPERIMENT == SYSID_WHEEL_SWEEP || SYSID_EXPERIMENT == SYSID_WHEEL_IDENT) ? 3u : \
+                          (1u << (SYSID_EXPERIMENT == SYSID_HIP ? CHASSIS_LEFT : CHASSIS_RIGHT)))
 #endif
 #ifndef SYSID_TRIAL_DIRECTION
 #define SYSID_TRIAL_DIRECTION 1
@@ -60,8 +61,17 @@
 #define HIP_SWEEP_BOOST_START_HZ 3.0f
 #define HIP_SWEEP_HIGH_GAIN (SYSID_HIP_PATTERN == SYSID_HIP_BOTH_ANTI_PHASE ? 1.25f : 2.0f)
 #define HIP_SWEEP_STOP_MARGIN_M 0.005f
+// 无簧单腿启动：先用有限差动力矩脱离长止挡，进入正常行程后才允许位置控制。
+#define HIP_RETRACT_CLEARANCE_M 0.008f
+#define HIP_RETRACT_TOLERANCE_M 0.001f  // 长端标定及测量容差，不作为位置目标
+#define HIP_RETRACT_BACKSLIDE_M 0.0005f
+#define HIP_RETRACT_RAMP_NM_S 2.0f
+#define HIP_RETRACT_MAX_NM 3.0f
+#define HIP_RETRACT_UNLOAD_RAD_S 0.2f // 两髋相对收腿速度达到此值时卸力
+#define HIP_RETRACT_MAX_RAD_S 0.5f    // 任一髋超速撤输出
+#define HIP_RETRACT_TIMEOUT_US 3000000u
 #define HIP_SWEEP_HOLD_S 1.0f
-#define HIP_SWEEP_WORK_LENGTH_M 0.340f
+#define HIP_SWEEP_WORK_LENGTH_M 0.300f
 #define HIP_SWEEP_POSITIONING_S 3.0f
 #define HIP_SWEEP_POSITION_TIMEOUT_US 20000000u
 #define HIP_SWEEP_BIAS_GAIN 16.0f // N m / (rad s)，就位和带簧网格配平
@@ -87,7 +97,7 @@
 #define HIP_BATCH_RAMP_NM_S 0.5f
 #define HIP_MOTION_RAD_S 0.08f // 初测阈值，约 3.6 个反馈速度量化步。
 #define HIP_GRID_SHORT_M 0.190f
-#define HIP_GRID_LONG_M 0.335f
+#define HIP_GRID_LONG_M 0.310f
 #define HIP_GRID_SWING_RAD 0.18f
 #define WHEEL_SWEEP_RAD_S 10.0f       // 轮端速度参考峰值，对应策略速度动作 ±1。
 #define WHEEL_SPEED_KP_A_PER_RAD_S (SYSID_EXPERIMENT == SYSID_WHEEL_IDENT ? 0.80f : 0.50f)
@@ -103,10 +113,10 @@ static const float kWheelStepRadS[] = {10.0f, 30.0f, 60.0f};
 static const float kTriangleSpeedRadS[] = {0.2f, 0.5f, 1.0f};
 static const float kRemoteDialFullScale = 660.0f;
 
-// 拨轮目标范围。机械止挡的平面腿长实测为 160.08～364.86 mm。
+// 两侧共用名义行程：短端仍为 160.08 mm，长端由新限位杆角 -29.43° / +65.52° 解算。
 static LegLengthConfig length_pid_config = {
-    .minimum_m = 0.152f,
-    .maximum_m = 0.3648f,
+    .minimum_m = 0.16008f,
+    .maximum_m = 0.33572f,
     .damping = 5.0f,
     .torque_limit_nm = DM_T_MAX_J8009P, // 最终限幅使用各髋电机的 max_torque_nm。
     .pid = {.Kp = 800.0f,
@@ -125,7 +135,7 @@ static Chassis_Init_Config_s chassis_init_config = {
     .wheel_mask = SYSID_WHEEL_MASK,
     .feedback_timeout_ms = 20u,
     // 2026-12-25：SolidWorks 前杆 OK -29.43°、后杆 OA +65.52°；q = (total_angle - zero_rad) * direction。
-    // 右侧按同一机械姿态换算，首次使能前需核对两腿杆角和实际姿态。
+    // 四个 total_angle 分别采自左右腿各自的最长限位；两侧结构名义相同，编码器零偏独立。
     .hip[CHASSIS_LEFT_FRONT] =
         {
             .motor_config =

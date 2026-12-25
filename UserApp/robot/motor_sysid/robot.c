@@ -85,8 +85,8 @@ typedef struct
 } HipWorkpoint;
 
 static const HipWorkpoint kDynamicPoses[] = {
-    {0.320f, 5.0f, false}, {0.260f, 5.0f, true}, {0.200f, 5.0f, true},
-    {0.200f, 20.0f, false}, {0.320f, 20.0f, false}, {0.260f, 20.0f, false}, // #6 held out
+    {0.300f, 5.0f, false}, {0.260f, 5.0f, true}, {0.200f, 5.0f, true},
+    {0.200f, 20.0f, false}, {0.300f, 20.0f, false}, {0.260f, 20.0f, false}, // #6 held out
 };
 
 static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIPOSE &&
@@ -310,9 +310,9 @@ static float SplitExcursion(float position, float center_delta)
     const int differential = JointPhase(first) - JointPhase(first + 1u);
     if (!differential)
         return position;
-    // Leave 9.8 mm at the long stop and 10 mm at the short stop for tracking overshoot.
-    const float shortward = DeltaAtLength(0.170f) - center_delta;
-    const float longward = DeltaAtLength(0.355f) - center_delta;
+    // Reserve 10 mm for tracking overshoot at both mechanical stops.
+    const float shortward = DeltaAtLength(length_pid_config.minimum_m + 0.010f) - center_delta;
+    const float longward = DeltaAtLength(length_pid_config.maximum_m - 0.010f) - center_delta;
     return float_constrain(position * differential, shortward, longward) / differential;
 }
 
@@ -341,16 +341,59 @@ static void BuildSplitExcitation(ChassisRequest *request, float position, float 
     }
 }
 
-// 台架只在启动时检查目标轨迹的相对角行程；整腿转动不改变这个角差。
+static bool WithinHipTravel(float length_m)
+{
+    return length_m > length_pid_config.minimum_m + HIP_SWEEP_STOP_MARGIN_M &&
+           length_m < length_pid_config.maximum_m - HIP_SWEEP_STOP_MARGIN_M;
+}
+
+// 角差按实际装配分支取主值，避免右腿跨 2π 时把短腿判为另一支解。
+static bool TargetWithinTravel(float delta)
+{
+    const float q[2] = {remainderf(delta, 2.0f * PI), 0.0f};
+    const float zero_speed[2] = {0};
+    LegLengthState target;
+    return q[0] < 0.0f && LegLengthGeometry(&length_pid_config, q, zero_speed, &target) &&
+           WithinHipTravel(target.length_m);
+}
+
+// 包括定位、网格预靠和起动斜坡。纯力矩轴没有位置目标，仍检查反馈腿长。
+static bool HipCommandWithinTravel(const ChassisRequest *request)
+{
+    for (unsigned side = 0; side < CHASSIS_LEG_COUNT; ++side)
+    {
+        const unsigned first = 2u * side;
+        const unsigned mask = 3u << first;
+        if (!(SYSID_JOINT_MASK & mask))
+            continue;
+        const ChassisLeg *leg = &robot.chassis->legs[side];
+        if (!leg->geometry_valid)
+            return false;
+        if (robot.state == SYSID_STATE_RETRACTING)
+        {
+            // 唯一的长端例外：只允许所选腿的一对等大内收力矩，不允许位置环顶止挡。
+            const float torque = request->hip_torque_nm[first + 1u];
+            return request->hip_torque_mask == mask && torque >= 0.0f && torque <= HIP_RETRACT_MAX_NM &&
+                   request->hip_torque_nm[first] == -torque &&
+                   leg->length_m > length_pid_config.maximum_m - HIP_RETRACT_CLEARANCE_M &&
+                   leg->length_m <= length_pid_config.maximum_m + HIP_RETRACT_TOLERANCE_M;
+        }
+        if (!WithinHipTravel(leg->length_m))
+            return false;
+        const float *ref = &request->hip_position_rad[first];
+        if (!(request->hip_torque_mask & mask) && !TargetWithinTravel(ref[0] - ref[1]))
+            return false;
+    }
+    return true;
+}
+
+// 就位前后检查激励的两个极值；运行时另外检查每拍的实际值与目标值。
 static bool SweepFitsTravel(unsigned side, float amplitude)
 {
     const unsigned front = 2u * side;
     const ChassisLeg *leg = &robot.chassis->legs[side];
     const float excursion = amplitude * (JointPhase(front) - JointPhase(front + 1u));
-    const float lower = length_pid_config.minimum_m + HIP_SWEEP_STOP_MARGIN_M;
-    const float upper = length_pid_config.maximum_m - HIP_SWEEP_STOP_MARGIN_M;
-    const float zero_speed[2] = {0};
-    if (!leg->geometry_valid || !(leg->length_m > lower && leg->length_m < upper))
+    if (!leg->geometry_valid || !WithinHipTravel(leg->length_m))
         return false;
     for (int sign = -1; sign <= 1; sign += 2)
     {
@@ -358,10 +401,7 @@ static bool SweepFitsTravel(unsigned side, float amplitude)
         const float offset = kSplitBatch
                                  ? SplitExcursion(sign * amplitude, delta) * (JointPhase(front) - JointPhase(front + 1u))
                                  : sign * excursion;
-        const float q[2] = {delta + offset, 0.0f};
-        LegLengthState endpoint;
-        if (!LegLengthGeometry(&length_pid_config, q, zero_speed, &endpoint) ||
-            !(endpoint.length_m > lower && endpoint.length_m < upper))
+        if (!TargetWithinTravel(delta + offset))
             return false;
     }
     return true;
@@ -419,8 +459,7 @@ static bool TrialCanStart(float parameter)
         const float target_delta = -2.0f * acosf((length * length + a * a - b * b) / (2.0f * length * a));
         if (!leg->geometry_valid || !isfinite(target_delta) || !isfinite(leg->hip_delta_rad) ||
             leg->hip_delta_rad >= 0.0f || leg->hip_delta_rad <= -PI ||
-            !(leg->length_m >= length_pid_config.minimum_m - HIP_SWEEP_STOP_MARGIN_M &&
-              leg->length_m <= length_pid_config.maximum_m + HIP_SWEEP_STOP_MARGIN_M))
+            !WithinHipTravel(leg->length_m) || !WithinHipTravel(length))
             return false;
         sweep_half_delta_change = 0.5f * (target_delta - leg->hip_delta_rad);
         sweep_mean_change = 0.0f;
@@ -1617,8 +1656,59 @@ static void RunPathValidation(ChassisRequest *request, uint64_t now_us)
     }
 }
 
+// 仅从 READY 进入。中途回到长端按正常越界处理，不能再次触发内收。
+static void RetractFromLongStop(ChassisRequest *request, uint64_t now_us)
+{
+    static float shortest_m;
+    const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+    const unsigned first = 2u * side;
+    const ChassisLeg *leg = &robot.chassis->legs[side];
+    const ChassisJointFeedback *front = &leg->joint[0], *rear = &leg->joint[1];
+    if (robot.state == SYSID_STATE_READY)
+    {
+        if (!(leg->length_m >= length_pid_config.maximum_m - HIP_SWEEP_STOP_MARGIN_M))
+            return;
+        shortest_m = leg->length_m;
+        start_us = now_us;
+        robot.state = SYSID_STATE_RETRACTING;
+        robot.phase = SYSID_PHASE_POSITIONING;
+    }
+
+    const uint64_t elapsed = now_us - start_us;
+    if (!leg->geometry_valid || !front->valid || !rear->valid ||
+        !isfinite(front->q_rad) || !isfinite(rear->q_rad) ||
+        !(leg->hip_delta_rad > -PI && leg->hip_delta_rad < 0.0f) ||
+        !(leg->length_m <= length_pid_config.maximum_m + HIP_RETRACT_TOLERANCE_M &&
+          leg->length_m <= shortest_m + HIP_RETRACT_BACKSLIDE_M && leg->length_m >= HIP_SWEEP_WORK_LENGTH_M) ||
+        !(fabsf(front->qd_rad_s) < HIP_RETRACT_MAX_RAD_S && fabsf(rear->qd_rad_s) < HIP_RETRACT_MAX_RAD_S) ||
+        elapsed >= HIP_RETRACT_TIMEOUT_US)
+    {
+        robot.state = SYSID_STATE_FAULT;
+        return;
+    }
+    shortest_m = fminf(shortest_m, leg->length_m);
+    if (leg->length_m <= length_pid_config.maximum_m - HIP_RETRACT_CLEARANCE_M)
+    {
+        // 同拍从实测姿态重新执行 TrialCanStart，接续上一拍内收力矩，保留 PD 速度阻尼。
+        robot.state = SYSID_STATE_READY;
+        return;
+    }
+
+    // 杆角差 front - rear 减小即收腿。只施加内收力矩，随收腿速度增大卸力。
+    const float ramp = fminf(HIP_RETRACT_MAX_NM, HIP_RETRACT_RAMP_NM_S * (float)elapsed * 1e-6f);
+    const float speed = rear->qd_rad_s - front->qd_rad_s;
+    const float torque = ramp * float_constrain(1.0f - speed / HIP_RETRACT_UNLOAD_RAD_S, 0.0f, 1.0f);
+    request->hip_torque_mask = SYSID_JOINT_MASK;
+    request->hip_torque_nm[first] = -torque;
+    request->hip_torque_nm[first + 1u] = torque;
+    request->hip_position_rad[first] = front->q_rad; // 力矩模式下仅作 VOFA 记录
+    request->hip_position_rad[first + 1u] = rear->q_rad;
+    request->enabled = true;
+}
+
 static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode selected, float dial, uint64_t now_us)
 {
+    const bool was_retracting = robot.state == SYSID_STATE_RETRACTING;
     const bool single_leg_sweep = (SYSID_EXPERIMENT == SYSID_HIP || SYSID_EXPERIMENT == SYSID_HIP_BATCH ||
                                    SYSID_IS_PATH_VALIDATION(SYSID_EXPERIMENT)) &&
                                   SYSID_JOINT_MASK != kAllJoints;
@@ -1635,6 +1725,14 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
         }
         if (robot.state == SYSID_STATE_READY)
             robot.mode = selected;
+        if (SYSID_REAL_HARDWARE && single_leg_sweep &&
+            (SYSID_EXPERIMENT == SYSID_HIP || (SYSID_EXPERIMENT == SYSID_HIP_BATCH && !kSplitBatch)) &&
+            (robot.state == SYSID_STATE_READY || robot.state == SYSID_STATE_RETRACTING))
+        {
+            RetractFromLongStop(request, now_us);
+            if (robot.state != SYSID_STATE_READY)
+                return;
+        }
     }
     else if (switch_is_down(left))
     {
@@ -1666,7 +1764,9 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
     const float parameter = TrialParameter(selected);
     if (robot.state == SYSID_STATE_READY)
     {
-        robot.hold_bias_nm[0] = robot.hold_bias_nm[1] = 0.0f;
+        const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+        for (unsigned j = 0; j < 2u; ++j)
+            robot.hold_bias_nm[j] = was_retracting ? robot.chassis->legs[side].joint[j].command_torque_nm : 0.0f;
         robot.hip_pattern = SYSID_HIP_PATTERN;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
         {
@@ -1792,6 +1892,11 @@ void RobotTask(void)
 
     if (robot.chassis)
     {
+        if (command.enabled && SYSID_JOINT_MASK && !HipCommandWithinTravel(&command))
+        {
+            command.enabled = false;
+            robot.state = SYSID_STATE_FAULT;
+        }
         ChassisTask(robot.chassis, &command);
         if (command.enabled && !robot.chassis->enabled)
             robot.state = SYSID_STATE_FAULT;
