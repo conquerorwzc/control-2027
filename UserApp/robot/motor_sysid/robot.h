@@ -4,6 +4,9 @@
 #include "remote_control.h"
 
 #define SYSID_CONTROL_HZ 500u
+#ifndef SYSID_INIT_ALL
+#define SYSID_INIT_ALL 0
+#endif
 
 typedef enum
 {

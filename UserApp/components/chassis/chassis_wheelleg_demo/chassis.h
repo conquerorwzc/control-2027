@@ -53,6 +53,7 @@ typedef struct
 
 typedef struct
 {
+    bool init_all; // 注册六路反馈，输出仍由下方两个掩码选择。
     unsigned joint_mask; // 左前、左后、右前、右后。
     unsigned wheel_mask; // 左轮、右轮。
     uint32_t feedback_timeout_ms;

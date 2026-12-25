@@ -12,7 +12,7 @@ static const float kC620CurrentCountsPerAmp = 16384.0f / CHASSIS_C620_MAX_CURREN
 static ChassisInstance instance;
 
 #if defined(STM32H723xx)
-static bool PrepareCanFilters(const Chassis_Init_Config_s *config)
+static bool PrepareCanFilters(const Chassis_Init_Config_s *config, unsigned joint_mask, unsigned wheel_mask)
 {
     FDCAN_HandleTypeDef *const buses[] = {&hfdcan1, &hfdcan2, &hfdcan3};
     unsigned needed[DEVICE_CAN_CNT] = {0};
@@ -20,10 +20,10 @@ static bool PrepareCanFilters(const Chassis_Init_Config_s *config)
     {
         FDCAN_HandleTypeDef *can = buses[bus];
         for (unsigned i = 0; i < CHASSIS_JOINT_COUNT; ++i)
-            if ((config->joint_mask & (1u << i)) && config->hip[i].motor_config.can_init_config.can_handle == can)
+            if ((joint_mask & (1u << i)) && config->hip[i].motor_config.can_init_config.can_handle == can)
                 ++needed[bus];
         for (unsigned i = 0; i < CHASSIS_LEG_COUNT; ++i)
-            if ((config->wheel_mask & (1u << i)) && config->wheel[i].motor_config.can_init_config.can_handle == can)
+            if ((wheel_mask & (1u << i)) && config->wheel[i].motor_config.can_init_config.can_handle == can)
                 ++needed[bus];
         if (needed[bus] <= can->Init.StdFiltersNbr)
             continue;
@@ -59,8 +59,10 @@ static bool PrepareCanFilters(const Chassis_Init_Config_s *config)
 
 ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
 {
+    const unsigned joint_mask = config->init_all ? (1u << CHASSIS_JOINT_COUNT) - 1u : config->joint_mask;
+    const unsigned wheel_mask = config->init_all ? (1u << CHASSIS_LEG_COUNT) - 1u : config->wheel_mask;
 #if defined(STM32H723xx)
-    if (!PrepareCanFilters(config))
+    if (!PrepareCanFilters(config, joint_mask, wheel_mask))
         return NULL;
 #endif
 
@@ -70,17 +72,17 @@ ChassisInstance *ChassisInit(Chassis_Init_Config_s *config)
         ChassisLeg *leg = &instance.legs[side];
         const unsigned front = 2u * side + CHASSIS_FRONT;
         const unsigned rear = 2u * side + CHASSIS_REAR;
-        if (config->joint_mask & (1u << front))
+        if (joint_mask & (1u << front))
         {
             leg->front_motor = DMMotorInit(&config->hip[front].motor_config);
             DMMotorStop(leg->front_motor);
         }
-        if (config->joint_mask & (1u << rear))
+        if (joint_mask & (1u << rear))
         {
             leg->rear_motor = DMMotorInit(&config->hip[rear].motor_config);
             DMMotorStop(leg->rear_motor);
         }
-        if (config->wheel_mask & (1u << side))
+        if (wheel_mask & (1u << side))
         {
             leg->wheel_motor = DJIMotorInit(&config->wheel[side].motor_config);
             DJIMotorStop(leg->wheel_motor);
@@ -254,7 +256,7 @@ void ChassisTask(ChassisInstance *chassis, const ChassisRequest *request)
 
         ChassisWheelFeedback *fb = &leg->wheel_feedback;
         fb->command_current_preclip_a = fb->command_current_a = 0.0f;
-        if (!request->enabled || !leg->wheel_motor)
+        if (!request->enabled || !(config->wheel_mask & (1u << side)))
             continue;
         const WheelMotor_Init_Config_s *wheel = &config->wheel[side];
         const float ref = request->wheel_reference[side];
@@ -285,10 +287,12 @@ void ChassisTask(ChassisInstance *chassis, const ChassisRequest *request)
             if (!motors[joint])
                 continue;
             ChassisJointFeedback *fb = &leg->joint[joint];
-            if (!enabled)
+            const unsigned i = 2u * side + joint;
+            const bool active = enabled && (config->joint_mask & (1u << i));
+            if (!active)
                 fb->command_torque_nm = 0.0f;
-            DMMotorSetRef(motors[joint], fb->command_torque_nm * config->hip[2u * side + joint].direction);
-            if (enabled)
+            DMMotorSetRef(motors[joint], fb->command_torque_nm * config->hip[i].direction);
+            if (active)
                 DMMotorEnable(motors[joint]);
             else
                 DMMotorStop(motors[joint]);
@@ -296,10 +300,11 @@ void ChassisTask(ChassisInstance *chassis, const ChassisRequest *request)
         if (leg->wheel_motor)
         {
             ChassisWheelFeedback *fb = &leg->wheel_feedback;
-            const int16_t counts = enabled ? (int16_t)(fb->command_current_a * kC620CurrentCountsPerAmp) : 0;
+            const bool active = enabled && (config->wheel_mask & (1u << side));
+            const int16_t counts = active ? (int16_t)(fb->command_current_a * kC620CurrentCountsPerAmp) : 0;
             fb->command_current_a = (float)counts / kC620CurrentCountsPerAmp;
             DJIMotorSetRef(leg->wheel_motor, (float)counts * config->wheel[side].direction);
-            if (enabled)
+            if (active)
                 DJIMotorEnable(leg->wheel_motor);
             else
                 DJIMotorStop(leg->wheel_motor);

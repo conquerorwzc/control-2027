@@ -3,6 +3,10 @@ set(CHASSIS_DIR "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/chassis_wheelleg
 set(LEG_LENGTH_DIR "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/leg_length_control")
 include_directories(BEFORE "${CMAKE_CURRENT_LIST_DIR}" "${CHASSIS_DIR}" "${LEG_LENGTH_DIR}")
 add_compile_definitions(CHASSIS_BOARD FRICTION_NUM=2)
+option(SYSID_INIT_ALL "Read all six motors while driving only the selected trial" OFF)
+if(SYSID_INIT_ALL)
+    add_compile_definitions(SYSID_INIT_ALL=1 VOFA_MAX_CHANNELS=39)
+endif()
 set(SYSID_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/robot.c"
     "${CMAKE_CURRENT_LIST_DIR}/vofa_watch.c"

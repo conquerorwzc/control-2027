@@ -378,8 +378,8 @@ def main():
     if not np.isfinite(args.wheel_kt) or args.wheel_kt <= 0:
         parser.error("--wheel-kt must be positive")
     d = np.loadtxt(args.csv, delimiter=",", skiprows=1, ndmin=2, encoding="utf-8-sig")
-    if d.shape[1] != 25 or not np.isfinite(d).all():
-        parser.error("expected finite I0..I24 wheel telemetry")
+    if d.shape[1] not in (25, 39) or not np.isfinite(d).all():
+        parser.error("expected finite I0..I24 or I0..I38 wheel telemetry")
     state = d[:, 3].astype(np.int64)
     code = d[:, 4].astype(int)
     trial = (state >> 4 & 15) == 15

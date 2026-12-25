@@ -6,7 +6,12 @@
 enum
 {
     kBaudRate = 921600u,
-    kChannelCount = 27,
+    kSingleLegChannels = 27,
+#if SYSID_INIT_ALL
+    kChannelCount = kSingleLegChannels + 2 * (CHASSIS_JOINT_COUNT + CHASSIS_LEG_COUNT),
+#else
+    kChannelCount = kSingleLegChannels,
+#endif
     kFormatVersion = 3,
     kFourHips = 0,
     kSingleLeg = 1,
@@ -71,6 +76,10 @@ void VofaTick(const ChassisRequest *command, uint64_t now_us, bool online, unsig
                 const ChassisJointFeedback *fb = &leg->joint[j];
                 updated |= (unsigned)(fb->valid && fb->updated) << i;
                 valid |= (unsigned)fb->valid << i;
+#if SYSID_INIT_ALL
+                channel[kSingleLegChannels + 2u * i] = fb->q_rad;
+                channel[kSingleLegChannels + 2u * i + 1u] = fb->qd_rad_s;
+#endif
                 if (layout == kFourHips)
                 {
                     float *hip = &channel[6u + 4u * i];
@@ -85,6 +94,11 @@ void VofaTick(const ChassisRequest *command, uint64_t now_us, bool online, unsig
             const ChassisWheelFeedback *fb = &leg->wheel_feedback;
             updated |= (unsigned)(fb->valid && fb->updated) << (4u + s);
             valid |= (unsigned)fb->valid << (4u + s);
+#if SYSID_INIT_ALL
+            const unsigned offset = kSingleLegChannels + 2u * (CHASSIS_JOINT_COUNT + s);
+            channel[offset] = fb->speed_rad_s;
+            channel[offset + 1u] = fb->current_raw;
+#endif
         }
     }
 
@@ -146,5 +160,6 @@ void VofaTick(const ChassisRequest *command, uint64_t now_us, bool online, unsig
 
     channel[25] = robot->hold_bias_nm[0];
     channel[26] = robot->hold_bias_nm[1];
-    VOFAJustFloatSend(channel, layout == kSingleLeg ? kChannelCount : 25u);
+    const unsigned count = SYSID_INIT_ALL || layout == kSingleLeg ? kChannelCount : 25u;
+    VOFAJustFloatSend(channel, count);
 }

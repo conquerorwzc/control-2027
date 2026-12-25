@@ -5,7 +5,9 @@
 #include <stdint.h>
 
 /* 定义最大支持的通道数，防止缓冲区溢出 */
+#ifndef VOFA_MAX_CHANNELS
 #define VOFA_MAX_CHANNELS 27
+#endif
 
 /**
  * @brief VOFA初始化函数

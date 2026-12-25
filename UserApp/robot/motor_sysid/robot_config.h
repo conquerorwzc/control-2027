@@ -7,6 +7,8 @@
 #include "usart.h"
 
 #define SYSID_RC_PORT (&huart5)
+// 每条总线同时收发两髋和一轮，全初始化时将髋指令周期对齐到 500 Hz。
+#define SYSID_HIP_TX_PERIOD_MS (SYSID_INIT_ALL ? 2u : 0u)
 
 #ifndef SYSID_REAL_HARDWARE
 #define SYSID_REAL_HARDWARE 1
@@ -118,6 +120,7 @@ static LegLengthConfig length_pid_config = {
 
 // 髋电机反馈以输出轴为基准。位置 PD 和轮速比例环在底盘计算，驱动收纯力矩/电流指令。
 static Chassis_Init_Config_s chassis_init_config = {
+    .init_all = SYSID_INIT_ALL,
     .joint_mask = SYSID_JOINT_MASK,
     .wheel_mask = SYSID_WHEEL_MASK,
     .feedback_timeout_ms = 20u,
@@ -126,6 +129,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
+                    .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan1, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
             .zero_rad = -1.818558794f,
@@ -140,6 +144,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
+                    .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan1, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
             .zero_rad = 0.859433112f,
@@ -154,6 +159,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
+                    .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
             .zero_rad = 0.957186800f, // 右腿长端同姿态：total_angle 0.528533936 rad。
@@ -168,6 +174,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
+                    .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
             .zero_rad = 2.202671114f, // 右腿长端同姿态：total_angle 3.213740350 rad。
