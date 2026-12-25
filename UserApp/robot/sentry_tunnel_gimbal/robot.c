@@ -111,9 +111,10 @@ static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw �
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
 static const float kChassisAlignTolDeg = 2.0f;
 // 竖直模式小 Yaw 优先：小 Yaw 超过启动角后由大 Yaw 补位，回到停止角内锁住大 Yaw。
-static const float kYawAssistStartDeg = 15.0f;
+static const float kYawAssistStartDeg = 20.0f;
 static const float kYawAssistStopDeg = 1.0f;
-static const float kYawAssistMaxRateRadS = 4.0f;
+static const float kYawAssistMaxRateRadS = 5.0f;
+static const float kBigYawJointVelFfGain = 0.5f;
 
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
@@ -483,6 +484,10 @@ static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_m
             else if (target_step < -max_step)
                 target_step = -max_step;
             yaw_small_big_target_rad += target_step;
+            // 关节目标本身是斜坡；把斜坡速度前馈给速度环，减少位置环
+            // 追赶斜坡时的相位滞后和过冲。
+            gimbal_cmd->big_yaw_joint_vel_ff =
+                kBigYawJointVelFfGain * target_step / dt_s;
         }
     }
 
@@ -590,6 +595,7 @@ static void RemoteControlSet(void)
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
     gimbal_cmd->big_yaw_joint_lock = 0;
     gimbal_cmd->big_yaw_joint_target_rad = 0.0f;
+    gimbal_cmd->big_yaw_joint_vel_ff = 0.0f;
     // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
     gimbal_cmd->yaw_vel_ff = 0.0f;
     gimbal_cmd->pitch_vel_ff = 0.0f;

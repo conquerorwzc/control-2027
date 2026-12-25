@@ -29,6 +29,7 @@ static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有�
 static const float kBigYawTargetGapMaxDeg = 90.0f;
 static const float kBigYawStallGapDeg = 25.0f;
 static const float kBigYawStallTimeoutMs = 300.0f;
+static const float kBigYawJointFeedforwardMaxRadS = 6.0f;
 static uint8_t big_yaw_guard_fault;              // 1 = 已判堵转并停机
 static float big_yaw_stall_since_ms = -1.0f;     // <0 表示未开始计时
 static uint8_t big_yaw_virtual_armed;
@@ -1524,7 +1525,12 @@ void GimbalTask(void)
     // 关节角闭环时目标相对底盘固定，不需要世界航向/底盘自旋前馈。
     if (big_yaw_joint_mode) {
         gimbal->big_yaw_chassis_spin_ff.speed_rad_s = 0.0f;
-        gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
+        gimbal->big_yaw_feedforward.speed_rad_s =
+            isfinite(gimbal_ctrl_cmd->big_yaw_joint_vel_ff)
+                ? ClampFloat(gimbal_ctrl_cmd->big_yaw_joint_vel_ff,
+                             -kBigYawJointFeedforwardMaxRadS,
+                              kBigYawJointFeedforwardMaxRadS)
+                : 0.0f;
     } else {
         gimbal->big_yaw_chassis_spin_ff.speed_rad_s =
             gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK ? BigYawChassisSpinFeedforward() : 0.0f;

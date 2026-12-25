@@ -10,7 +10,7 @@ add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=1)
 # 暂时取消小 Pitch 编码器窗口限位，仅保留 IMU 限位
 add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)
 # 竖直 Yaw 控制版本：0 = 大 Yaw 虚拟 IMU 世界闭环；1 = 小 Yaw 优先。
-add_compile_definitions(SENTRY_YAW_SMALL_PRIORITY=1)
+add_compile_definitions(SENTRY_YAW_SMALL_PRIORITY=0)
 
 include_sub_directories_recursively(${CMAKE_CURRENT_LIST_DIR})
 include_sub_directories_recursively(${CMAKE_SOURCE_DIR}/UserApp/components/gimbal/${GIMBAL_TYPE})

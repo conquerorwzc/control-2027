@@ -286,9 +286,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                         {
                             .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 25.0f,             // N*m/rad，速度误差积分增益
-                            .Kd = 0.00f,             // N*m/(rad/s^2)，速度误差微分增益
+                            .Kd = 0.0f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区
-                            .MaxOut = 7.0f,          // N*m，速度环输出力矩限幅
+                            .MaxOut = 10.0f,          // N*m，速度环输出力矩限幅
                             .IntegralLimit = 0.1f,  // N*m，积分输出限幅
                             .Output_LPF_RC = 0.002f, // s，输出低通(约80Hz@1kHz)，压编码器速度噪声
                             .Improve = PID_Integral_Limit | PID_Trapezoid_Intergral | PID_OutputFilter,
@@ -296,9 +296,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.4f,        //0.8
+                            .Kp = 0.3f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
-                            .Kd = 0.001f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Kd = 0.002f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
                             .IntegralLimit = 0.15f,         // rad/s，积分输出限幅
