@@ -126,7 +126,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
-                    .can_init_config = {.can_handle = &hcan2, .tx_id = 0x01u, .rx_id = 0x11u},
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
             .zero_rad = -1.818558794f,
             .direction = -1.0f,
@@ -140,7 +140,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = J8009P,
-                    .can_init_config = {.can_handle = &hcan2, .tx_id = 0x02u, .rx_id = 0x12u},
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
             .zero_rad = 0.859433112f,
             .direction = -1.0f,
@@ -182,7 +182,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             .motor_config =
                 {
                     .motor_type = M3508,
-                    .can_init_config = {.can_handle = &hcan2, .tx_id = 1u},
+                    .can_init_config = {.can_handle = &hcan1, .tx_id = 1u},
                 },
             .direction = -1.0f, // 车体前进为正；前进时左轮 C620 原始转速为负。
             .reduction = WHEEL_REDUCTION,
