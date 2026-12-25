@@ -536,7 +536,9 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigYawVirtual
     const float big_joint_rad = big->measure.total_angle;
     taskEXIT_CRITICAL();
 
-    const uint32_t max_age_cycles = SystemCoreClock / 100U;  // 10 ms
+    // 反馈新鲜度阈值：200 ms。原为 10 ms（SystemCoreClock/100），CAN 短暂拥塞时
+    // 很容易因几帧丢失就判虚拟 IMU 失效并锁存大 Yaw。
+    const uint32_t max_age_cycles = SystemCoreClock / 5U;  // 200 ms
     imu->valid = imu_cycles != 0U && small_cycles != 0U && big_cycles != 0U &&
         (uint32_t)(now - imu_cycles) < max_age_cycles && (uint32_t)(now - small_cycles) < max_age_cycles &&
         (uint32_t)(now - big_cycles) < max_age_cycles && DaemonIsOnline(small->daemon) && DaemonIsOnline(big->daemon) &&

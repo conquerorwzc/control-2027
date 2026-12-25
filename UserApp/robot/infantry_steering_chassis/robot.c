@@ -119,10 +119,11 @@ static void DualBoardCtrlSet() {
     return;
   }
   CANCommGet(can_comm_instance);
-  chassis_ctrl_cmd->vx = 60.0f * StickDeadband(rx->vx_stick);
-  chassis_ctrl_cmd->vy = 60.0f * StickDeadband(rx->vy_stick);
+  chassis_ctrl_cmd->vx = 90.0f * StickDeadband(rx->vx_stick);
+  chassis_ctrl_cmd->vy = 90.0f * StickDeadband(rx->vy_stick);
   chassis_ctrl_cmd->wz = 42.0f * (float)rx->wz_stick;
-  // 云台板右拨杆中/上位均使能底盘，拨轮左右两侧对称：正向/反向小陀螺，中位跟随
+  // 云台板右拨杆中/上位均使能底盘（上=云台失能、底盘仍可动；中=云台使能竖直），
+  // 拨轮左右两侧对称：正向/反向小陀螺，中位跟随
   if (switch_is_mid(rx->switch_right) || switch_is_up(rx->switch_right)) {
     if (rx->dial > CHASSIS_MODE_DIAL_DEADBAND) {
       chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
