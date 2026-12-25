@@ -13,10 +13,10 @@ typedef enum {
 } Robot_Mode_e;
 
 typedef struct {
-    float center_deg;          // C 板坐标下的 Yaw 软件限位中心，随车时更新，回发射档冻结
-    float center_offset_deg;   // 限位中心与 H7 偏航角之差，停机时保留供恢复使用
+    float center_deg;          // C 板坐标下的车头方向，失能、手动、视觉和随车都更新
+    float center_offset_deg;   // 上电时云台正对车头，记录 C 板与 H7 的 Yaw 零点差
     float relative_yaw_deg;    // 进入随车档时，云台相对限位中心的偏角
-    bool offset_valid;         // 随车参考已建立且未发生下行角度异常
+    bool offset_valid;         // 已锁存上电基准，切档、全停和断联不重置
 } YawFollow;
 
 typedef struct {
