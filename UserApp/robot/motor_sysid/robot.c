@@ -85,8 +85,8 @@ typedef struct
 } HipWorkpoint;
 
 static const HipWorkpoint kDynamicPoses[] = {
-    {0.300f, 5.0f, false}, {0.260f, 5.0f, true}, {0.200f, 5.0f, true},
-    {0.200f, 20.0f, false}, {0.300f, 20.0f, false}, {0.260f, 20.0f, false}, // #6 held out
+    {HIP_LONG_POSE_M, 5.0f, false}, {0.260f, 5.0f, true}, {HIP_SHORT_POSE_M, 5.0f, true},
+    {HIP_SHORT_POSE_M, 20.0f, false}, {HIP_LONG_POSE_M, 20.0f, false}, {0.260f, 20.0f, false}, // #6 held out
 };
 
 static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIPOSE &&
@@ -266,7 +266,7 @@ static float TrialParameter(SysIdMode mode)
         if (kSplitBatch)
             return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.09f : 0.08f;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
-            return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.04f : 0.05f;
+            return robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? HIP_BATCH_ANTI_RAD : HIP_BATCH_SINGLE_RAD;
         return HIP_SWEEP_AMPLITUDE_RAD;
     case SYSID_MODE_HIP_STEP:
         return HIP_STEP_RAD;
@@ -1202,9 +1202,16 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
             const float hz = SWEEP_START_HZ + f_rate_hz_s * sweep_s;
             const float u = float_constrain((hz - HIP_SWEEP_BOOST_START_HZ) /
                                             (SWEEP_END_HZ - HIP_SWEEP_BOOST_START_HZ), 0.0f, 1.0f);
-            const float gain = kSplitBatch ? 1.5f :
-                               SYSID_EXPERIMENT == SYSID_HIP_BATCH && robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE
-                                   ? 1.25f : HIP_SWEEP_HIGH_GAIN;
+            float gain = HIP_SWEEP_HIGH_GAIN;
+            if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
+            {
+                if (kSplitBatch)
+                    gain = 1.5f;
+                else if (robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE)
+                    gain = 1.25f;
+                else if (SYSID_LEFT_NO_SPRING)
+                    gain = 1.5f;
+            }
             amplitude *= 1.0f + (gain - 1.0f) * u * u * (3.0f - 2.0f * u);
         }
         const float reference =
@@ -1460,7 +1467,7 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
             }
         }
         const float stage_span = kSplitBatch ? 0.135f :
-                                 robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? 0.5f * span : span;
+                                 robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE ? fmaxf(0.5f * span, 1.25f * HIP_BATCH_ANTI_RAD) : span;
         if (SYSID_REAL_HARDWARE && !SweepFitsTravel(side, stage_span))
         {
             robot.state = SYSID_STATE_FAULT;
@@ -1666,7 +1673,8 @@ static void RetractFromLongStop(ChassisRequest *request, uint64_t now_us)
     const ChassisJointFeedback *front = &leg->joint[0], *rear = &leg->joint[1];
     if (robot.state == SYSID_STATE_READY)
     {
-        if (!(leg->length_m >= length_pid_config.maximum_m - HIP_SWEEP_STOP_MARGIN_M))
+        const float entry_margin = SYSID_LEFT_NO_SPRING ? HIP_RETRACT_CLEARANCE_M : HIP_SWEEP_STOP_MARGIN_M;
+        if (!(leg->length_m >= length_pid_config.maximum_m - entry_margin))
             return;
         shortest_m = leg->length_m;
         start_us = now_us;
@@ -1695,9 +1703,9 @@ static void RetractFromLongStop(ChassisRequest *request, uint64_t now_us)
     }
 
     // 杆角差 front - rear 减小即收腿。只施加内收力矩，随收腿速度增大卸力。
-    const float ramp = fminf(HIP_RETRACT_MAX_NM, HIP_RETRACT_RAMP_NM_S * (float)elapsed * 1e-6f);
+    const float ramp = fminf(HIP_RETRACT_MAX_NM - HIP_GRAVITY_BIAS_NM, HIP_RETRACT_RAMP_NM_S * (float)elapsed * 1e-6f);
     const float speed = rear->qd_rad_s - front->qd_rad_s;
-    const float torque = ramp * float_constrain(1.0f - speed / HIP_RETRACT_UNLOAD_RAD_S, 0.0f, 1.0f);
+    const float torque = HIP_GRAVITY_BIAS_NM + ramp * float_constrain(1.0f - speed / HIP_RETRACT_UNLOAD_RAD_S, 0.0f, 1.0f);
     request->hip_torque_mask = SYSID_JOINT_MASK;
     request->hip_torque_nm[first] = -torque;
     request->hip_torque_nm[first + 1u] = torque;
@@ -1765,8 +1773,10 @@ static void RobotCMDTask(ChassisRequest *request, uint8_t left, SysIdMode select
     if (robot.state == SYSID_STATE_READY)
     {
         const unsigned side = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT;
+        // 从行程内启动时也要承受轮组重力。内收后沿用实发力矩，避免切入 PD 时腿长回弹。
         for (unsigned j = 0; j < 2u; ++j)
-            robot.hold_bias_nm[j] = was_retracting ? robot.chassis->legs[side].joint[j].command_torque_nm : 0.0f;
+            robot.hold_bias_nm[j] = was_retracting ? robot.chassis->legs[side].joint[j].command_torque_nm :
+                                                   (j == CHASSIS_FRONT ? -HIP_GRAVITY_BIAS_NM : HIP_GRAVITY_BIAS_NM);
         robot.hip_pattern = SYSID_HIP_PATTERN;
         if (SYSID_EXPERIMENT == SYSID_HIP_BATCH)
         {
@@ -1892,6 +1902,14 @@ void RobotTask(void)
 
     if (robot.chassis)
     {
+        // 正常完成后仅在保持双上时继续托住轮组。拨杆退出、遥控丢失和故障仍立即撤力。
+        if (SYSID_LEFT_NO_SPRING && (robot.state == SYSID_STATE_FINISHED || robot.state == SYSID_STATE_HOLDING))
+        {
+            robot.state = SYSID_STATE_HOLDING;
+            BuildHipRequest(&command, 0.0f);
+            command.hip_torque_nm[CHASSIS_LEFT_FRONT] = robot.hold_bias_nm[0];
+            command.hip_torque_nm[CHASSIS_LEFT_REAR] = robot.hold_bias_nm[1];
+        }
         if (command.enabled && SYSID_JOINT_MASK && !HipCommandWithinTravel(&command))
         {
             command.enabled = false;

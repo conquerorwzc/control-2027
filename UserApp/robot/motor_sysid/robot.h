@@ -17,7 +17,8 @@ typedef enum
     SYSID_STATE_RUNNING = 4,
     SYSID_STATE_FINISHED,
     SYSID_STATE_FAULT,
-    SYSID_STATE_DRY_RUNNING
+    SYSID_STATE_DRY_RUNNING,
+    SYSID_STATE_HOLDING // 左腿无簧采集完成，双上保持最后工作点，退出双上撤力。
 } SysIdState;
 
 typedef enum
