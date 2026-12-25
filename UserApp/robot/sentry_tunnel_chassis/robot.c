@@ -18,6 +18,7 @@ static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
+static float gimbal_offset_angle; // 平移与导航反馈使用的头部偏角，单位度
 static uint8_t nav_cmd_valid;
 static uint8_t passage_active;
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
@@ -93,17 +94,40 @@ static void CalcOffsetAngle()
 #ifdef USE_LOCAL_RC
     // 底盘板直连遥控器，无云台板，指令固定按底盘系处理。
     chassis_ctrl_cmd->offset_angle = 0.0f;
+    gimbal_offset_angle = 0.0f;
 #else
 #ifdef USE_DUAL_RC
     angle = rc_data_old->Yaw_motor_angle;
 #elif defined(USE_DUAL_RC_NEW)
     angle = rc_data_new->Yaw_motor_angle;
 #endif
-    // 接收适配层已合成跟随朝向；水平过洞档只保留大 Yaw，其他档位使用大小 Yaw 合成值。
+    // 平移坐标朝向：水平过洞档只保留大 Yaw，其他档位使用大小 Yaw 合成值。
     // 这里沿用本底盘原有零位和符号约定。
     // 与 ChassisToGimbalYaw() 互为相反数, 直接取负以保持原来的符号约定。
-    chassis_ctrl_cmd->offset_angle = -ChassisToGimbalYaw(angle);
+    gimbal_offset_angle = -ChassisToGimbalYaw(angle);
+#ifdef USE_DUAL_RC
+    // 两种虚拟 IMU 模式上传的都是大 Yaw 编码器关节角；FOLLOW 不叠加小 Yaw。
+    chassis_ctrl_cmd->offset_angle = -ChassisToGimbalYaw((float)sentry_rx->remote.gimbal_yaw_angle);
+#else
+    chassis_ctrl_cmd->offset_angle = gimbal_offset_angle;
 #endif
+#endif
+}
+
+static void ChassisTranslationToBodyFrame(void)
+{
+    if (chassis_ctrl_cmd->cmd_frame != CHASSIS_CMD_GIMBAL_FRAME)
+        return;
+
+    // 平移仍按头部朝向，提前在 robot 层转换，公共组件只用大 Yaw 偏角做 FOLLOW。
+    const float theta = gimbal_offset_angle * DEGREE_2_RAD;
+    const float cos_theta = cosf(theta);
+    const float sin_theta = sinf(theta);
+    const float vx = chassis_ctrl_cmd->vx;
+    const float vy = chassis_ctrl_cmd->vy;
+    chassis_ctrl_cmd->vx = vx * cos_theta - vy * sin_theta;
+    chassis_ctrl_cmd->vy = vx * sin_theta + vy * cos_theta;
+    chassis_ctrl_cmd->cmd_frame = CHASSIS_CMD_CHASSIS_FRAME;
 }
 
 
@@ -168,7 +192,7 @@ static void NavigatorControlSet(float nav_vx, float nav_vy, float nav_wz, uint8_
     }
     else
         offline_logged = 0;
-    // 导航指令按云台系解释: 以云台当前指向为 +x; 由 ChassisTask 用 offset_angle 旋转到底盘系
+    // 导航指令按云台系解释，由 ChassisTranslationToBodyFrame() 在下发组件前转到底盘系。
     chassis_ctrl_cmd->cmd_frame = CHASSIS_CMD_GIMBAL_FRAME;
     // 无效时显式下发零速; 云台板 FillNavCmd 已清零, 这里再兜一次, 防止双板链路半死时沿用陈旧值
     chassis_ctrl_cmd->vx = nav_cmd_valid ? nav_vx : 0.0f;
@@ -200,7 +224,7 @@ static void RemoteControlSet()
     chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     *rc_data_last = *rc_data;
 #else
-    /* 右拨杆[中]: 拨轮回中时跟随头部朝向（大 Yaw + 小 Yaw 偏角），拨动时手动旋转；平移按云台系
+    /* 右拨杆[中]: 拨轮回中时只跟随大 Yaw，拨动时手动旋转；平移仍按云台系
      * 右拨杆[上]: 小陀螺 + 云台扫头, 云台指向不再代表底盘前方, 平移改按底盘系
      * 右拨杆[下]: 不置位, 落到下面的云台系默认分支(同时 EmergencyHandler 会急停底盘) */
     uint8_t chassis_frame_cmd = 0;
@@ -590,7 +614,7 @@ static int16_t __attribute__((optimize("no-finite-math-only"))) SpeedFeedbackToI
 }
 
 // 反馈融合后的实测速度。观测器输出是底盘系，CAN 线上统一发送云台系，
-// 与导航下发指令和 ChassisTask() 使用同一套坐标约定。
+// 与导航下发指令和 ChassisTranslationToBodyFrame() 使用同一套坐标约定。
 static void __attribute__((optimize("no-finite-math-only"))) FillChassisSpeedFeedback(void)
 {
     chassis_tx.chassis_vx_mm_s = 0;
@@ -604,10 +628,10 @@ static void __attribute__((optimize("no-finite-math-only"))) FillChassisSpeedFee
 
     const Speed_s *speed = &robot->chassis->speed->fused;
     if (!isfinite(speed->vx) || !isfinite(speed->vy) || !isfinite(speed->wz) ||
-        !isfinite(chassis_ctrl_cmd->offset_angle))
+        !isfinite(gimbal_offset_angle))
         return;
 
-    const float theta = chassis_ctrl_cmd->offset_angle * DEGREE_2_RAD;
+    const float theta = gimbal_offset_angle * DEGREE_2_RAD;
     const float cos_theta = cosf(theta);
     const float sin_theta = sinf(theta);
     const float gimbal_vx = speed->vx * cos_theta + speed->vy * sin_theta;
@@ -627,8 +651,8 @@ static void __attribute__((optimize("no-finite-math-only"))) FillChassisYawFeedb
         !CANCommHasReceived(can_comm_instance) || !CANCommIsOnline(can_comm_instance))
         return;
 
-    // 与底盘实际坐标变换使用同一零位；反馈定义与 offset_angle 互为相反数。
-    const float yaw_deg = -chassis_ctrl_cmd->offset_angle;
+    // 回传头部相对底盘的朝向，不使用仅供 FOLLOW 的大 Yaw 偏角。
+    const float yaw_deg = -gimbal_offset_angle;
     if (!isfinite(yaw_deg) || fabsf(yaw_deg) > 180.0f)
         return;
 
@@ -860,6 +884,7 @@ void RobotCMDTask()
     if (!passage_active)
         YawHoldControlSet(); // 过洞请求使用自己的目标，普通航向保持不覆盖它。
 #endif
+    ChassisTranslationToBodyFrame();
 }
 
 void RobotTask()
