@@ -102,7 +102,12 @@ typedef struct {
   float engage_half_deg;    // 关键区半宽 (deg)
   float engage_speed_dps;   // 关键区速度上限 (deg/s)
   float engage_margin_deg;  // 提前减速余量 (deg)
-  /* 回撤末段斜坡 */
+  /* 储能拉拽末段限速 */
+  float charge_end_speed_dps;      // 拉拽末段限速 (deg/s)
+  float charge_end_dist_deg;       // 拉拽末段长度 (deg): 距 charge_deg 前这么远内限速
+  /* 回撤起始段限速 + 末段斜坡 */
+  float home_start_speed_dps;      // 回撤起始段限速 (deg/s): 刚从储能端回撤时
+  float home_start_dist_deg;       // 回撤起始段长度 (deg): 距 charge_deg 前这么远内限速
   float home_approach_dist_deg;    // 进入回撤末段的距离 (deg)
   float home_approach_speed_dps;   // 回撤末段巡航限速 (deg/s)
   float home_approach_decel_dps2;  // 回撤末段减速曲线减速度 (deg/s²)
@@ -321,7 +326,12 @@ typedef struct {
   float engage_half_deg;    // 关键区半宽 (deg)
   float engage_speed_dps;   // 关键区速度上限 (deg/s)
   float engage_margin_deg;  // 提前减速余量 (deg)
-  /* 回撤末段斜坡 */
+  /* 储能拉拽末段限速 */
+  float charge_end_speed_dps;      // 拉拽末段限速 (deg/s)
+  float charge_end_dist_deg;       // 拉拽末段长度 (deg): 距 charge_deg 前这么远内限速
+  /* 回撤起始段限速 + 末段斜坡 */
+  float home_start_speed_dps;      // 回撤起始段限速 (deg/s): 刚从储能端回撤时
+  float home_start_dist_deg;       // 回撤起始段长度 (deg): 距 charge_deg 前这么远内限速
   float home_approach_dist_deg;    // 进入回撤末段的距离 (deg)
   float home_approach_speed_dps;   // 回撤末段巡航限速 (deg/s)
   float home_approach_decel_dps2;  // 回撤末段减速曲线减速度 (deg/s²)

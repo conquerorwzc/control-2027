@@ -253,10 +253,27 @@ static void SetBeltPosition(ShootDartInstance* inst, float pos_deg, float speed_
                   0.5f * (inst->belt.motor[0]->measure.total_angle + inst->belt.motor[1]->measure.total_angle);
   // 储能拉拽沿正方向经过"推块咬合区"时, 本段速度上限由位置决定(提前减速 + 区间限速)
   float v_limit = limit;
-  if (move == BELT_MOVE_CHARGE && pos_err > 0.0f) v_limit = BeltChargeSpeedLimit(inst, limit);
+  if (move == BELT_MOVE_CHARGE && pos_err > 0.0f) {
+    v_limit = BeltChargeSpeedLimit(inst, limit);
+    // 拉拽末段: 接近 charge_deg 的最后 charge_end_dist 距离限速, 避免带镖拉到储能位时碰撞过猛
+    if (inst->belt.charge_end_dist_deg > 0.0f && inst->belt.charge_end_speed_dps > 0.0f) {
+      float pos_avg = 0.5f * (inst->belt.pos_rel[0] + inst->belt.pos_rel[1]);
+      if (pos_avg > inst->belt.charge_deg - inst->belt.charge_end_dist_deg &&
+          v_limit > inst->belt.charge_end_speed_dps)
+        v_limit = inst->belt.charge_end_speed_dps;
+    }
+  }
+  // 回撤起始段: 刚离开储能端(sync pos > charge - home_start_dist)时限速, 降低带镖冲量
+  if (move == BELT_MOVE_HOME && pos_err < 0.0f && inst->belt.home_start_dist_deg > 0.0f &&
+      inst->belt.home_start_speed_dps > 0.0f) {
+    float pos_avg = 0.5f * (inst->belt.pos_rel[0] + inst->belt.pos_rel[1]);
+    if (pos_avg > inst->belt.charge_deg - inst->belt.home_start_dist_deg &&
+        v_limit > inst->belt.home_start_speed_dps)
+      v_limit = inst->belt.home_start_speed_dps;
+  }
   float v_ff;
   if (move == BELT_MOVE_HOME && pos_err < 0.0f) {
-    v_ff = BeltHomeFeedforward(inst, pos_err, limit);  // 朝释放位方向(也是朝硬限位方向): 提前减速
+    v_ff = BeltHomeFeedforward(inst, pos_err, v_limit);  // 朝释放位方向(也是朝硬限位方向): 提前减速
   } else {
     v_ff = BeltTrackFeedforward(inst, pos_err, v_limit);
   }
@@ -749,6 +766,10 @@ ShootDartInstance* ShootDartInit(const ShootDart_Init_Config_s* cfg) {
   inst->belt.engage_half_deg = cfg->belt_control.engage_half_deg;
   inst->belt.engage_speed_dps = cfg->belt_control.engage_speed_dps;
   inst->belt.engage_margin_deg = cfg->belt_control.engage_margin_deg;
+  inst->belt.charge_end_speed_dps = cfg->belt_control.charge_end_speed_dps;
+  inst->belt.charge_end_dist_deg = cfg->belt_control.charge_end_dist_deg;
+  inst->belt.home_start_speed_dps = cfg->belt_control.home_start_speed_dps;
+  inst->belt.home_start_dist_deg = cfg->belt_control.home_start_dist_deg;
   inst->belt.home_approach_dist_deg = cfg->belt_control.home_approach_dist_deg;
   inst->belt.home_approach_speed_dps = cfg->belt_control.home_approach_speed_dps;
   inst->belt.home_approach_decel_dps2 = cfg->belt_control.home_approach_decel_dps2;
