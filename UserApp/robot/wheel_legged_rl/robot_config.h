@@ -17,17 +17,20 @@ static Chassis_Init_Config_s chassis_init_config = {
         .first_m = 0.210f,
         .second_m = 0.248f,
         .virtual_second_m = 0.135f,
-        .center_delta_rad = -1.4397221f,
+        .center_delta_rad = -1.657190125f,
         .min_leg_length_m = 0.16008f - 0.02f,
         .max_leg_length_m = 0.36486f + 0.02f,
         .wheel_reduction_ratio = 268.0f / 17.0f,
     },
     // 髋：位置环 Kp/Kd × 角差，速度环 Kd × (速度参考 - CAN 实测角速度)。
     // 位置环 MaxOut 取 100 rad/s，大于最短角差 π rad 对应的最大速度参考。
-    // 零点采用驱动反馈坐标，左髋反馈反向，右髋反馈同向。
+    // 2026-12-25：SolidWorks 前杆 -29.43°、后杆 +65.52°；扫频原始反馈按前、后排列（rad）。
+    // offset = 归一化反馈 - 标定杆角 + 策略默认杆角（前 0.12268558214，后 3.018907071）。
+    // 左侧驱动反向，原始值 -1.308651920、-0.271419525；右侧同向，-2.322995190、0.216868401。
+    // 右侧按同一机械姿态换算，首次使能前需核对两腿杆角和实际姿态。
     .leg_init_config = {
         [LEFT] = {
-            .offset_rad = {[FRONT] = 1.941625846f, [REAR] = 2.136967245f},
+            .offset_rad = {[FRONT] = 1.944987901f, [REAR] = 2.146786870f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
@@ -81,7 +84,7 @@ static Chassis_Init_Config_s chassis_init_config = {
             },
         },
         [RIGHT] = {
-            .offset_rad = {[FRONT] = 1.081779730f, [REAR] = 5.229208535f},
+            .offset_rad = {[FRONT] = -1.686659209f, [REAR] = 2.092235746f},
             .joint_motor_config = {
                 [FRONT] = {
                     .motor_type = J8009P,
