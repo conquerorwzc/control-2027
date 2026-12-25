@@ -124,6 +124,8 @@ static Chassis_Init_Config_s chassis_init_config = {
     .joint_mask = SYSID_JOINT_MASK,
     .wheel_mask = SYSID_WHEEL_MASK,
     .feedback_timeout_ms = 20u,
+    // 2026-12-25：SolidWorks 前杆 OK -29.43°、后杆 OA +65.52°；q = (total_angle - zero_rad) * direction。
+    // 右侧按同一机械姿态换算，首次使能前需核对两腿杆角和实际姿态。
     .hip[CHASSIS_LEFT_FRONT] =
         {
             .motor_config =
@@ -132,9 +134,9 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan1, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
-            .zero_rad = -1.818558794f,
+            .zero_rad = -1.822302319f, // 原始 total_angle = -1.308651920 rad。
             .direction = -1.0f,
-            .center_rad = -0.428652864f, // OK 长端标定角，-24.56°。
+            .center_rad = -0.513650399f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
             .kd_nm_per_rad_s = HIP_POSITION_KD_NM_PER_RAD_S,
             .max_torque_nm = 40.0f,
@@ -147,9 +149,9 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan1, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
-            .zero_rad = 0.859433112f,
+            .zero_rad = 0.872120201f, // 原始 total_angle = -0.271419525 rad。
             .direction = -1.0f,
-            .center_rad = 1.011069236f, // OA 长端标定角，57.93°。
+            .center_rad = 1.143539726f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
             .kd_nm_per_rad_s = HIP_POSITION_KD_NM_PER_RAD_S,
             .max_torque_nm = 40.0f,
@@ -162,9 +164,9 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
-            .zero_rad = 0.957186800f, // 右腿长端同姿态：total_angle 0.528533936 rad。
+            .zero_rad = -1.809344791f, // 原始 total_angle = -2.322995190 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
-            .center_rad = -0.428652864f,
+            .center_rad = -0.513650399f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
             .kd_nm_per_rad_s = HIP_POSITION_KD_NM_PER_RAD_S,
             .max_torque_nm = 40.0f,
@@ -177,9 +179,9 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
-            .zero_rad = 2.202671114f, // 右腿长端同姿态：total_angle 3.213740350 rad。
+            .zero_rad = -0.926671325f, // 原始 total_angle = 0.216868401 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
-            .center_rad = 1.011069236f,
+            .center_rad = 1.143539726f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
             .kd_nm_per_rad_s = HIP_POSITION_KD_NM_PER_RAD_S,
             .max_torque_nm = 40.0f,
