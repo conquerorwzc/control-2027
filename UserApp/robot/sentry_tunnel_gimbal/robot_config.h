@@ -284,7 +284,7 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                 {
                     .speed_PID =
                         {
-                            .Kp = 0.6f,             // N*m/(rad/s)，速度误差到力矩的比例增益
+                            .Kp = 1.0f,             // N*m/(rad/s)，速度误差到力矩的比例增益
                             .Ki = 25.0f,             // N*m/rad，速度误差积分增益
                             .Kd = 0.0f,             // N*m/(rad/s^2)，速度误差微分增益
                             .DeadBand = 0.0f,        // rad/s，速度误差死区

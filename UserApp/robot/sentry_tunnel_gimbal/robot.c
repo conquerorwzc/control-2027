@@ -113,7 +113,7 @@ static const float kChassisAlignTolDeg = 2.0f;
 // 竖直模式小 Yaw 优先：大 Yaw 保持世界目标，小 Yaw 超过启动角后提速补位。
 static const float kYawAssistStartDeg = 20.0f;
 static const float kYawAssistStopDeg = 1.0f;
-static const float kYawAssistMaxRateRadS = 5.0f;
+static const float kYawAssistMaxRateRadS = 4.0f;
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
 {
