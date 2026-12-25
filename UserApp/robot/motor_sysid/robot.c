@@ -1209,7 +1209,7 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
                     gain = 1.5f;
                 else if (robot.hip_pattern == SYSID_HIP_BOTH_ANTI_PHASE)
                     gain = 1.25f;
-                else if (SYSID_LEFT_NO_SPRING)
+                else if (SYSID_SINGLE_NO_SPRING)
                     gain = 1.5f;
             }
             amplitude *= 1.0f + (gain - 1.0f) * u * u * (3.0f - 2.0f * u);
@@ -1673,7 +1673,7 @@ static void RetractFromLongStop(ChassisRequest *request, uint64_t now_us)
     const ChassisJointFeedback *front = &leg->joint[0], *rear = &leg->joint[1];
     if (robot.state == SYSID_STATE_READY)
     {
-        const float entry_margin = SYSID_LEFT_NO_SPRING ? HIP_RETRACT_CLEARANCE_M : HIP_SWEEP_STOP_MARGIN_M;
+        const float entry_margin = SYSID_SINGLE_NO_SPRING ? HIP_RETRACT_CLEARANCE_M : HIP_SWEEP_STOP_MARGIN_M;
         if (!(leg->length_m >= length_pid_config.maximum_m - entry_margin))
             return;
         shortest_m = leg->length_m;
@@ -1903,12 +1903,13 @@ void RobotTask(void)
     if (robot.chassis)
     {
         // 正常完成后仅在保持双上时继续托住轮组。拨杆退出、遥控丢失和故障仍立即撤力。
-        if (SYSID_LEFT_NO_SPRING && (robot.state == SYSID_STATE_FINISHED || robot.state == SYSID_STATE_HOLDING))
+        if (SYSID_SINGLE_NO_SPRING && (robot.state == SYSID_STATE_FINISHED || robot.state == SYSID_STATE_HOLDING))
         {
             robot.state = SYSID_STATE_HOLDING;
             BuildHipRequest(&command, 0.0f);
-            command.hip_torque_nm[CHASSIS_LEFT_FRONT] = robot.hold_bias_nm[0];
-            command.hip_torque_nm[CHASSIS_LEFT_REAR] = robot.hold_bias_nm[1];
+            const unsigned first = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT_FRONT : CHASSIS_RIGHT_FRONT;
+            command.hip_torque_nm[first] = robot.hold_bias_nm[0];
+            command.hip_torque_nm[first + 1u] = robot.hold_bias_nm[1];
         }
         if (command.enabled && SYSID_JOINT_MASK && !HipCommandWithinTravel(&command))
         {
