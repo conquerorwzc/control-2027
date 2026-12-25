@@ -152,6 +152,8 @@ typedef struct {
     uint8_t big_yaw_joint_lock;
     float big_yaw_joint_target_rad;
     float big_yaw_joint_vel_ff; // 关节锁模式大 Yaw 速度前馈，rad/s，坐标系与 big_yaw_joint_target_rad 一致
+    uint8_t big_yaw_world_target_valid; // 1 = 大 Yaw 虚拟 IMU 闭环使用下面的独立世界目标
+    float big_yaw_world_target_deg;     // 小 Yaw 优先模式的大 Yaw 世界目标，deg
     float chassis_rotate_wz;  // 独立补偿配置使用 rad/s、逆时针正；旧 robot 保持原 wz 编码
     uint8_t chassis_rotate_wz_valid;  // 独立补偿配置使用：收到有效、在线的实测角速度时置 1
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位

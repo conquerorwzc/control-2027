@@ -96,7 +96,7 @@ static float horizontal_hold_yaw;
 static uint8_t enable_pitch_recovering;
 static uint8_t yaw_small_priority_active;
 static uint8_t yaw_small_assist_active;
-static float yaw_small_big_target_rad;
+static float yaw_small_big_world_target_deg;
 // 自瞄放行用：小 Pitch 折叠回位到位（平视 0° 附近且静止）的锁存。
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
@@ -110,12 +110,10 @@ static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
 static const float kChassisAlignTolDeg = 2.0f;
-// 竖直模式小 Yaw 优先：小 Yaw 超过启动角后由大 Yaw 补位，回到停止角内锁住大 Yaw。
+// 竖直模式小 Yaw 优先：大 Yaw 保持世界目标，小 Yaw 超过启动角后提速补位。
 static const float kYawAssistStartDeg = 20.0f;
 static const float kYawAssistStopDeg = 1.0f;
 static const float kYawAssistMaxRateRadS = 5.0f;
-static const float kBigYawJointVelFfGain = 0.5f;
-
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
 static uint8_t SmallPitchReady(void)
 {
@@ -438,8 +436,8 @@ static void ResetYawSmallPriority(void)
     yaw_small_assist_active = 0;
 }
 
-// 竖直模式下让小 Yaw 先跟随目标；小 Yaw 接近限位后，大 Yaw 再补位，
-// 把小 Yaw 拉回中位附近。水平折叠序列接管时退出该模式。
+// 竖直模式下让小 Yaw 先跟随目标；大 Yaw 保持世界目标，小 Yaw 接近限位后
+// 提速补位。大 Yaw 不锁关节角，因此底盘可以只 FOLLOW 大 Yaw。
 static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_mode, float dt_s)
 {
 #if !SENTRY_YAW_SMALL_PRIORITY
@@ -457,7 +455,11 @@ static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_m
     if (!yaw_small_priority_active) {
         yaw_small_priority_active = 1;
         yaw_small_assist_active = 0;
-        yaw_small_big_target_rad = CurrentBigYawJoint();
+        // 初始目标取当前大 Yaw 的世界贡献，避免使能或进入模式时大 Yaw 先跳一下。
+        yaw_small_big_world_target_deg =
+            robot->gimbal->big_yaw_virtual_imu.valid
+                ? robot->gimbal->big_yaw_virtual_imu.YawTotalAngle
+                : gimbal_cmd->yaw;
     }
 
     const float small_yaw_deg = Delta_Yaw(robot->gimbal);
@@ -466,33 +468,27 @@ static void UpdateYawSmallPriority(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_m
             yaw_small_assist_active = 1;
     }
 
+    if (yaw_small_assist_active && fabsf(small_yaw_deg) <= kYawAssistStopDeg)
+        yaw_small_assist_active = 0;
+
+    // 小 Yaw 优先期间大 Yaw 不再锁关节角，而是保持一个世界目标。这样底盘
+    // FOLLOW 旋转时，大 Yaw 世界闭环仍能驱动关节角变化，不会把关节锁死。
+    // 只有小 Yaw 超过启动角、进入补位时才让大 Yaw 目标追赶头部目标。
     if (yaw_small_assist_active) {
-        if (fabsf(small_yaw_deg) <= kYawAssistStopDeg) {
-            yaw_small_assist_active = 0;
-        } else {
-            // 补位目标必须由当前头部误差反推绝对关节角，不能把每个周期的小 Yaw
-            // 偏角不断累加。大 Yaw 电机正方向与世界 Yaw 正向相反，所以头部误差
-            // 要取负号；写成 +head_error 会把“头部偏左”继续推向更左，形成正反馈。
-            const float head_yaw_deg = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
-            const float head_error_deg = wrap180(gimbal_cmd->yaw - head_yaw_deg);
-            const float desired_big_target_rad =
-                CurrentBigYawJoint() + (small_yaw_deg - head_error_deg) * DEGREE_2_RAD;
-            float target_step = desired_big_target_rad - yaw_small_big_target_rad;
-            const float max_step = kYawAssistMaxRateRadS * dt_s;
-            if (target_step > max_step)
-                target_step = max_step;
-            else if (target_step < -max_step)
-                target_step = -max_step;
-            yaw_small_big_target_rad += target_step;
-            // 关节目标本身是斜坡；把斜坡速度前馈给速度环，减少位置环
-            // 追赶斜坡时的相位滞后和过冲。
-            gimbal_cmd->big_yaw_joint_vel_ff =
-                kBigYawJointVelFfGain * target_step / dt_s;
-        }
+        const float big_error_deg =
+            wrap180(gimbal_cmd->yaw - yaw_small_big_world_target_deg);
+        const float max_step_deg = kYawAssistMaxRateRadS * dt_s * RAD_2_DEGREE;
+        if (big_error_deg > max_step_deg)
+            yaw_small_big_world_target_deg += max_step_deg;
+        else if (big_error_deg < -max_step_deg)
+            yaw_small_big_world_target_deg -= max_step_deg;
+        else
+            yaw_small_big_world_target_deg = gimbal_cmd->yaw;
     }
 
-    gimbal_cmd->big_yaw_joint_lock = 1;
-    gimbal_cmd->big_yaw_joint_target_rad = yaw_small_big_target_rad;
+    gimbal_cmd->big_yaw_joint_lock = 0;
+    gimbal_cmd->big_yaw_world_target_deg = yaw_small_big_world_target_deg;
+    gimbal_cmd->big_yaw_world_target_valid = 1;
 #endif
 }
 
@@ -596,6 +592,8 @@ static void RemoteControlSet(void)
     gimbal_cmd->big_yaw_joint_lock = 0;
     gimbal_cmd->big_yaw_joint_target_rad = 0.0f;
     gimbal_cmd->big_yaw_joint_vel_ff = 0.0f;
+    gimbal_cmd->big_yaw_world_target_deg = 0.0f;
+    gimbal_cmd->big_yaw_world_target_valid = 0;
     // 视觉前馈每周期清零，只有视觉跟踪分支会写入，避免退出后残留在云台上。
     gimbal_cmd->yaw_vel_ff = 0.0f;
     gimbal_cmd->pitch_vel_ff = 0.0f;

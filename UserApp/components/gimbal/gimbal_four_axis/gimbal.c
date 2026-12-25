@@ -1042,7 +1042,10 @@ static void __attribute__((optimize("no-finite-math-only"))) ControlBigYawVirtua
 
     // 大 Yaw 直接跟随世界航向，不做相对使能位置的 ±23° 行程钳位，也不用编码器
     // 行程窗口判堵转：IMU YawTotalAngle 与遥控目标都是连续量，可 360° 多圈旋转。
-    const float target_deg = imu->config.motor_yaw_direction * gimbal_ctrl_cmd->yaw;
+    const float target_yaw_deg = gimbal_ctrl_cmd->big_yaw_world_target_valid
+                                     ? gimbal_ctrl_cmd->big_yaw_world_target_deg
+                                     : gimbal_ctrl_cmd->yaw;
+    const float target_deg = imu->config.motor_yaw_direction * target_yaw_deg;
     gimbal_ctrl_cmd->big_yaw = target_deg;
     DMMotorSetPIDRef(motor, target_deg);
     DMMotorEnable(motor);
@@ -1534,12 +1537,21 @@ void GimbalTask(void)
     } else {
         gimbal->big_yaw_chassis_spin_ff.speed_rad_s =
             gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK ? BigYawChassisSpinFeedforward() : 0.0f;
-        gimbal->big_yaw_feedforward.speed_rad_s =
-            (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK)
-                ? (YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
-                   gimbal->big_yaw_chassis_spin_ff.speed_rad_s +
-                   gimbal_ctrl_cmd->yaw_vel_ff)
-                : 0.0f;
+        if (gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK) {
+            // 小 Yaw 优先时大 Yaw 只补偿底盘旋转，不把头部角速度喂给大 Yaw，
+            // 否则大 Yaw 会和优先的小 Yaw 争抢目标响应。底盘 FOLLOW 需要的
+            // 大 Yaw 旋转补偿由 chassis_spin_ff 提供。
+            if (gimbal_ctrl_cmd->big_yaw_world_target_valid)
+                gimbal->big_yaw_feedforward.speed_rad_s =
+                    gimbal->big_yaw_chassis_spin_ff.speed_rad_s;
+            else
+                gimbal->big_yaw_feedforward.speed_rad_s =
+                    YAW_SPEED_FF_SIGN * YAW_SPEED_FF_RATIO * gimbal->gimbal_IMU_data->Gyro[2] +
+                    gimbal->big_yaw_chassis_spin_ff.speed_rad_s +
+                    gimbal_ctrl_cmd->yaw_vel_ff;
+        } else {
+            gimbal->big_yaw_feedforward.speed_rad_s = 0.0f;
+        }
     }
 
     
@@ -1564,7 +1576,8 @@ void GimbalTask(void)
     UpdateBigPitch();
 
     // 大 Yaw 电流前馈 = 视觉加速度前馈（yaw_acc_ff，N*m，非视觉模式为 0）。
-    gimbal->big_yaw_feedforward.total_torque_nm = gimbal_ctrl_cmd->yaw_acc_ff;
+    gimbal->big_yaw_feedforward.total_torque_nm =
+        gimbal_ctrl_cmd->big_yaw_world_target_valid ? 0.0f : gimbal_ctrl_cmd->yaw_acc_ff;
 
     // 大 Yaw 目标保护：先钳领先量，判到堵转就不再下发目标、不再使能。
     if (use_virtual_yaw) {
