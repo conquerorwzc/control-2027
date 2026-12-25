@@ -60,8 +60,9 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
 }
 
 /* ---- 大 Pitch 折叠流程 ----
- * 右中为云台使能档（竖直），右上为仅云台失能档（底盘仍可动，见 RemoteControlSet()）。
- * 云台失能时大 Pitch 可能停在水平位置，重新拨到右中后：
+ * 右中为垂直档、右上为水平档（见 RemoteControlSet()）。大小 Pitch 同时动作：
+ *   竖 -> 平：① 小 Pitch -> 让位角 与 大 Pitch 折下 同时开始
+ *              ② 大 Pitch 到位后，小 Pitch -> 0
  *   平 -> 竖：① 小 Pitch -> 让位角 与 大 Pitch 抬起 同时开始
  *              ② 小 Pitch -> 0
  * kFoldBigDelayMs 可给大 Pitch 加一点延迟（默认 0 = 完全同时）。
@@ -82,7 +83,7 @@ static float fold_stage_start_ms;
 // 跟踪开始后小 Pitch 会被视觉目标带着走，不能每周期都要求它在 0°；只在折叠完成/失能时置位与清零。
 static uint8_t aim_small_settled;
 
-static const float kFoldLiftDeg = 0.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
+static const float kFoldLiftDeg = 30.0f;                 // 折叠让位角（枪口 IMU 俯仰），deg
 static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
 static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
 static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
@@ -258,10 +259,9 @@ static void RemoteControlSet(void)
         return;
     }
 
-    // 右中 = 云台使能（竖直档）；右上 = 仅云台失能，底盘板仍按"中/上"使能底盘，
-    // 所以本板只关云台和发射，不影响右摇杆/左摇杆经 CAN 下发到底盘。
+    // 右中 = 云台使能（竖直档）；右上 = 水平档，云台仍使能。
     // 右下 = 云台失能，且底盘板按"下"急停。发射一并关闭，避免云台不动时摩擦轮/拨盘还在转。
-    if (!switch_is_mid(right))
+    if (!switch_is_mid(right) && !switch_is_up(right))
     {
         ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
@@ -321,62 +321,73 @@ static void RemoteControlSet(void)
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
     gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
 
-    // 右中垂直档：三步折叠回竖直；折叠完成后俯仰摇杆才生效。
-    // 云台连发前馈跟随拨弹盘实际模式，短按单发时不叠加大幅前馈。
-    gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
-    UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
-
-    // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
-    // 折叠过程中不跟踪：pitch 由状态机接管。
-    const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
-
-    // ---- 自瞄放行：大 Pitch 实测竖直 + 小 Pitch 回平视到位 ----
-    // 大 Pitch 到位用实测（BigPitchNear，±kFoldBigTolRad）而不是只看 fold_pose：
-    //   - 折上超时后 fold_state 也会回 IDLE，只有实测竖直才说明真的到位；
-    //   - 上电时 fold_pose 初值是 VERTICAL，实测可避免大 Pitch 还在水平就放行。
-    // 小 Pitch 到位只在“进入自瞄前”要求（用锁存）：跟踪开始后它会被视觉目标带着走，
-    // 不能每周期都要求它在 0°；折叠中/失能时 fold_ready 为假，锁存清零重新等。
-    const uint8_t big_pitch_vertical = fold_ready && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL);
-    if (!fold_ready)
-        aim_small_settled = 0;
-    else if (SmallPitchNearDeg(0.0f))
-        aim_small_settled = 1;
-    const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
-
-    if (has_target && aim_ready)
+    if (switch_is_up(right))
     {
-        // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
-        // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360
-        // 的回绕值会让大 Yaw 反向跨圈。
-        const float cur_yaw = gimbal_cmd->yaw;
-        gimbal_cmd->yaw = cur_yaw + wrap180(vision_recv_data->gimbal_receive.yaw - cur_yaw);
-        gimbal_cmd->pitch = vision_recv_data->gimbal_receive.pitch;
-        gimbal_cmd->yaw_vel_ff = VISION_VEL_FF_YAW * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
-        gimbal_cmd->pitch_vel_ff = VISION_VEL_FF_PITCH * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
-        gimbal_cmd->yaw_acc_ff = VISION_ACC_FF_YAW * vision_recv_data->gimbal_acc.yaw_acc;
-        gimbal_cmd->pitch_acc_ff = VISION_ACC_FF_PITCH * vision_recv_data->gimbal_acc.pitch_acc;
-        VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
-        gimbal_cmd->gimbal_mode = GIMBAL_VISION;
+        // 右上水平档：先关摩擦轮，避免还在转的轮子蹭到底盘；折叠期间取消连发前馈，
+        // 否则会把让位中的小 Pitch 顶开。三步折叠由 UpdateFold() 维护，云台保持使能。
+        shoot_cmd->friction_mode = FRICTION_OFF;
+        gimbal_cmd->burst_feedforward_enabled = 0;
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_HORIZONTAL);
+    }
+    else
+    {
+        // 右中垂直档：三步折叠回竖直；折叠完成后俯仰摇杆才生效。
+        // 云台连发前馈跟随拨弹盘实际模式，短按单发时不叠加大幅前馈。
+        gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
+        UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
 
-        loader_single_hold_until_ms = now_ms;
-        if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
+        // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
+        // 折叠过程中不跟踪：pitch 由状态机接管。
+        const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
+
+        // ---- 自瞄放行：大 Pitch 实测竖直 + 小 Pitch 回平视到位 ----
+        // 大 Pitch 到位用实测（BigPitchNear，±kFoldBigTolRad）而不是只看 fold_pose：
+        //   - 折上超时后 fold_state 也会回 IDLE，只有实测竖直才说明真的到位；
+        //   - 上电时 fold_pose 初值是 VERTICAL，实测可避免大 Pitch 还在水平就放行。
+        // 小 Pitch 到位只在“进入自瞄前”要求（用锁存）：跟踪开始后它会被视觉目标带着走，
+        // 不能每周期都要求它在 0°；折叠/水平档/失能时 fold_ready 为假，锁存清零重新等。
+        const uint8_t big_pitch_vertical = fold_ready && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL);
+        if (!fold_ready)
+            aim_small_settled = 0;
+        else if (SmallPitchNearDeg(0.0f))
+            aim_small_settled = 1;
+        const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
+
+        if (has_target && aim_ready)
         {
-            shoot_cmd->load_mode = LOAD_BURSTFIRE;
-            shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
-            gimbal_cmd->burst_feedforward_enabled = 1;
+            // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
+            // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360
+            // 的回绕值会让大 Yaw 反向跨圈。
+            const float cur_yaw = gimbal_cmd->yaw;
+            gimbal_cmd->yaw = cur_yaw + wrap180(vision_recv_data->gimbal_receive.yaw - cur_yaw);
+            gimbal_cmd->pitch = vision_recv_data->gimbal_receive.pitch;
+            gimbal_cmd->yaw_vel_ff = VISION_VEL_FF_YAW * vision_recv_data->gimbal_vel.yaw_vel * DEGREE_2_RAD;
+            gimbal_cmd->pitch_vel_ff = VISION_VEL_FF_PITCH * vision_recv_data->gimbal_vel.pitch_vel * DEGREE_2_RAD;
+            gimbal_cmd->yaw_acc_ff = VISION_ACC_FF_YAW * vision_recv_data->gimbal_acc.yaw_acc;
+            gimbal_cmd->pitch_acc_ff = VISION_ACC_FF_PITCH * vision_recv_data->gimbal_acc.pitch_acc;
+            VisionSetMode(1);  // 1 = 自瞄（发给视觉的电控工作模式）
+            gimbal_cmd->gimbal_mode = GIMBAL_VISION;
+
+            loader_single_hold_until_ms = now_ms;
+            if (switch_is_up(left) && vision_recv_data->shoot_receive.fire_flag == 1)
+            {
+                shoot_cmd->load_mode = LOAD_BURSTFIRE;
+                shoot_cmd->load_period_ms = LOADER_STEP_PERIOD_UP_MS;
+                gimbal_cmd->burst_feedforward_enabled = 1;
+            }
+            else
+            {
+                shoot_cmd->load_mode = LOAD_STOP;
+                gimbal_cmd->burst_feedforward_enabled = 0;
+            }
         }
-        else
+        else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
         {
-            shoot_cmd->load_mode = LOAD_STOP;
-            gimbal_cmd->burst_feedforward_enabled = 0;
+            gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
         }
     }
-    else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
-    {
-        gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
-    }
 
-    // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直/连发稳定状态用硬 PID。
+    // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直、连发和水平稳定状态都用硬 PID。
     // 大 Pitch 在竖直/连发期间由云台内部切到纯力矩顶限位（两个状态共用一套逻辑）；
     // 若实测超出竖直/连发位置死区，云台会锁存强制切回软 PID（这里的 0 不再生效）。
     gimbal_cmd->pitch_soft_pid = gimbal_cmd->pitch_hold_active ? 1 : 0;

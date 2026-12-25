@@ -1,5 +1,7 @@
 #include "robot.h"
 
+#include <math.h>
+
 #include "board_protocol.h"
 #include "can_comm.h"
 #include "components/chassis/chassis_steering/chassis.h"
