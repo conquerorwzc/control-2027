@@ -111,7 +111,7 @@ static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw �
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
 static const float kChassisAlignTolDeg = 2.0f;
 // 竖直模式小 Yaw 优先：大 Yaw 保持世界目标，小 Yaw 超过启动角后提速补位。
-static const float kYawAssistStartDeg = 20.0f;
+static const float kYawAssistStartDeg = 30.0f;
 static const float kYawAssistStopDeg = 1.0f;
 static const float kYawAssistMaxRateRadS = 4.0f;
 // 小 Pitch 反馈有效：IMU 就绪、电机在线且无硬限位故障。
@@ -146,17 +146,21 @@ static uint8_t BigPitchNearTarget(float target)
 }
 
 // 折叠过程中大 Pitch 走位置环：竖直目标是 UP_ANGLE，水平目标是 DOWN_ANGLE。
-// 竖直折叠必须用它判断到位；BigPitchNear(VERTICAL) 判断的是纯力矩靠位 STOP_ANGLE，
-// 位置环停在 UP_ANGLE 时与 STOP_ANGLE 相差超过容差，会导致折上永远超时。
+// 实际竖直到位目标取决于当前是否处于纯力矩模式：普通位置模式停在 UP_ANGLE，
+// 纯力矩模式顶到 BIG_PITCH_STOP_ANGLE；两种都要判为竖直到位。
 static uint8_t BigPitchFoldNear(Gimbal_Big_Pitch_Pose_e pose)
 {
     return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE);
 }
 
-// 稳定态到位判断：竖直用纯力矩靠位，水平用 DOWN_ANGLE。
+// 稳定态到位判断：竖直位置环停在 UP_ANGLE，纯力矩模式顶到 BIG_PITCH_STOP_ANGLE；
+// 打弹开始时大 Pitch 要从 UP_ANGLE 过渡到靠位，二者都应视为竖直到位，
+// 否则打弹刚使能时 aim_ready 会短暂丢失，可能导致发射命令被撤回。
 static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
 {
-    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? BIG_PITCH_STOP_ANGLE : DOWN_ANGLE);
+    if (pose == GIMBAL_BIG_PITCH_VERTICAL)
+        return BigPitchNearTarget(UP_ANGLE) || BigPitchNearTarget(BIG_PITCH_STOP_ANGLE);
+    return BigPitchNearTarget(DOWN_ANGLE);
 }
 
 // 当前折叠序列要去的姿态（只在折叠中使用）。
@@ -588,6 +592,7 @@ static void RemoteControlSet(void)
         ResetYawSmallPriority();
     }
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
+    gimbal_cmd->big_pitch_torque_enable = 0;
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
     gimbal_cmd->big_yaw_joint_lock = 0;
     gimbal_cmd->big_yaw_joint_target_rad = 0.0f;
@@ -806,6 +811,8 @@ static void RemoteControlSet(void)
     // 竖直稳定态仍切回硬 PID；大 Pitch 竖直/连发超出位置死区时，云台内部会锁存切回软 PID。
     gimbal_cmd->pitch_soft_pid =
         (gimbal_cmd->pitch_hold_active || fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL) ? 1 : 0;
+    // 只有拨弹盘实际进入有效发射且摩擦轮允许时，才允许大 Pitch 进入纯力矩模式。
+    gimbal_cmd->big_pitch_torque_enable = ShootFiringActive(robot->shoot);
 }
 
 static void FillNavCmd(float *vx, float *vy, float *wz, uint8_t *valid,

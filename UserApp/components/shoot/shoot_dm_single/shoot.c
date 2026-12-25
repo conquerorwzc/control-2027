@@ -183,6 +183,13 @@ uint8_t ShootFrictionReady(const ShootInstance *instance)
     return instance->friction_ready;
 }
 
+uint8_t ShootFiringActive(const ShootInstance *instance)
+{
+    if (instance == NULL || instance->config == NULL)
+        return 0;
+    return instance->firing_active && ShootFrictionReady(instance);
+}
+
 // 统一复位动作状态并设置正常单发/连发参数；退弹只在进入时额外缩小两个输出限幅。
 static void LoaderMode(Load_Mode_e mode, uint32_t now)
 {
@@ -300,6 +307,7 @@ static void LoaderStop(void)
     uint32_t now = osKernelSysTick();
     DMMotorStop(motor);
     DMMotorSetRef(motor, 0.0f);
+    shoot->firing_active = 0;
     // 仅首次进入停止时恢复参数并取消卡弹动作，保持停止时不重复清 PID。
     if (shoot->last_load_mode != LOAD_STOP)
         LoaderMode(shoot->last_load_mode, now);
@@ -392,6 +400,7 @@ static void LoaderControl(void)
     // 单发、连发命令直接指定正周期，单位为 ms；停止命令不使用周期。
     uint32_t period = cmd->load_period_ms;
     uint32_t now = osKernelSysTick();
+    shoot->firing_active = 0;
     Load_Mode_e effective_load_mode = cmd->load_mode;
     // 每次发射入口都检查当前轮速；保留原始 load_mode，使摩擦轮继续按原前馈运行。
     if (shoot->config->friction_fire_interlock_enable &&
@@ -421,6 +430,7 @@ static void LoaderControl(void)
     // CHECK 不接管输出；BACK 才跳过正常控制，回退结束当周期可立即恢复。
     if (!LoaderJam(speed, now))
     {
+        shoot->firing_active = 1;
         if (effective_load_mode == LOAD_BURSTFIRE)
             LoaderBurst(speed, now);
         else

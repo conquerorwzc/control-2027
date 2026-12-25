@@ -100,6 +100,7 @@ typedef struct
     uint32_t friction_ready_since_ms; // 三个轮子连续进入容差的起始时刻
     uint8_t friction_ready;
     uint8_t friction_ready_band;
+    uint8_t firing_active;        // 1 = 拨弹盘当前确有有效发射动作，后退弹/联锁停发时为 0
     float loader_torque_feedforward;
     uint32_t last_load_tick;
     Load_Mode_e last_load_mode;
@@ -110,6 +111,9 @@ ShootInstance *ShootInit(Shoot_Init_Config_s *shoot_init_config);
 
 /** @brief 摩擦轮是否已稳定到可以拨弹；互锁未启用时返回 1。 */
 uint8_t ShootFrictionReady(const ShootInstance *instance);
+
+/** @brief 拨弹盘是否正在有效打弹；联锁停发、电机离线或卡弹退弹期间返回 0。 */
+uint8_t ShootFiringActive(const ShootInstance *instance);
 
 /** @brief 单发以位置双环按周期逐颗拨弹，连发使用速度环；两种模式共用自动退弹状态机。 */
 void ShootTask(void);

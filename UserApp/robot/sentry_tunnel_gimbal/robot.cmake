@@ -5,7 +5,8 @@ set(GIMBAL_TYPE gimbal_four_axis)
 set(MCU_TYPE "stm32-h7")
 set(SHOOT_TYPE shoot_dm_single)
 add_compile_definitions(FRICTION_NUM=3)
-# 竖直/连发恢复纯力矩顶靠位（依赖重力前馈和顶靠位力矩标定）
+# 大 Pitch 力矩模式：1 = 仅有效打弹时开启；0 = 竖直始终开启（旧行为）
+# 依赖重力前馈和顶靠位力矩标定。
 add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=1)
 # 暂时取消小 Pitch 编码器窗口限位，仅保留 IMU 限位
 add_compile_definitions(SMALL_PITCH_ENCODER_LIMIT_ENABLE=0)

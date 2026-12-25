@@ -34,8 +34,8 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #endif
 
 /* ---- 竖直/连发大 Pitch 纯力矩靠位模式 ----
- * 1 = 竖直/连发时走纯力矩顶靠位（依赖已标定的重力前馈）
- * 0 = 始终使用位置环（重力前馈未重新标定或调试时使用）
+ * 1 = 仅拨弹盘有效打弹时走纯力矩顶靠位（依赖已标定的重力前馈）
+ * 0 = 竖直档始终走纯力矩顶靠位（旧行为）
  * 可在目标 robot.cmake 中 add_compile_definitions(GIMBAL_BIG_PITCH_TORQUE_MODE=0) 覆盖。 */
 #ifndef GIMBAL_BIG_PITCH_TORQUE_MODE
 #define GIMBAL_BIG_PITCH_TORQUE_MODE 1
@@ -159,6 +159,7 @@ typedef struct {
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
     Gimbal_Mode_e gimbal_mode;
     uint8_t burst_feedforward_enabled;  // 连发指令有效期间置1，不代表已实际出弹
+    uint8_t big_pitch_torque_enable;      // 1 = 射击组件确认有效打弹，允许大 Pitch 进入纯力矩模式
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。
     uint8_t pitch_hold_active;
     // 1 = 大小 Pitch 都换用"软" PID，0 = 用初始化时配置的正常（硬）PID。

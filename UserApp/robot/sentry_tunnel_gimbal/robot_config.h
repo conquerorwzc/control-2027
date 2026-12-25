@@ -296,9 +296,9 @@ static Gimbal_Init_Config_s gimbal_init_config = {
                     .angle_PID =
                         {
                             // 虚拟 IMU 用 deg，按 π/180 缩放增益，保持同一物理误差的速度输出。
-                            .Kp = 0.3f,        //0.8
+                            .Kp = 0.4f,        //0.8
                             .Ki = 0.0f,                     // (rad/s)/(deg*s)，编码器模式分母改为 rad*s
-                            .Kd = 0.002f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
+                            .Kd = 0.004f,                     // (rad/s)/(deg/s)，编码器模式分母改为 rad/s
                             .DeadBand = 0.0f,              // 与角度反馈同单位
                             .MaxOut = 25.0f,                // rad/s，目标速度限幅
                             .IntegralLimit = 0.15f,         // rad/s，积分输出限幅

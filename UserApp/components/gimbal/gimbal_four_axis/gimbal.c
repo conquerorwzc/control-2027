@@ -394,9 +394,11 @@ static uint8_t BigPitchTorqueRequested(void)
 {
 #if GIMBAL_BIG_PITCH_TORQUE_MODE
     return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
-           !gimbal_ctrl_cmd->pitch_hold_active;
+           !gimbal_ctrl_cmd->pitch_hold_active &&
+           gimbal_ctrl_cmd->big_pitch_torque_enable;
 #else
-    return 0U;
+    return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
+           !gimbal_ctrl_cmd->pitch_hold_active;
 #endif
 }
 
@@ -1277,7 +1279,7 @@ GimbalInstance *GimbalInit(Gimbal_Init_Config_s *gimbal_init_config)
     small_yaw_limit_config->direction = (-1.0f);//优先标定确保IMU和电机方向对应
     // 窗口跟随小 Yaw 机械中位 ±30°，避免重新标定 small_yaw_center_rad 后限位仍留在旧位置。
     const float small_yaw_center_rad = gimbal->big_yaw_virtual_imu.config.small_yaw_center_rad;
-    const float small_yaw_half_window_rad = 30.0f * DEGREE_2_RAD;
+    const float small_yaw_half_window_rad = 45.0f * DEGREE_2_RAD;
     small_yaw_limit_config->min_rad = small_yaw_center_rad - small_yaw_half_window_rad;
     small_yaw_limit_config->max_rad = small_yaw_center_rad + small_yaw_half_window_rad;
     small_yaw_limit_config->margin_rad = (0.10f);// 约 5.7°，超软限位多少判定硬故障
