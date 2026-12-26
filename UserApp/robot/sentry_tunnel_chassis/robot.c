@@ -18,7 +18,7 @@ static RobotInstance *robot;
 
 /* 私有函数计算的中介变量,设为静态避免参数传递的开销 */
 static Chassis_Ctrl_Cmd_s *chassis_ctrl_cmd;
-static float gimbal_offset_angle; // 平移与导航反馈使用的头部偏角，单位度
+static float gimbal_offset_angle; // 平移与导航反馈使用的大 Yaw 偏角，单位度
 static uint8_t nav_cmd_valid;
 static uint8_t passage_active;
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd;
@@ -101,7 +101,7 @@ static void CalcOffsetAngle()
 #elif defined(USE_DUAL_RC_NEW)
     angle = rc_data_new->Yaw_motor_angle;
 #endif
-    // 平移坐标朝向：水平过洞档只保留大 Yaw，其他档位使用大小 Yaw 合成值。
+    // 手动、导航平移及反馈统一使用大 Yaw 朝向，不叠加小 Yaw 偏角。
     // 这里沿用本底盘原有零位和符号约定。
     // 与 ChassisToGimbalYaw() 互为相反数, 直接取负以保持原来的符号约定。
     gimbal_offset_angle = -ChassisToGimbalYaw(angle);
@@ -119,7 +119,7 @@ static void ChassisTranslationToBodyFrame(void)
     if (chassis_ctrl_cmd->cmd_frame != CHASSIS_CMD_GIMBAL_FRAME)
         return;
 
-    // 平移仍按头部朝向，提前在 robot 层转换，公共组件只用大 Yaw 偏角做 FOLLOW。
+    // 大 Yaw 系平移提前在 robot 层转换，避免公共组件再次旋转指令。
     const float theta = gimbal_offset_angle * DEGREE_2_RAD;
     const float cos_theta = cosf(theta);
     const float sin_theta = sinf(theta);
@@ -192,7 +192,7 @@ static void NavigatorControlSet(float nav_vx, float nav_vy, float nav_wz, uint8_
     }
     else
         offline_logged = 0;
-    // 导航指令按云台系解释，由 ChassisTranslationToBodyFrame() 在下发组件前转到底盘系。
+    // 导航指令按大 Yaw 系解释，在下发组件前统一转到底盘系。
     chassis_ctrl_cmd->cmd_frame = CHASSIS_CMD_GIMBAL_FRAME;
     // 无效时显式下发零速; 云台板 FillNavCmd 已清零, 这里再兜一次, 防止双板链路半死时沿用陈旧值
     chassis_ctrl_cmd->vx = nav_cmd_valid ? nav_vx : 0.0f;
@@ -224,23 +224,21 @@ static void RemoteControlSet()
     chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.rocker_r_, REMOTE_STICK_DEADBAND);
     *rc_data_last = *rc_data;
 #else
-    /* 右拨杆[中]: 拨轮回中时只跟随大 Yaw，拨动时手动旋转；平移仍按云台系
-     * 右拨杆[上]: 小陀螺 + 云台扫头, 云台指向不再代表底盘前方, 平移改按底盘系
-     * 右拨杆[下]: 不置位, 落到下面的云台系默认分支(同时 EmergencyHandler 会急停底盘) */
-    uint8_t chassis_frame_cmd = 0;
+    /* 右拨杆[中]: 拨轮回中时只跟随大 Yaw，拨动时手动旋转。
+     * 右拨杆[上]: 小陀螺 + 云台扫头。
+     * 两种模式平移均按大 Yaw 系；右拨杆[下]由 EmergencyHandler 急停。 */
     // 每周期先关闭导航有效标志，只有左[中]导航分支成功接收时才重新置位。
     nav_cmd_valid = 0;
-    // 右[中]，拨轮回中跟随、拨动旋转；保持云台系，不置位 chassis_frame_cmd
+    // 右[中]，拨轮回中跟随、拨动旋转。
     if (switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
         chassis_ctrl_cmd->chassis_mode =
             abs(rc_data[TEMP].rc.dial) > REMOTE_DIAL_DEADBAND ? CHASSIS_ROTATE : CHASSIS_FOLLOW;
     }
-    // 右[上]，小陀螺+扫头；平移按底盘系
+    // 右[上]，小陀螺+扫头；不改变平移坐标系。
     else if (switch_is_up(rc_data[TEMP].rc.switch_right))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
-        chassis_frame_cmd = 1;
     }
     // 左[中]/[上]: 导航模式(速度指令来自导航小电脑); 左[下]: 手动。
     if (switch_is_mid(rc_data[TEMP].rc.switch_left) || switch_is_up(rc_data[TEMP].rc.switch_left))
@@ -259,13 +257,8 @@ static void RemoteControlSet()
                                                     REMOTE_SPEEDMAX); // 前进为 +x
         chassis_ctrl_cmd->vy = -RemoteChannelToSpeed(robot->rc_data[TEMP].rc.rocker_l_,
                                                      REMOTE_SPEEDMAX); // 左移为 +y
-        // 水平折叠姿态（左[下]+右[上]）仍按云台系解释平移，云台朝向就是操作员的前方。
-        // 其他右[上]小陀螺/扫头模式按底盘系，避免云台扫动改变平移方向。
-        const uint8_t horizontal_gimbal_frame = switch_is_down(rc_data[TEMP].rc.switch_left) &&
-                                                (switch_is_up(rc_data[TEMP].rc.switch_right) ||
-                                                 (sentry_follow_flags & SENTRY_FOLLOW_FLAG_HORIZONTAL));
-        chassis_ctrl_cmd->cmd_frame =
-            (chassis_frame_cmd && !horizontal_gimbal_frame) ? CHASSIS_CMD_CHASSIS_FRAME : CHASSIS_CMD_GIMBAL_FRAME;
+        // 手动前进方向固定为大 Yaw 朝向，与导航使用同一套坐标转换。
+        chassis_ctrl_cmd->cmd_frame = CHASSIS_CMD_GIMBAL_FRAME;
         chassis_ctrl_cmd->wz = RemoteAxisToWz(rc_data[TEMP].rc.dial, REMOTE_DIAL_DEADBAND);
     }
     else if (robot->control_mode == NAVIGATOR_MODE)
@@ -514,8 +507,8 @@ static void YawHoldControlSet()
         return;
     }
 
-    // cmd_frame 统一由 RemoteControlSet() 决定(右[中]=云台系, 右[上]=底盘系, 导航=底盘系),
-    // 这里不再改写, 否则锁航向时会把右[中]的云台系冲回底盘系。
+    // cmd_frame 统一由 RemoteControlSet() 决定，双板手动/导航均按大 Yaw 系，
+    // 这里不再改写，避免绕过 robot 层的平移坐标转换。
     if (fabsf(chassis_ctrl_cmd->wz) >= 0.05f || !robot->chassis->chassis_IMU->init)
     {
         active = 0;
@@ -622,7 +615,7 @@ static int16_t __attribute__((optimize("no-finite-math-only"))) SpeedFeedbackToI
     return (int16_t)scaled;
 }
 
-// 反馈融合后的实测速度。观测器输出是底盘系，CAN 线上统一发送云台系，
+// 反馈融合后的实测速度。观测器输出是底盘系，CAN 线上统一发送大 Yaw 系，
 // 与导航下发指令和 ChassisTranslationToBodyFrame() 使用同一套坐标约定。
 static void __attribute__((optimize("no-finite-math-only"))) FillChassisSpeedFeedback(void)
 {
@@ -660,7 +653,7 @@ static void __attribute__((optimize("no-finite-math-only"))) FillChassisYawFeedb
         !CANCommHasReceived(can_comm_instance) || !CANCommIsOnline(can_comm_instance))
         return;
 
-    // 回传头部相对底盘的朝向，不使用仅供 FOLLOW 的大 Yaw 偏角。
+    // 回传与平移指令一致的大 Yaw 相对角，不叠加小 Yaw。
     const float yaw_deg = -gimbal_offset_angle;
     if (!isfinite(yaw_deg) || fabsf(yaw_deg) > 180.0f)
         return;
@@ -707,16 +700,8 @@ static void DualBoardCtrlSet()
         rc_data_old->Rc_vy = sentry_rx->remote.vy_stick;
         rc_data_old->Rotate_speed = sentry_rx->remote.wz_stick;
         rc_data_old->Spin_speed = sentry_rx->remote.dial;
-        // 水平过洞档由大 Yaw 单独改变枪口方向，小 Yaw 在云台侧保持中位；
-        // 平移坐标换算只用大 Yaw，稳定水平态的车体旋转由右摇杆直接给出，不再 FOLLOW。
-        // 竖直档继续使用大小 Yaw 的合成朝向。
-        const float big_yaw_angle = (float)sentry_rx->remote.gimbal_yaw_angle;
-        const float small_yaw_delta = (float)sentry_rx->remote.small_yaw_delta_x10 * 0.1f;
-        const uint8_t horizontal_yaw =
-            (sentry_follow_flags & (SENTRY_FOLLOW_FLAG_ALIGN | SENTRY_FOLLOW_FLAG_HORIZONTAL)) != 0;
-        rc_data_old->Yaw_motor_angle = (switch_is_up(sentry_rx->switch_left) || horizontal_yaw)
-                                           ? big_yaw_angle
-                                           : big_yaw_angle + small_yaw_delta;
+        // 所有姿态的平移参考均为大 Yaw，转动小 Yaw 不改变手动/导航前进方向。
+        rc_data_old->Yaw_motor_angle = (float)sentry_rx->remote.gimbal_yaw_angle;
         rc_data_old->Switch_right = sentry_rx->remote.switch_right;
         rc_data_old->Switch_left = sentry_rx->switch_left;
         rc_data_old->nav_vx = sentry_rx->nav_vx;
