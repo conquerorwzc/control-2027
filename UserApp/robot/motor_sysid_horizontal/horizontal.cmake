@@ -14,8 +14,8 @@ function(select_horizontal_runner)
     if(NOT original IN_LIST files)
         message(FATAL_ERROR "motor_sysid entry point not found")
     endif()
-    list(REMOVE_ITEM files "${original}")
-    set_property(TARGET control-2026.elf PROPERTY SOURCES "${files};${runner}")
+    target_sources(control-2026.elf PRIVATE "${runner}")
+    set_property(SOURCE "${original}" APPEND PROPERTY COMPILE_DEFINITIONS SYSID_HORIZONTAL=1)
     set_source_files_properties("${runner}" PROPERTIES
         COMPILE_OPTIONS "-fno-fast-math"
         COMPILE_DEFINITIONS "SYSID_TEST_SIDES=${HORIZONTAL_SIDE};HORIZONTAL_${HORIZONTAL_PLAN}=1")

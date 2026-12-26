@@ -1,4 +1,5 @@
 // Fixed chassis on its side, wheel free, spring removed. Use the existing calibration and VOFA layout.
+#include "horizontal.h"
 #include "robot_config.h"
 #include "vofa_watch.h"
 #include "FreeRTOS.h"
@@ -59,7 +60,6 @@ static const Trial kSweeps[] = {
     {SYSID_HIP, SYSID_MODE_HIP_IN_PHASE, SYSID_HIP_BOTH_ANTI_PHASE, 1},
 };
 
-static RobotInstance robot;
 static Trial test;
 static unsigned visit, item;
 static uint64_t stage_us, stable_us, last_us;
@@ -535,12 +535,7 @@ static void DynamicTick(ChassisRequest *request, uint64_t now)
         pending_next = true;
 }
 
-RobotInstance *RobotGet(void)
-{
-    return &robot;
-}
-
-void RobotInit(void)
+void HorizontalInit(void)
 {
     robot.rc_data = RemoteControlInit(SYSID_RC_PORT);
     test = kGrid;
@@ -554,7 +549,7 @@ void RobotInit(void)
     robot.chassis = ChassisInit(&chassis_init_config);
 }
 
-void RobotTask(void)
+void HorizontalTask(void)
 {
     static TickType_t last_tick;
     const TickType_t tick = xTaskGetTickCount();

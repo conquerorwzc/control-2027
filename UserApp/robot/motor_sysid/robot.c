@@ -1,4 +1,25 @@
 #include "robot.h"
+#if defined(SYSID_HORIZONTAL)
+#include "../motor_sysid_horizontal/horizontal.h"
+
+// Ozone 各任务均可直接观察同一份电机实例。
+RobotInstance robot;
+
+RobotInstance *RobotGet(void)
+{
+    return &robot;
+}
+
+void RobotInit(void)
+{
+    HorizontalInit();
+}
+
+void RobotTask(void)
+{
+    HorizontalTask();
+}
+#else
 #include "right_validation_path.h"
 #include "wheel_ident.h"
 
@@ -1938,3 +1959,4 @@ void RobotTask(void)
         VofaTick(&command, now_us, online, SYSID_JOINT_MASK, SYSID_EXPERIMENT, robot.mode, robot.hip_pattern, direction);
     }
 }
+#endif

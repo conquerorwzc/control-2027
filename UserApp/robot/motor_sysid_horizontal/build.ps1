@@ -32,9 +32,11 @@ $argsCmake = @('-G','Ninja','-S',$root,'-B',$build,'-DCMAKE_BUILD_TYPE=Debug',
 if ($LASTEXITCODE -ne 0) { throw 'Horizontal configure failed' }
 $commands = Get-Content -LiteralPath (Join-Path $build 'compile_commands.json') -Raw | ConvertFrom-Json
 $runner = @($commands | Where-Object { $_.file -match 'motor_sysid_horizontal[/\\]horizontal\.c$' })
+$entry = @($commands | Where-Object { $_.file -match 'motor_sysid[/\\]robot\.c$' })
 if ($runner.Count -ne 1 -or $runner[0].command -notmatch "HORIZONTAL_$($Plan.ToUpperInvariant())=1" -or
     $runner[0].command -notmatch "SYSID_TEST_SIDES=$busMask" -or
-    ($commands.file -match 'motor_sysid[/\\](robot|right_can_diag)\.c$')) {
+    $entry.Count -ne 1 -or $entry[0].command -notmatch 'SYSID_HORIZONTAL=1' -or
+    ($commands.file -match 'motor_sysid[/\\]right_can_diag\.c$')) {
     throw 'Wrong runner in the build. Check the horizontal CMake include.'
 }
 & $cmake --build $build --target control-2026.elf -j 6
