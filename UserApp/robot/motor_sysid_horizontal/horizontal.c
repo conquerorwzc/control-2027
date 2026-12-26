@@ -1,4 +1,4 @@
-// Fixed chassis on its side, wheel free, spring removed. Use the existing calibration and VOFA layout.
+// Shared spring-off bench sequence. Only the upright rig needs gravity support and long-stop retraction.
 #include "horizontal.h"
 #include "robot_config.h"
 #include "vofa_watch.h"
@@ -6,6 +6,12 @@
 #include "task.h"
 #include "bsp_dwt.h"
 #include "user_lib.h"
+#ifdef SYSID_UPRIGHT
+#include "../motor_sysid/retract.h"
+static const float kGravityNm[2] = {-HIP_GRAVITY_BIAS_NM, HIP_GRAVITY_BIAS_NM};
+#else
+static const float kGravityNm[2] = {0};
+#endif
 
 #if (defined(HORIZONTAL_CHECK) + defined(HORIZONTAL_GRID) + defined(HORIZONTAL_DYNAMIC) + defined(HORIZONTAL_FULL)) != 1
 #error "Choose one horizontal test plan"
@@ -22,9 +28,17 @@ enum
     kSide = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT,
     kFirst = 2 * kSide,
     kPeriodUs = 1000000 / SYSID_CONTROL_HZ,
+    kGridRows = 10,
+#ifdef SYSID_UPRIGHT
+    kGridCols = 11, // -20°..+20°，包含正下方。
+#else
+    kGridCols = 10,
+#endif
+    kGridVisits = 2 * kGridRows * kGridCols,
     kFreezeStartUs = 5000000,
     kRampTimeoutUs = 6000000
 };
+_Static_assert(7u + kGridVisits - 1u <= UINT8_MAX, "Grid ID must fit VOFA");
 
 static const float kPreloadRad = 0.055f;  // Per shaft. Differential excursion 0.110 rad.
 static const float kApproachRad = 0.020f;
@@ -56,6 +70,10 @@ static const Pose kPoses[] = {
     {HIP_SWEEP_WORK_LENGTH_M, SYSID_TEST_SIDES == 2u ? HIP_RIGHT_1939_SWING_DEG : HIP_LEFT_1739_SWING_DEG, true},
     {HIP_LONG_POSE_M, 5.0f, false}, {0.260f, 5.0f, true}, {HIP_SHORT_POSE_M, 5.0f, true},
     {HIP_SHORT_POSE_M, 20.0f, false}, {HIP_LONG_POSE_M, 20.0f, false}, {0.260f, 20.0f, false},
+#ifdef SYSID_UPRIGHT
+    // P7..P9 与 P2、P6 共用 260 mm。-5° 复用 +5° 的起动试验，-20° 对照 +20°。
+    {0.260f, 0.0f, true}, {0.260f, -5.0f, true}, {0.260f, -20.0f, false},
+#endif
 };
 
 static const Trial kGrid = {SYSID_HIP_STATIC, SYSID_MODE_STATIC_HOLD, SYSID_HIP_FRONT, -1};
@@ -110,7 +128,7 @@ static bool InTravel(float length)
 static bool LegReady(void)
 {
     const ChassisLeg *leg = Leg();
-    if (!leg->geometry_valid || !InTravel(leg->length_m) ||
+    if (!leg->geometry_valid || !isfinite(leg->length_m) ||
         !(leg->hip_delta_rad < 0 && leg->hip_delta_rad > -PI) || !isfinite(leg->angle_rad))
         return false;
     for (unsigned j = 0; j < 2; ++j)
@@ -151,31 +169,40 @@ static void Reference(ChassisRequest *request, unsigned j, float ref, float trim
 
 static float Trim(unsigned j, float ref, float dt)
 {
-    // Bounded stiction correction while settling. No vertical gravity or load-map feedforward.
+    // Limit the stiction correction relative to the gravity bias. I25/I26 record the total.
     const float error = remainderf(ref - Leg()->joint[j].q_rad, 2 * PI);
     float bias = robot.hold_bias_nm[j];
     if (Fresh() && fabsf(error) > 0.004f)
         bias += 70.0f * dt * error;
-    return float_constrain(bias, -kTrimMaxNm, kTrimMaxNm);
+    return float_constrain(bias, kGravityNm[j] - kTrimMaxNm, kGravityNm[j] + kTrimMaxNm);
+}
+
+static float TransitionBias(unsigned j, float u)
+{
+    return start_bias[j] * (1.0f - u) + kGravityNm[j] * u;
 }
 
 static void BeginGrid(uint64_t now)
 {
-    unsigned row = visit / 20u;
-    unsigned col = (visit / 2u) % 10u;
+    unsigned row = visit / (2u * kGridCols);
+    unsigned col = (visit / 2u) % kGridCols;
 #if defined(HORIZONTAL_CHECK)
     static const unsigned rows[] = {0, 5, 9};
     row = rows[visit / 2u];
     col = 5u;
 #else
     if (row % 2u)
-        col = 9u - col;
+        col = kGridCols - 1u - col;
 #endif
     test = kGrid;
     test.direction = visit % 2u ? 1 : -1;
-    robot.static_visit_id = 7u + 2u * (10u * row + col) + visit % 2u;
-    const float length = HIP_GRID_SHORT_M + (HIP_GRID_LONG_M - HIP_GRID_SHORT_M) * row / 9.0f;
-    const float swing = kPoses[0].swing_deg * PI / 180 + HIP_GRID_SWING_RAD * (2.0f * col / 9.0f - 1);
+    robot.static_visit_id = 7u + 2u * (kGridCols * row + col) + visit % 2u;
+    const float length = HIP_GRID_SHORT_M + (HIP_GRID_LONG_M - HIP_GRID_SHORT_M) * row / (kGridRows - 1u);
+#ifdef SYSID_UPRIGHT
+    const float swing = (4.0f * col - 20.0f) * (PI / 180.0f);
+#else
+    const float swing = kPoses[0].swing_deg * PI / 180 + HIP_GRID_SWING_RAD * (2.0f * col / (kGridCols - 1u) - 1);
+#endif
     SetTarget(length, swing);
     stage_us = now;
     stable_us = 0;
@@ -199,14 +226,14 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
         if (elapsed < 2700000u)
         {
             ref = from[j] + Smooth(t / 1.7f) * (pre - from[j]);
-            bias = elapsed < 1700000u ? start_bias[j] * (1 - Smooth(t / 1.7f)) : Trim(j, ref, dt);
+            bias = elapsed < 1700000u ? TransitionBias(j, Smooth(t / 1.7f)) : Trim(j, ref, dt);
         }
         else
         {
             const float u = Smooth((t - 2.7f) / 0.9f);
             ref = pre + u * (target[j] - pre);
             if (elapsed < 3600000u)
-                bias = start_bias[j] * (1 - u);
+                bias = TransitionBias(j, u);
             else if (kUseAdaptiveTrim ? (!freeze_us && !at_target) : now < freeze_us)
                 bias = Trim(j, ref, dt);
             else
@@ -268,7 +295,7 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
 #if !defined(HORIZONTAL_CHECK)
 static bool SelectTrial(void)
 {
-    // P0 also covers common and differential triangles. P0/P2/P3 cover both ramp directions.
+    // P0 also covers common and differential triangles. Each pose selects its own ramps.
     const Pose *pose = &kPoses[robot.workpoint_id];
     unsigned index = item;
     if (pose->measure_start)
@@ -345,7 +372,7 @@ static void Advance(uint64_t now)
 #if defined(HORIZONTAL_CHECK)
         const unsigned count = 6;
 #else
-        const unsigned count = 200;
+        const unsigned count = kGridVisits;
 #endif
         if (visit < count)
             BeginGrid(now);
@@ -381,19 +408,37 @@ static void Advance(uint64_t now)
 #endif
 }
 
-static void Start(uint64_t now)
+static void Start(uint64_t now, ChassisRequest *request)
 {
-    // The leg can be parked in mid-travel before enabling: no long-stop torque routine.
-    if (!Still() || Leg()->length_m < HIP_GRID_SHORT_M || Leg()->length_m > HIP_GRID_LONG_M ||
-        fabsf(Leg()->angle_rad - kPoses[0].swing_deg * PI / 180) > 30.0f * PI / 180)
+    const bool retracting = robot.state == SYSID_STATE_RETRACTING;
+#ifdef SYSID_UPRIGHT
+    // 自然下垂只决定本次起始姿态，机械零点和横放对照点 P0 分别保留。
+    const float start_center_rad = 0.0f;
+#else
+    const float start_center_rad = kPoses[0].swing_deg * PI / 180;
+#endif
+    if ((!retracting && !Still()) || Leg()->length_m < HIP_GRID_SHORT_M ||
+        fabsf(Leg()->angle_rad - start_center_rad) > 30.0f * PI / 180)
     {
         robot.state = SYSID_STATE_FAULT;
         return;
     }
+#ifdef SYSID_UPRIGHT
+    RetractFromLongStop(request, now);
+    if (robot.state != SYSID_STATE_READY)
+        return;
+#else
+    (void)request;
+    if (Leg()->length_m > HIP_GRID_LONG_M)
+    {
+        robot.state = SYSID_STATE_FAULT;
+        return;
+    }
+#endif
     for (unsigned j = 0; j < 2; ++j)
     {
         from[j] = Leg()->joint[j].q_rad;
-        robot.hold_bias_nm[j] = start_bias[j] = 0;
+        robot.hold_bias_nm[j] = start_bias[j] = retracting ? Leg()->joint[j].command_torque_nm : kGravityNm[j];
     }
     robot.workpoint_id = robot.static_visit_id = 0;
     visit = rejected = 0;
@@ -416,7 +461,7 @@ static void PositionTick(ChassisRequest *request, uint64_t now, float dt)
     for (unsigned j = 0; j < 2; ++j)
     {
         const float ref = from[j] + u * (target[j] - from[j]);
-        const float trim = u < 1 ? start_bias[j] * (1 - u) : Trim(j, ref, dt);
+        const float trim = u < 1 ? TransitionBias(j, u) : Trim(j, ref, dt);
         Reference(request, j, ref, trim);
         settled = settled && fabsf(remainderf(target[j] - Leg()->joint[j].q_rad, 2 * PI)) <= 0.015f;
     }
@@ -603,7 +648,8 @@ void HorizontalTask(void)
         robot.phase = SYSID_PHASE_NONE;
         robot.hold_bias_nm[0] = robot.hold_bias_nm[1] = 0;
     }
-    else if (robot.state == SYSID_STATE_READY || robot.state == SYSID_STATE_RUNNING ||
+    else if (robot.state == SYSID_STATE_READY || robot.state == SYSID_STATE_RETRACTING ||
+             robot.state == SYSID_STATE_RUNNING ||
              robot.state == SYSID_STATE_HOLDING)
     {
         if (!LegReady() || robot.chassis->clipped ||
@@ -611,12 +657,14 @@ void HorizontalTask(void)
             robot.state = SYSID_STATE_FAULT;
         else
         {
-            if (robot.state == SYSID_STATE_READY)
-                Start(now);
+            if (robot.state == SYSID_STATE_READY || robot.state == SYSID_STATE_RETRACTING)
+                Start(now, &request);
             else if (pending_next)
                 Advance(now);
             const float dt = fminf((now - last_us) * 1e-6f, 0.004f);
             last_us = now;
+            if (robot.state != SYSID_STATE_RETRACTING && !InTravel(Leg()->length_m))
+                robot.state = SYSID_STATE_FAULT;
             if (robot.state == SYSID_STATE_HOLDING)
             {
                 for (unsigned j = 0; j < 2; ++j)
@@ -631,9 +679,11 @@ void HorizontalTask(void)
                 else
                     DynamicTick(&request, now);
             }
-            if (robot.state != SYSID_STATE_FAULT && !AllowedReference(&request))
+            if ((robot.state == SYSID_STATE_RUNNING || robot.state == SYSID_STATE_HOLDING) &&
+                !AllowedReference(&request))
                 robot.state = SYSID_STATE_FAULT;
-            request.enabled = robot.state == SYSID_STATE_RUNNING || robot.state == SYSID_STATE_HOLDING;
+            request.enabled = robot.state == SYSID_STATE_RUNNING || robot.state == SYSID_STATE_HOLDING ||
+                              robot.state == SYSID_STATE_RETRACTING;
         }
     }
 

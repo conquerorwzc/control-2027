@@ -1,4 +1,4 @@
-"""Audit one horizontal VOFA run, using measured positions and fresh, contiguous 0.5 s windows."""
+"""Audit a bench VOFA run using measured positions and fresh, contiguous 0.5 s windows."""
 import argparse
 import csv
 import math
@@ -45,11 +45,29 @@ def grid_result(samples, visit):
     return False
 
 
+def upright_trials():
+    trials = set()
+    for point in range(10):
+        for axis in range(4):
+            trials.add((point, 0, axis, 1, 1))
+            if point == 0 or axis < 2:
+                for mode in (9, 10, 11):
+                    trials.add((point, 5, axis, mode, 1))
+        for axis in (0, 1):
+            for direction in (-1, 1):
+                trials.add((point, 3, axis, 3, direction))
+                if point in (0, 2, 3, 7, 8):
+                    trials.add((point, 4, axis, 8, direction))
+    return trials
+
+
 def audit(path, plan, side):
     mask = 3 if side == 'left' else 12
     expected = {17, 18, 117, 118, 197, 198} if plan == 'check' else set(range(7, 207))
     if plan == 'dynamic':
         expected.clear()
+    if plan == 'upright-full':
+        expected = set(range(7, 227))
     passed = set()
     visit = None
     samples = []
@@ -127,6 +145,12 @@ def audit(path, plan, side):
     if wanted:
         print(f'激励段计数：起动 {counts[4]}，三角 {counts[5]}，扫频 {counts[0]}，阶跃 {counts[3]}')
         print('未通过的起动 (点, 试验, 轴, 模式, 方向)', [k for k, v in outcomes.items() if v != 4])
+    if plan == 'upright-full':
+        required = upright_trials()
+        if dynamic != required:
+            print('缺失动态段', sorted(required - dynamic), '额外动态段', sorted(dynamic - required))
+            return 1
+        wanted = Counter(key[1] for key in required)
     if not done or end_phase != 3 or passed != expected or counts != wanted or bad or clipped:
         return 1
     if sum(v == 4 for v in outcomes.values()) != wanted.get(4, 0):
@@ -137,7 +161,7 @@ def audit(path, plan, side):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('csv', type=Path)
-    parser.add_argument('--plan', choices=['check', 'grid', 'dynamic', 'full'], default='check')
+    parser.add_argument('--plan', choices=['check', 'grid', 'dynamic', 'full', 'upright-full'], default='check')
     parser.add_argument('--side', choices=['left', 'right'], default='right')
     args = parser.parse_args()
     raise SystemExit(audit(args.csv, args.plan, args.side))

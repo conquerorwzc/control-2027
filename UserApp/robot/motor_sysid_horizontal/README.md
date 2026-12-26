@@ -11,9 +11,17 @@
 ./UserApp/robot/motor_sysid_horizontal/build.ps1 -Side right -Plan full
 ```
 
-可将 right 换成 left。独立目录为 `build/horizontal-<侧别>-<计划>/`，内有 control-2026.elf、.hex 和 .bin。构建脚本仅在本次配置中替换应用入口，复用原驱动、零偏、底盘、VOFA 和 PD。普通 CLion Debug 仍使用原入口。
+可将 right 换成 left。独立目录为 `build/horizontal-<侧别>-<计划>/`，内有 control-2026.elf、.hex 和 .bin。构建脚本仅在本次配置中替换应用入口，复用原驱动、零偏、底盘、VOFA 和 PD。CLion Debug 的 `cmake-build-debug` 默认编译右腿直立无簧 FULL。
 
-## 运行
+## CLion Debug 直立右腿 FULL
+
+固定车身，右腿自然下垂静止，摆角以机械正下方为 0°，启动允许 ±30°，腿长至少 200 mm。长止挡附近先内收至 319.72 mm，再从实测姿态过渡到首个 200 mm、−20° 目标。双上启动，退出双上撤力。
+
+静态 200–300 mm 等距 10 档，−20° 至 +20° 每 4° 一档，双向 220 项。动态保留横放 P0–P6，再加 260 mm 的 P7（0°）、P8（−5°）、P9（−20°），共 166 项。含激励的参考摆角约 −25.11° 至 +33.27°，另留超调空间。
+
+VOFA 500 Hz 建议预留 250 万帧。最后保持 I4=2307，I3=453944 表示板端全部通过，457016 表示有未通过项。用 `python UserApp/robot/motor_sysid_horizontal/check_csv.py 采集.csv --side right --plan upright-full` 复核。
+
+## 横放运行
 
 1. 固定车身，确认轮和连杆全程悬空、没有干涉。先断电将腿摆在约 250–270 mm，摆角靠近右侧 27.54° 或左侧 14.23°（车身坐标）。从长端止挡启动会报故障。启动要求反馈有效、两轴静止，腿长 200–300 mm，距离本侧基线角不超过 30°。
 2. 至少一杆不在上档时上电。左腿使用 CAN1，右腿使用 CAN2，前髋 0x03/0x13，后髋 0x04/0x14。仅选中两髋出力。DT7 接 UART5，VOFA+ 接 UART7，921600、8N1、JustFloat，I0–I26，500 Hz。建议短测 6 万帧，分项 80 万帧，完整 150 万帧，每次独立录制。

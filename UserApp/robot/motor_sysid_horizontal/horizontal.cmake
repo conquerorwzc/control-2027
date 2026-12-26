@@ -1,4 +1,4 @@
-# Horizontal rig only. Loaded by build.ps1 in a dedicated build directory.
+# Shared single-leg runner for horizontal and upright comparisons.
 cmake_minimum_required(VERSION 3.19)
 function(select_horizontal_runner)
     if(NOT ROBOT_TYPE STREQUAL "motor_sysid" OR NOT MCU_TYPE STREQUAL "stm32-h7" OR
@@ -19,6 +19,11 @@ function(select_horizontal_runner)
     set_source_files_properties("${runner}" PROPERTIES
         COMPILE_OPTIONS "-fno-fast-math"
         COMPILE_DEFINITIONS "SYSID_TEST_SIDES=${HORIZONTAL_SIDE};HORIZONTAL_${HORIZONTAL_PLAN}=1")
-    message(STATUS "Horizontal spring-off: side=${HORIZONTAL_SIDE}, plan=${HORIZONTAL_PLAN}")
+    if(SYSID_UPRIGHT)
+        set_property(SOURCE "${runner}" APPEND PROPERTY COMPILE_DEFINITIONS SYSID_UPRIGHT=1)
+        message(STATUS "Upright spring-off: side=${HORIZONTAL_SIDE}, plan=${HORIZONTAL_PLAN}")
+    else()
+        message(STATUS "Horizontal spring-off: side=${HORIZONTAL_SIDE}, plan=${HORIZONTAL_PLAN}")
+    endif()
 endfunction()
 cmake_language(DEFER CALL select_horizontal_runner)
