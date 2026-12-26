@@ -183,7 +183,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x03u, .rx_id = 0x13u},
                 },
-            .zero_rad = -3.223093531f, // 原始 total_angle = -3.736743930 rad。
+            .zero_rad = -1.339367411f, // 原始 total_angle = -1.853017810 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
             .center_rad = -0.513650399f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,
@@ -198,7 +198,7 @@ static Chassis_Init_Config_s chassis_init_config = {
                     .tx_period_ms = SYSID_HIP_TX_PERIOD_MS,
                     .can_init_config = {.can_handle = &hcan2, .tx_id = 0x04u, .rx_id = 0x14u},
                 },
-            .zero_rad = -0.941930114f, // 原始 total_angle = 0.201609612 rad。
+            .zero_rad = -0.929723083f, // 原始 total_angle = 0.213816643 rad。
             .direction = 1.0f, // 实测向车头转动时，编码器角度增大。
             .center_rad = 1.143539726f,
             .kp_nm_per_rad = HIP_POSITION_KP_NM_PER_RAD,

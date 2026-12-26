@@ -22,7 +22,7 @@ enum
     kSide = SYSID_TEST_SIDES == 1u ? CHASSIS_LEFT : CHASSIS_RIGHT,
     kFirst = 2 * kSide,
     kPeriodUs = 1000000 / SYSID_CONTROL_HZ,
-    kGridTimeUs = 6000000,
+    kFreezeStartUs = 5000000,
     kRampTimeoutUs = 6000000
 };
 
@@ -30,6 +30,12 @@ static const float kPreloadRad = 0.055f;  // Per shaft. Differential excursion 0
 static const float kApproachRad = 0.020f;
 static const float kMatchRad = 0.010f;
 static const float kTrimMaxNm = 1.8f;
+#if defined(HORIZONTAL_FULL) || (defined(HORIZONTAL_CHECK) && SYSID_TEST_SIDES == 1)
+static const bool kUseAdaptiveTrim = true;
+#else
+static const bool kUseAdaptiveTrim = false;
+#endif
+static uint64_t freeze_us;
 static const float kRampMaxNm = 3.0f;
 
 typedef struct
@@ -174,6 +180,7 @@ static void BeginGrid(uint64_t now)
     stage_us = now;
     stable_us = 0;
     approached = false;
+    freeze_us = kUseAdaptiveTrim ? 0 : now + kFreezeStartUs;
 }
 
 static void GridTick(ChassisRequest *request, uint64_t now, float dt)
@@ -186,6 +193,7 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
     bool matched = Still() && !robot.chassis->clipped;
     for (unsigned j = 0; j < 2; ++j)
     {
+        const bool at_target = fabsf(remainderf(target[j] - Leg()->joint[j].q_rad, 2 * PI)) <= kMatchRad;
         const float pre = target[j] + (j ? dir : -dir) * kPreloadRad;
         float ref, bias;
         if (elapsed < 2700000u)
@@ -199,12 +207,12 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
             ref = pre + u * (target[j] - pre);
             if (elapsed < 3600000u)
                 bias = start_bias[j] * (1 - u);
-            else if (elapsed < 5000000u)
+            else if (kUseAdaptiveTrim ? (!freeze_us && !at_target) : now < freeze_us)
                 bias = Trim(j, ref, dt);
             else
                 bias = robot.hold_bias_nm[j];
         }
-        matched = matched && fabsf(remainderf(target[j] - Leg()->joint[j].q_rad, 2 * PI)) <= kMatchRad;
+        matched = matched && at_target;
         Reference(request, j, ref, bias);
     }
 
@@ -221,21 +229,32 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
 
     // Only the frozen final second counts. Moving to a target without actual reversal cannot pass.
     robot.phase = SYSID_PHASE_EXCITE;
-    if (elapsed >= 5000000u)
+    if (!freeze_us)
     {
-        if (matched && approached && dir * (delta - approach_delta) >= kApproachRad)
-        {
-            if (!stable_us)
-                stable_us = now;
-            robot.phase = SYSID_PHASE_BASELINE;
-        }
-        else
-        {
+        if (!matched || elapsed < 3600000u)
             stable_us = 0;
-            robot.phase = SYSID_PHASE_UNSETTLED;
-        }
+        else if (!stable_us)
+            stable_us = now;
+        const bool settled = stable_us && now - stable_us >= 250000u;
+        if (elapsed < kFreezeStartUs || (!settled && elapsed < kFreezeStartUs + 1500000u))
+            return;
+        freeze_us = now;
+        stable_us = 0;
     }
-    if (elapsed + kPeriodUs >= kGridTimeUs)
+    if (now < freeze_us)
+        return;
+    if (matched && approached && dir * (delta - approach_delta) >= kApproachRad)
+    {
+        if (!stable_us)
+            stable_us = now;
+        robot.phase = SYSID_PHASE_BASELINE;
+    }
+    else
+    {
+        stable_us = 0;
+        robot.phase = SYSID_PHASE_UNSETTLED;
+    }
+    if (now - freeze_us + kPeriodUs >= 1000000u)
     {
         if (!stable_us || now - stable_us < 500000u)
         {
@@ -462,12 +481,12 @@ static void RampTick(ChassisRequest *request, uint64_t now)
     const float extra = HIP_BATCH_RAMP_NM_S * (elapsed - 1000000u) * 1e-6f;
     if (ramp_result == SYSID_PHASE_NONE)
     {
-        if (stable_us && now - stable_us >= 100000u && displacement >= 0.002f)
-            ramp_result = SYSID_PHASE_MOTION_DETECTED;
-        else if (extra >= kRampMaxNm || elapsed >= 1000000u + kRampTimeoutUs)
+        if (extra >= kRampMaxNm || elapsed >= 1000000u + kRampTimeoutUs)
             ramp_result = SYSID_PHASE_TORQUE_LIMIT;
         else if (fabsf(Leg()->length_m - ramp_length) >= 0.005f || fabsf(displacement) >= 0.05f)
             ramp_result = SYSID_PHASE_UNSETTLED;
+        else if (stable_us && now - stable_us >= 50000u && displacement >= 0.002f)
+            ramp_result = SYSID_PHASE_MOTION_DETECTED;
     }
     if (ramp_result != SYSID_PHASE_NONE)
     {
@@ -546,6 +565,12 @@ void HorizontalInit(void)
     length_pid_config.second_m = g->second_m;
     length_pid_config.virtual_second_m = g->virtual_second_m;
     length_pid_config.epsilon = g->singular_epsilon_m;
+    if (kUseAdaptiveTrim)
+        for (unsigned j = 0; j < 2; ++j)
+        {
+            chassis_init_config.hip[kFirst + j].kp_nm_per_rad = 40.0f;
+            chassis_init_config.hip[kFirst + j].kd_nm_per_rad_s = 1.2f;
+        }
     robot.chassis = ChassisInit(&chassis_init_config);
 }
 
