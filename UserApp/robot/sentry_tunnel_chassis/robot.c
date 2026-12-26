@@ -282,12 +282,21 @@ static void RemoteControlSet()
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ? 1U : 0U;
     const uint8_t wait_pitch =
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH) ? 1U : 0U;
+    const uint8_t recenter =
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_RECENTER) ? 1U : 0U;
     chassis_ctrl_cmd->follow_target_angle =
         align_follow ? HorizontalFollowTargetAngleDeg() : 0.0f;
     if (wait_pitch)
     {
         // 云台使能后先等大/小 Pitch 回位，期间底盘不进入 FOLLOW。
         chassis_ctrl_cmd->chassis_mode = CHASSIS_ROTATE;
+        chassis_ctrl_cmd->wz = 0.0f;
+    }
+    else if (recenter)
+    {
+        // 重新使能后 Pitch 已回位，强制底盘 Follow 回大 Yaw 对齐角。
+        chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
+        chassis_ctrl_cmd->follow_target_angle = 0.0f;
         chassis_ctrl_cmd->wz = 0.0f;
     }
     else if (align_follow)

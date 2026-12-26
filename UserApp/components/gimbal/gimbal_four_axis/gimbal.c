@@ -15,6 +15,8 @@
 static GimbalInstance *gimbal; //云台实例
 static Gimbal_Ctrl_Cmd_s *gimbal_ctrl_cmd; // 声明但不初始化
 static uint8_t gimbal_enabled;  //使能标志位，上电保持原有姿态有关
+static float last_yaw_target_deg; // 失能前最后一个有效 Yaw 世界目标
+static uint8_t last_yaw_target_valid;
 
 
 /* ---- 大 Yaw 目标保护 ----
@@ -57,6 +59,15 @@ static struct {
 // 重新使能时直接跟随拨杆姿态（中=竖直、上=水平）；故障/掉线产生的 IDLE 仍保持
 // “先不动、换档再动”的原行为。
 static uint8_t big_pitch_track_on_enable;
+
+// 重新使能时若小 Pitch 已经在正常 IMU 限位窗外，先允许它沿实测位置回到 0°；
+// 进入正常窗口后立即恢复严格的配置限位，避免长期绕过机械保护。
+static const float kSmallPitchRecoveryMarginDeg = 5.0f;
+static const uint32_t kSmallPitchRecoveryTimeoutMs = 2000U;
+static uint8_t small_pitch_startup_recovery_active;
+static float small_pitch_startup_recovery_min_deg;
+static float small_pitch_startup_recovery_max_deg;
+static uint32_t small_pitch_startup_recovery_start_ms;
 
 static float PitchTorqueToPID(const DMMotorInstance *motor, float direction, float torque_nm)
 {
@@ -392,14 +403,8 @@ static void GravityCalibTask(void)
 // 竖直稳定态与连发态共用纯力矩逻辑：大 Pitch 在竖直档且不在折叠/让位切换中。
 static uint8_t BigPitchTorqueRequested(void)
 {
-#if GIMBAL_BIG_PITCH_TORQUE_MODE
-    return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
-           !gimbal_ctrl_cmd->pitch_hold_active &&
-           gimbal_ctrl_cmd->big_pitch_torque_enable;
-#else
     return gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_VERTICAL &&
            !gimbal_ctrl_cmd->pitch_hold_active;
-#endif
 }
 
 // 竖直/连发位置死区只决定控制模式，不决定是否保留抬升力矩：实测在靠位死区内时
@@ -780,6 +785,25 @@ static AxisLimit_State_e ApplyImuPitchLimit(DMMotorInstance *motor, float min_ra
     return AXIS_LIMIT_OK;
 }
 
+static void BeginSmallPitchStartupRecovery(void)
+{
+    small_pitch_startup_recovery_active = 0;
+    if (gimbal == NULL || gimbal->gimbal_IMU_data == NULL ||
+        !gimbal->small_pitch_imu_limit_enable)
+        return;
+
+    const float measured_deg = wrap180(gimbal->gimbal_IMU_data->PitchTotalAngle);
+    const float min_deg = gimbal->small_pitch_imu_limit_min_deg;
+    const float max_deg = gimbal->small_pitch_imu_limit_max_deg;
+    if (!isfinite(measured_deg) || (measured_deg >= min_deg && measured_deg <= max_deg))
+        return;
+
+    small_pitch_startup_recovery_active = 1;
+    small_pitch_startup_recovery_min_deg = fminf(min_deg, measured_deg - kSmallPitchRecoveryMarginDeg);
+    small_pitch_startup_recovery_max_deg = fmaxf(max_deg, measured_deg + kSmallPitchRecoveryMarginDeg);
+    small_pitch_startup_recovery_start_ms = HAL_GetTick();
+}
+
 static float UpdateGimbalLimits(void)
 {
     INS_t *imu = gimbal->gimbal_IMU_data;
@@ -824,9 +848,29 @@ static float UpdateGimbalLimits(void)
     // 小 Pitch 无法独立回窗，不累计堵转时间，避免误锁存。
     const uint8_t stall_enable =
         !gimbal_ctrl_cmd->pitch_hold_active && !BigPitchIsMoving();
+    const float small_pitch_imu_min_deg =
+        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg : 0.0f;
+    const float small_pitch_imu_max_deg =
+        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg : 0.0f;
+    float small_pitch_imu_min_rad = small_pitch_imu_min_deg * DEGREE_2_RAD;
+    float small_pitch_imu_max_rad = small_pitch_imu_max_deg * DEGREE_2_RAD;
+    if (small_pitch_startup_recovery_active) {
+        const float imu_pitch_deg = imu_pitch_rad * RAD_2_DEGREE;
+        if (imu_pitch_deg >= small_pitch_imu_min_deg &&
+            imu_pitch_deg <= small_pitch_imu_max_deg) {
+            // 已回到正常窗口，立即交回严格限位。
+            small_pitch_startup_recovery_active = 0;
+        } else if ((uint32_t)(HAL_GetTick() - small_pitch_startup_recovery_start_ms) >
+                   kSmallPitchRecoveryTimeoutMs) {
+            // 超时后也不能无限绕过机械限位。
+            small_pitch_startup_recovery_active = 0;
+        } else {
+            small_pitch_imu_min_rad = small_pitch_startup_recovery_min_deg * DEGREE_2_RAD;
+            small_pitch_imu_max_rad = small_pitch_startup_recovery_max_deg * DEGREE_2_RAD;
+        }
+    }
     state = ApplyImuPitchLimit(gimbal->small_pitch_motor,
-        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_min_deg * DEGREE_2_RAD : 0.0f,
-        gimbal->small_pitch_imu_limit_enable ? gimbal->small_pitch_imu_limit_max_deg * DEGREE_2_RAD : 0.0f,
+        small_pitch_imu_min_rad, small_pitch_imu_max_rad,
         &small_pitch_imu_runtime, imu_pitch_rad, stall_enable,
         &gimbal->small_pitch_imu_hard_fault, &target_rad);
     gimbal->small_pitch_hard_fault =
@@ -1077,6 +1121,10 @@ static void __attribute__((optimize("no-finite-math-only"))) ControlBigYawJoint(
 
 static void StopGimbal(void)
 {
+    if (gimbal_enabled && gimbal_ctrl_cmd != NULL && isfinite(gimbal_ctrl_cmd->yaw)) {
+        last_yaw_target_deg = gimbal_ctrl_cmd->yaw;
+        last_yaw_target_valid = 1;
+    }
     ClearPitchFeedforward();
     DMMotorStop(gimbal->big_pitch_motor);
     DMMotorStop(gimbal->small_pitch_motor);
@@ -1093,6 +1141,7 @@ static void StopGimbal(void)
     big_pitch_track_on_enable = 1U;
     gimbal->big_pitch_torque_active = 0U;
     gimbal->big_pitch_deadzone_fallback = 0U;
+    small_pitch_startup_recovery_active = 0;
     // 重新使能时清掉大 Yaw 堵转锁存，让保护逻辑重新计时；速度前馈归零
     big_yaw_guard_fault = 0U;
     big_yaw_virtual_armed = 0U;
@@ -1472,7 +1521,14 @@ void GimbalTask(void)
         // 使能边沿重新武装限位回位：若使能时轴已经在窗口外，本周期先按实测角
         // 同步目标，下一周期起由 UpdateGimbalLimits() 以 2 rad/s 带回窗口内。
         ResetAxisLimitLatch();
-        gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
+        if (last_yaw_target_valid && isfinite(last_yaw_target_deg)) {
+            // 遥控器失联/失能再恢复时优先恢复上次 Yaw 世界目标，避免把当前
+            // 头部朝向当成新的 Follow 中位；完整上电时没有历史目标，才取 IMU 当前角。
+            gimbal_ctrl_cmd->yaw = last_yaw_target_deg;
+            last_yaw_target_valid = 0;
+        } else {
+            gimbal_ctrl_cmd->yaw = gimbal->gimbal_IMU_data->YawTotalAngle;
+        }
         // 重新使能时小 Pitch 统一以 IMU 0° 为目标，水平和竖直档都先回平视。
         gimbal_ctrl_cmd->pitch = 0.0f;
         gimbal_ctrl_cmd->big_yaw = gimbal->big_yaw_motor->measure.total_angle / DEGREE_2_RAD;
@@ -1480,6 +1536,7 @@ void GimbalTask(void)
         gimbal->small_pitch_feedback.encoder_mode = 0;
         UpdateSmallPitchFeedbackSource(gimbal_ctrl_cmd->burst_feedforward_enabled);
         UpdateSmallPitchFeedback();
+        BeginSmallPitchStartupRecovery();
         gimbal_enabled = 1;
         return;
     }
