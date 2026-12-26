@@ -98,8 +98,8 @@ typedef struct
     float hip_workpoint_rad[CHASSIS_JOINT_COUNT];
     float hold_bias_nm[2]; // Active single-leg front/rear holding feedforward, before load-map correction.
     float length_target_m;
-    uint8_t workpoint_id; // P0..P6 shared, P7..P9 upright only.
-    uint8_t static_visit_id; // Static hold IDs 7..206 (horizontal) or 7..226 (upright).
+    uint8_t workpoint_id; // P0..P6 shared, P7..P9 upright or extended.
+    uint8_t static_visit_id; // Static hold IDs 7..206 (legacy horizontal) or 7..226 (upright/extended).
 } RobotInstance;
 
 void RobotInit(void);

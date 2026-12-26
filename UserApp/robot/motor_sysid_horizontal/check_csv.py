@@ -66,8 +66,14 @@ def audit(path, plan, side):
     expected = {17, 18, 117, 118, 197, 198} if plan == 'check' else set(range(7, 207))
     if plan == 'dynamic':
         expected.clear()
-    if plan == 'upright-full':
+    required = None
+    if plan in ('upright-full', 'extended'):
         expected = set(range(7, 227))
+        required = upright_trials()
+    elif plan == 'validate':
+        expected = {7 + 2 * (11 * row + col) + d for row in (0, 5, 9)
+                    for col in (0, 3, 5, 7, 10) for d in (0, 1)}
+        required = {(point, 0, axis, 1, 1) for point in (1, 2, 3, 6, 7, 9) for axis in (2, 3)}
     passed = set()
     visit = None
     samples = []
@@ -145,8 +151,7 @@ def audit(path, plan, side):
     if wanted:
         print(f'激励段计数：起动 {counts[4]}，三角 {counts[5]}，扫频 {counts[0]}，阶跃 {counts[3]}')
         print('未通过的起动 (点, 试验, 轴, 模式, 方向)', [k for k, v in outcomes.items() if v != 4])
-    if plan == 'upright-full':
-        required = upright_trials()
+    if required is not None:
         if dynamic != required:
             print('缺失动态段', sorted(required - dynamic), '额外动态段', sorted(dynamic - required))
             return 1
@@ -161,7 +166,7 @@ def audit(path, plan, side):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('csv', type=Path)
-    parser.add_argument('--plan', choices=['check', 'grid', 'dynamic', 'full', 'upright-full'], default='check')
+    parser.add_argument('--plan', choices=['check', 'grid', 'dynamic', 'full', 'upright-full', 'validate', 'extended'], default='check')
     parser.add_argument('--side', choices=['left', 'right'], default='right')
     args = parser.parse_args()
     raise SystemExit(audit(args.csv, args.plan, args.side))

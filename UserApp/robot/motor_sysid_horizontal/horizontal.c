@@ -16,9 +16,6 @@ static const float kGravityNm[2] = {0};
 #if (defined(HORIZONTAL_CHECK) + defined(HORIZONTAL_GRID) + defined(HORIZONTAL_DYNAMIC) + defined(HORIZONTAL_FULL)) != 1
 #error "Choose one horizontal test plan"
 #endif
-#if defined(SYSID_LEFT_MAKEUP) && SYSID_LEFT_MAKEUP
-#error "Use a separate build for the left makeup plan"
-#endif
 _Static_assert(SYSID_REAL_HARDWARE && SYSID_SINGLE_NO_SPRING && !SYSID_INIT_ALL && !SYSID_WHEEL_MASK &&
                SYSID_EXPERIMENT == SYSID_HIP_BATCH, "Single spring-off leg only");
 _Static_assert(SYSID_CONTROL_HZ == 500 && configTICK_RATE_HZ % SYSID_CONTROL_HZ == 0, "Invalid VOFA cadence");
@@ -29,7 +26,7 @@ enum
     kFirst = 2 * kSide,
     kPeriodUs = 1000000 / SYSID_CONTROL_HZ,
     kGridRows = 10,
-#ifdef SYSID_UPRIGHT
+#if defined(SYSID_UPRIGHT) || defined(HORIZONTAL_EXTENDED)
     kGridCols = 11, // -20°..+20°，包含正下方。
 #else
     kGridCols = 10,
@@ -74,11 +71,19 @@ static const Pose kPoses[] = {
     {HIP_SWEEP_WORK_LENGTH_M, SYSID_TEST_SIDES == 2u ? HIP_RIGHT_1939_SWING_DEG : HIP_LEFT_1739_SWING_DEG, true},
     {HIP_LONG_POSE_M, 5.0f, false}, {0.260f, 5.0f, true}, {HIP_SHORT_POSE_M, 5.0f, true},
     {HIP_SHORT_POSE_M, 20.0f, false}, {HIP_LONG_POSE_M, 20.0f, false}, {0.260f, 20.0f, false},
-#ifdef SYSID_UPRIGHT
+#if defined(SYSID_UPRIGHT) || defined(HORIZONTAL_EXTENDED)
     // P7..P9 与 P2、P6 共用 260 mm。-5° 复用 +5° 的起动试验，-20° 对照 +20°。
     {0.260f, 0.0f, true}, {0.260f, -5.0f, true}, {0.260f, -20.0f, false},
 #endif
 };
+
+#ifdef SYSID_GRAVITY_CHECK
+// 从 10×11 网格抽取原行列，保留 FULL 的静态 ID 和动态工作点编号。
+static const uint8_t kGravityRows[] = {0, 5, 9};
+static const uint8_t kGravityCols[] = {0, 3, 5, 7, 10};
+static const uint8_t kGravityPoints[] = {1, 2, 3, 6, 7, 9};
+static unsigned pose_index;
+#endif
 
 static const Trial kGrid = {SYSID_HIP_STATIC, SYSID_MODE_STATIC_HOLD, SYSID_HIP_FRONT, -1};
 static const Trial kSweeps[] = {
@@ -188,6 +193,13 @@ static float TransitionBias(unsigned j, float u)
 
 static void BeginGrid(uint64_t now)
 {
+#ifdef SYSID_GRAVITY_CHECK
+    const unsigned cols = sizeof(kGravityCols) / sizeof(kGravityCols[0]);
+    const unsigned line = visit / (2u * cols);
+    const unsigned slot = (visit / 2u) % cols;
+    const unsigned row = kGravityRows[line];
+    const unsigned col = kGravityCols[line % 2u ? cols - 1u - slot : slot];
+#else
     unsigned row = visit / (2u * kGridCols);
     unsigned col = (visit / 2u) % kGridCols;
 #if defined(HORIZONTAL_CHECK)
@@ -198,11 +210,12 @@ static void BeginGrid(uint64_t now)
     if (row % 2u)
         col = kGridCols - 1u - col;
 #endif
+#endif
     test = kGrid;
     test.direction = visit % 2u ? 1 : -1;
     robot.static_visit_id = 7u + 2u * (kGridCols * row + col) + visit % 2u;
     const float length = HIP_GRID_SHORT_M + (HIP_GRID_LONG_M - HIP_GRID_SHORT_M) * row / (kGridRows - 1u);
-#ifdef SYSID_UPRIGHT
+#if defined(SYSID_UPRIGHT) || defined(HORIZONTAL_EXTENDED)
     const float swing = (4.0f * col - 20.0f) * (PI / 180.0f);
 #else
     const float swing = kPoses[0].swing_deg * PI / 180 + HIP_GRID_SWING_RAD * (2.0f * col / (kGridCols - 1u) - 1);
@@ -299,6 +312,12 @@ static void GridTick(ChassisRequest *request, uint64_t now, float dt)
 #if !defined(HORIZONTAL_CHECK)
 static bool SelectTrial(void)
 {
+#ifdef SYSID_GRAVITY_CHECK
+    if (item >= 2)
+        return false;
+    test = kSweeps[item == 0 ? SYSID_HIP_BOTH_IN_PHASE : SYSID_HIP_BOTH_ANTI_PHASE];
+    return true;
+#else
     // P0 also covers common and differential triangles. Each pose selects its own ramps.
     const Pose *pose = &kPoses[robot.workpoint_id];
     unsigned index = item;
@@ -328,6 +347,7 @@ static bool SelectTrial(void)
         return false;
     test = (Trial){SYSID_HIP_STEP, SYSID_MODE_HIP_STEP, index / 2u, index % 2u ? -1 : 1};
     return true;
+#endif
 }
 #endif
 
@@ -375,6 +395,9 @@ static void Advance(uint64_t now)
         ++visit;
 #if defined(HORIZONTAL_CHECK)
         const unsigned count = 6;
+#elif defined(SYSID_GRAVITY_CHECK)
+        const unsigned count = 2u * (sizeof(kGravityRows) / sizeof(kGravityRows[0])) *
+                               (sizeof(kGravityCols) / sizeof(kGravityCols[0]));
 #else
         const unsigned count = kGridVisits;
 #endif
@@ -390,6 +413,10 @@ static void Advance(uint64_t now)
             else
             {
                 robot.static_visit_id = 0;
+#ifdef SYSID_GRAVITY_CHECK
+                pose_index = 0;
+                robot.workpoint_id = kGravityPoints[pose_index];
+#endif
                 BeginPose(now);
             }
 #endif
@@ -402,11 +429,19 @@ static void Advance(uint64_t now)
     ++item;
     if (SelectTrial())
         BeginTrial(now);
+#ifdef SYSID_GRAVITY_CHECK
+    else if (++pose_index < sizeof(kGravityPoints) / sizeof(kGravityPoints[0]))
+    {
+        robot.workpoint_id = kGravityPoints[pose_index];
+        BeginPose(now);
+    }
+#else
     else if (robot.workpoint_id + 1u < sizeof(kPoses) / sizeof(kPoses[0]))
     {
         ++robot.workpoint_id;
         BeginPose(now);
     }
+#endif
     else
         Finish();
 #endif
@@ -415,7 +450,7 @@ static void Advance(uint64_t now)
 static void Start(uint64_t now, ChassisRequest *request)
 {
     const bool retracting = robot.state == SYSID_STATE_RETRACTING;
-#ifdef SYSID_UPRIGHT
+#if defined(SYSID_UPRIGHT) || defined(HORIZONTAL_EXTENDED)
     // 自然下垂只决定本次起始姿态，机械零点和横放对照点 P0 分别保留。
     const float start_center_rad = 0.0f;
 #else

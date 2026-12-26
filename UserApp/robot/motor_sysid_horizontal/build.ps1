@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('right','left')] [string]$Side = 'right',
-    [ValidateSet('check','grid','dynamic','full')] [string]$Plan = 'check'
+    [ValidateSet('check','grid','dynamic','full','extended')] [string]$Plan = 'check'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,7 +27,7 @@ $hook = (Join-Path $PSScriptRoot 'horizontal.cmake').Replace('\','/')
 $argsCmake = @('-G','Ninja','-S',$root,'-B',$build,'-DCMAKE_BUILD_TYPE=Debug',
     "-DCMAKE_MAKE_PROGRAM=$ninja","-DCMAKE_PROJECT_control-2026_INCLUDE:FILEPATH=$hook",
     "-DHORIZONTAL_SIDE=$busMask","-DHORIZONTAL_PLAN=$($Plan.ToUpperInvariant())",
-    '-DSYSID_INIT_ALL=OFF','-DSYSID_RIGHT_CAN_DIAG=OFF','-DSYSID_LEFT_MAKEUP=OFF')
+    '-DSYSID_INIT_ALL=OFF','-DSYSID_RIGHT_CAN_DIAG=OFF')
 & $cmake @argsCmake
 if ($LASTEXITCODE -ne 0) { throw 'Horizontal configure failed' }
 $commands = Get-Content -LiteralPath (Join-Path $build 'compile_commands.json') -Raw | ConvertFrom-Json
