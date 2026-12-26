@@ -13,7 +13,7 @@ CSV：time_s，以及每个逻辑关节的 <joint>_q_rad、<joint>_qd_rad_s、<j
 
 ## 当前默认采集
 
-默认试验 15 为双轮完整辨识。双轮短扫频和左右单腿扫频的编译选项、接线及结束标志见[扫频指南](../../docs/wheelleg/SWEEP.md)。三段采集选择 `SYSID_EXPERIMENT=SYSID_HIP_BATCH`，用 `SYSID_TEST_SIDES` 选侧、`SYSID_BATCH_PART` 选段。右腿第 3 段完整采集须设 `SYSID_RESUME_RIGHT_PART3=0`，默认值 2 只补采五项。范围与结束标志见[操作单](BENCH_1127.md)。
+默认试验 15 为双轮完整辨识。双轮短扫频和左右单腿扫频的编译选项、接线及结束标志见[扫频指南](../../docs/wheelleg/SWEEP.md)。三段采集选择 `SYSID_EXPERIMENT=SYSID_HIP_BATCH`，用 `SYSID_TEST_SIDES` 选侧、`SYSID_BATCH_PART` 选段。左右腿第 3 段均从头完整采集。范围与结束标志见[操作单](BENCH_1127.md)。
 
 单腿 CH7/CH16 的基线分别给出前、后工作点，CH3 记录实际激励组合和阶段。四髋布局另存本次 `robot.hip_workpoint_rad`，便于重建右腿参考。随录制保存 Kp/Kd、幅值、扫频限矩、装簧状态和温度。用扫频及阶跃估计等效惯量和延迟；用静止缓升估计起动摩擦，用多速度正反匀速段拟合运动摩擦和黏性阻尼。留出一个完整姿态或一组独立轨迹验证。
 

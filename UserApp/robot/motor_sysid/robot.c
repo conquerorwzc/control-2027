@@ -110,29 +110,20 @@ static const HipWorkpoint kDynamicPoses[] = {
     {HIP_SHORT_POSE_M, 20.0f, false}, {HIP_LONG_POSE_M, 20.0f, false}, {0.260f, 20.0f, false}, // #6 held out
 };
 
-static const bool kRepeatMissing1818 = SYSID_REPEAT_MISSING_1818 && SYSID_MULTIPOSE &&
-                                       SYSID_EXPERIMENT == SYSID_HIP_BATCH && SYSID_TEST_SIDES == 1u;
 static const bool kBaselineFirst = SYSID_MULTIPOSE && SYSID_EXPERIMENT == SYSID_HIP_BATCH &&
-                                   ((SYSID_TEST_SIDES == 1u && SYSID_LEFT_BASELINE_FIRST && !SYSID_REPEAT_MISSING_1818) ||
+                                   ((SYSID_TEST_SIDES == 1u && SYSID_LEFT_BASELINE_FIRST) ||
                                     (SYSID_TEST_SIDES == 2u && SYSID_RIGHT_BASELINE_FIRST));
-static const bool kSplitBatch = SYSID_BATCH_PART && kBaselineFirst && !kRepeatMissing1818;
+static const bool kSplitBatch = SYSID_BATCH_PART && kBaselineFirst;
 _Static_assert(SYSID_BATCH_PART >= 0 && SYSID_BATCH_PART <= 3, "Select batch 0..3");
 static const struct { unsigned first, last; } kBatchPoseRange[] = {
     {0, 0}, {0, 1}, {2, 3}, {4, 6}
 };
 
-static const bool kResumeRightPart3 = SYSID_RESUME_RIGHT_PART3 && SYSID_BATCH_PART == 3 &&
-                                      SYSID_TEST_SIDES == (1u << CHASSIS_RIGHT);
-static const bool kRightTriangleMakeup = kResumeRightPart3 && SYSID_RESUME_RIGHT_PART3 == 2;
-_Static_assert(SYSID_RESUME_RIGHT_PART3 >= 0 && SYSID_RESUME_RIGHT_PART3 <= 2, "Select right part-3 schedule 0..2");
 static uint64_t length_sample_us;
 static float length_sample_m;
 static bool returning_short_trial;
 static bool triangle_center_ready;
 static uint64_t triangle_center_since_us;
-static float makeup_offset;
-static unsigned makeup_leg;
-static uint64_t makeup_tick_us, makeup_leg_start_us;
 static float return_ref[2], return_feedforward[2];
 
 static void StartSplitBatch(void)
@@ -140,16 +131,7 @@ static void StartSplitBatch(void)
     robot.workpoint_id = kBatchPoseRange[SYSID_BATCH_PART].first;
     returning_short_trial = false;
     length_sample_us = 0;
-    cold_grid_pending = SYSID_REAL_HARDWARE && !kResumeRightPart3;
-    if (kResumeRightPart3)
-    {
-        // Right part-3 accepted static holds from right3.csv, averaged equally by approach.
-        const float delta[] = {-2.655985f, -2.563060f, -2.222608f, -2.142385f, -1.905135f, -1.798035f};
-        const float torque[] = {-15.34940f, -16.33165f, -18.39153f, -18.21237f, -18.01625f, -17.70260f};
-        memcpy(load_delta, delta, sizeof(delta));
-        memcpy(load_torque, torque, sizeof(torque));
-        load_points = sizeof(delta) / sizeof(delta[0]);
-    }
+    cold_grid_pending = SYSID_REAL_HARDWARE;
     cold_grid_running = false;
 }
 
@@ -172,15 +154,6 @@ static bool IncludeBatchTest(unsigned index)
     if (!robot.workpoint_id)
         return !kSplitBatch || index != 0u; // The complete static grid is distributed across all three runs.
     const HipTest *test = &kHipTests[index];
-    if (kSplitBatch && kRightTriangleMakeup)
-        return robot.workpoint_id == 4u && test->trial == SYSID_HIP_TRIANGLE &&
-               (test->axis == SYSID_HIP_REAR ||
-                (test->axis == SYSID_HIP_FRONT && test->mode != SYSID_MODE_HIP_TRIANGLE_02));
-    if (kSplitBatch && kResumeRightPart3 && robot.workpoint_id == 4u &&
-        test->mode == SYSID_MODE_HIP_TRIANGLE_02 && test->axis == SYSID_HIP_FRONT)
-        return false; // Completed in 111.csv.
-    if (kRepeatMissing1818 && robot.workpoint_id == 4u && test->trial == SYSID_HIP_STEP)
-        return false;
     if (test->trial == SYSID_HIP_STATIC)
         return false;
     if (test->trial == SYSID_HIP_RAMP)
@@ -520,7 +493,7 @@ static float BiasUpdateInterval(uint64_t now_us)
     return dt;
 }
 
-static float IntegrateHoldingBias(unsigned axis, float ref, float bias, float dt, float gain)
+static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
 {
     const ChassisJointFeedback *fb = &robot.chassis->legs[axis / 2u].joint[axis % 2u];
     const float error = remainderf(ref - fb->q_rad, 2.0f * PI);
@@ -528,14 +501,9 @@ static float IntegrateHoldingBias(unsigned axis, float ref, float bias, float dt
                      chassis_init_config.hip[axis].kd_nm_per_rad_s * fb->qd_rad_s;
     const float limit = fminf(chassis_init_config.hip[axis].max_torque_nm, DM_T_MAX_J8009P);
     // Integrate only into available command headroom; allow unwinding in the opposite direction.
-    const float change = float_constrain(gain * dt * error,
+    const float change = float_constrain(HIP_SWEEP_BIAS_GAIN * dt * error,
                                          fminf(0.0f, -limit - pd - bias), fmaxf(0.0f, limit - pd - bias));
     return float_constrain(bias + change, -limit, limit);
-}
-
-static float UpdateHoldingBias(unsigned axis, float ref, float bias, float dt)
-{
-    return IntegrateHoldingBias(axis, ref, bias, dt, HIP_SWEEP_BIAS_GAIN);
 }
 
 static void PositionSingleLeg(ChassisRequest *request, uint64_t now_us, float peak_amplitude)
@@ -1034,14 +1002,6 @@ static bool ShortTriangle(void)
     return kSplitBatch && SYSID_REAL_HARDWARE && (robot.workpoint_id == 3u || robot.workpoint_id == 4u);
 }
 
-// The two 1 rad/s captures are complete and remain reference repeats.
-static bool RightSlowMakeupTriangle(void)
-{
-    return kSplitBatch && kRightTriangleMakeup && robot.workpoint_id == 4u &&
-           kHipTests[batch_index].trial == SYSID_HIP_TRIANGLE &&
-           kHipTests[batch_index].mode != SYSID_MODE_HIP_TRIANGLE_10;
-}
-
 // Rebalance BOTH axes at the actual center before starting the waveform clock.
 static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
 {
@@ -1057,13 +1017,7 @@ static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
         const ChassisJointFeedback *fb = &leg->joint[j];
         const float ref = request->hip_position_rad[first + j];
         if (fb->updated)
-        {
-            // Speed up bias convergence only while stationary outside the length tolerance.
-            const bool stalled = RightSlowMakeupTriangle() && fabsf(leg->length_m - PositionLength()) > 0.004f &&
-                                 fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
-            const float gain = stalled ? 2.0f * HIP_SWEEP_BIAS_GAIN : HIP_SWEEP_BIAS_GAIN;
-            robot.hold_bias_nm[j] = IntegrateHoldingBias(first + j, ref, robot.hold_bias_nm[j], dt, gain);
-        }
+            robot.hold_bias_nm[j] = UpdateHoldingBias(first + j, ref, robot.hold_bias_nm[j], dt);
         settled = settled && fb->updated && fabsf(remainderf(ref - fb->q_rad, 2.0f * PI)) <= 0.020f &&
                   fabsf(fb->qd_rad_s) < HIP_MOTION_RAD_S;
     }
@@ -1083,70 +1037,6 @@ static bool PrepareTriangleCenter(ChassisRequest *request, uint64_t now_us)
         robot.state = SYSID_STATE_FINISHED;
     }
     return false;
-}
-
-// Seven monotone strokes: center/high/low/high/low/high/low/center.
-static void RunTrackedMakeup(ChassisRequest *request, float speed, uint64_t now_us)
-{
-    const ChassisLeg *leg = &robot.chassis->legs[CHASSIS_RIGHT];
-    const unsigned axis = robot.hip_pattern == SYSID_HIP_FRONT ? CHASSIS_FRONT : CHASSIS_REAR;
-    const float sign = axis == CHASSIS_FRONT ? 1.0f : -1.0f;
-    const float low = DeltaAtLength(0.192f) - DeltaAtLength(PositionLength());
-    const float high = low + 0.24f;
-    const unsigned last = 2u * TRIANGLE_CYCLES;
-    const float endpoint = makeup_leg == last ? 0.0f : (makeup_leg % 2u ? low : high);
-    if (!makeup_tick_us)
-        makeup_leg_start_us = makeup_tick_us = now_us;
-    const float dt = fminf((float)(now_us - makeup_tick_us) * 1e-6f, 2.0f / SYSID_CONTROL_HZ);
-    makeup_tick_us = now_us;
-    BuildHipRequest(request, sign * makeup_offset);
-    const unsigned first = CHASSIS_RIGHT_FRONT;
-    const float front_error = remainderf(request->hip_position_rad[first] - leg->joint[0].q_rad, 2.0f * PI);
-    const float rear_error = remainderf(request->hip_position_rad[first + 1u] - leg->joint[1].q_rad, 2.0f * PI);
-    const float swing_error = 0.5f * (front_error + rear_error);
-    const bool fresh = leg->joint[0].updated && leg->joint[1].updated;
-    robot.phase = SYSID_PHASE_EXCITE;
-    // Length and swing jointly describe the endpoint. A shared hip angle error
-    // must not reject a stationary wheel already at the requested length.
-    const float target_delta = DeltaAtLength(PositionLength()) + endpoint;
-    const float endpoint_q[2] = {target_delta, 0.0f}, zero_speed[2] = {0};
-    LegLengthState target;
-    if (fresh && makeup_offset == endpoint &&
-        LegLengthGeometry(&length_pid_config, endpoint_q, zero_speed, &target) &&
-        fabsf(leg->length_m - target.length_m) <= 0.003f && fabsf(swing_error) <= 0.022f &&
-        fabsf(leg->joint[0].qd_rad_s) < 0.12f && fabsf(leg->joint[1].qd_rad_s) < 0.12f)
-    {
-        if (makeup_leg == last)
-        {
-            robot.state = SYSID_STATE_FINISHED;
-            return;
-        }
-        ++makeup_leg;
-        makeup_leg_start_us = now_us;
-        return;
-    }
-    if (now_us - makeup_leg_start_us >= HIP_SWEEP_POSITION_TIMEOUT_US)
-    {
-        robot.phase = SYSID_PHASE_UNSETTLED;
-        robot.state = SYSID_STATE_FINISHED;
-        return;
-    }
-    // Traverse the interior at the specified reference speed. Wait for the measured
-    // endpoint before reversing; the short-travel guard and stroke timeout still apply.
-    const float dir = endpoint >= makeup_offset ? 1.0f : -1.0f;
-    const float remaining = fabsf(endpoint - makeup_offset);
-    const float step = fresh ? fminf(speed * dt, remaining) : 0.0f;
-    makeup_offset = step >= remaining ? endpoint : makeup_offset + dir * step;
-    BuildHipRequest(request, sign * makeup_offset);
-    if (step > 0.0f && dt > 0.0f)
-    {
-        // Chassis applies -Kd*qdot. Add Kd*qdot_ref on the driven hip only and
-        // fade it during the last 0.02 rad so holding a vertex has zero velocity demand.
-        const unsigned driven = first + axis;
-        const float taper = fminf(remaining / 0.020f, 1.0f);
-        request->hip_torque_nm[driven] += chassis_init_config.hip[driven].kd_nm_per_rad_s *
-                                          sign * dir * (step / dt) * taper;
-    }
 }
 
 static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now_us, SysIdTrial trial, int direction)
@@ -1253,11 +1143,6 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
         const bool centered = ShortTriangle();
         if (centered && !triangle_center_ready && !PrepareTriangleCenter(request, now_us))
             return;
-        if (centered && RightSlowMakeupTriangle())
-        {
-            RunTrackedMakeup(request, parameter, now_us);
-            return;
-        }
         const float triangle_s = centered ? (float)(now_us - start_us) * 1e-6f : elapsed_s - STEP_BASELINE_S;
         const float distance_rad = parameter * triangle_s;
         if (distance_rad >= TRIANGLE_CYCLES * cycle_rad)
@@ -1300,9 +1185,6 @@ static void RunTrajectory(ChassisRequest *request, float parameter, uint64_t now
 
 static void ResetRampMeasurements(void)
 {
-    makeup_leg = 0;
-    makeup_tick_us = 0;
-    makeup_offset = 0.0f;
     triangle_center_ready = false;
     triangle_center_since_us = 0;
     probe_start_us = 0;
@@ -1448,8 +1330,8 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
         bool reposition = false;
         if (next == count)
         {
-            const unsigned last_pose = kRepeatMissing1818 ? 4u : sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
-            if ((kSplitBatch && kRightTriangleMakeup) || (!robot.workpoint_id && !kBaselineFirst) ||
+            const unsigned last_pose = sizeof(kDynamicPoses) / sizeof(kDynamicPoses[0]);
+            if ((!robot.workpoint_id && !kBaselineFirst) ||
                 robot.workpoint_id == (kSplitBatch ? kBatchPoseRange[SYSID_BATCH_PART].last : last_pose))
             {
                 robot.state = SYSID_STATE_FINISHED;
@@ -1551,15 +1433,6 @@ static void RunHipBatch(ChassisRequest *request, uint64_t now_us)
             const unsigned joint = first + held;
             const float extra = request->hip_torque_nm[joint];
             const float dt = BiasUpdateInterval(now_us);
-            if (RightSlowMakeupTriangle())
-            {
-                const unsigned active = 1u - held;
-                const unsigned i = first + active;
-                const float ff = request->hip_torque_nm[i];
-                if (leg->joint[active].updated)
-                    robot.hold_bias_nm[active] = UpdateHoldingBias(i, request->hip_position_rad[i],
-                                                                  robot.hold_bias_nm[active] + ff, dt) - ff;
-            }
             if (leg->joint[held].updated)
                 robot.hold_bias_nm[held] = UpdateHoldingBias(joint, request->hip_position_rad[joint],
                                                             robot.hold_bias_nm[held] + extra, dt) - extra;
