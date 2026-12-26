@@ -43,7 +43,11 @@ _Static_assert(7u + kGridVisits - 1u <= UINT8_MAX, "Grid ID must fit VOFA");
 static const float kPreloadRad = 0.055f;  // Per shaft. Differential excursion 0.110 rad.
 static const float kApproachRad = 0.020f;
 static const float kMatchRad = 0.010f;
+#ifdef SYSID_UPRIGHT
+static const float kTrimMaxNm = 3.0f;
+#else
 static const float kTrimMaxNm = 1.8f;
+#endif
 #if defined(HORIZONTAL_FULL) || (defined(HORIZONTAL_CHECK) && SYSID_TEST_SIDES == 1)
 static const bool kUseAdaptiveTrim = true;
 #else
