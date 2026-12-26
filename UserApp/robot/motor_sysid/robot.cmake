@@ -4,10 +4,10 @@ set(LEG_LENGTH_DIR "${CMAKE_SOURCE_DIR}/UserApp/components/chassis/leg_length_co
 include_directories(BEFORE "${CMAKE_CURRENT_LIST_DIR}" "${CHASSIS_DIR}" "${LEG_LENGTH_DIR}")
 add_compile_definitions(CHASSIS_BOARD FRICTION_NUM=2)
 option(SYSID_INIT_ALL "Read all six motors while driving only the selected trial" OFF)
-# CLion Debug 横放短测。1 左腿，2 右腿。独立 build.ps1 由脚本选择侧别与计划。
+# CLion Debug 横放辨识。1 左腿，2 右腿。独立 build.ps1 由脚本选择侧别与计划。
 if(CMAKE_BINARY_DIR STREQUAL "${CMAKE_SOURCE_DIR}/cmake-build-debug" AND NOT COMMAND select_horizontal_runner)
-    set(HORIZONTAL_SIDE 1)
-    set(HORIZONTAL_PLAN CHECK)
+    set(HORIZONTAL_SIDE 2)
+    set(HORIZONTAL_PLAN FULL)
     include("${CMAKE_CURRENT_LIST_DIR}/../motor_sysid_horizontal/horizontal.cmake")
 endif()
 if(SYSID_INIT_ALL)
