@@ -145,6 +145,8 @@ typedef struct {
     uint8_t big_yaw_joint_lock;
     float big_yaw_joint_target_rad;
     float big_yaw_joint_vel_ff; // 关节锁模式大 Yaw 速度前馈，rad/s，坐标系与 big_yaw_joint_target_rad 一致
+    // 1 = 强制小 Yaw 回机械中位，只让大 Yaw 跟踪世界目标；用于扫头等需要小 Yaw 保持中位的模式。
+    uint8_t small_yaw_center_lock;
     uint8_t big_yaw_world_target_valid; // 1 = 大 Yaw 虚拟 IMU 闭环使用下面的独立世界目标
     float big_yaw_world_target_deg;     // 小 Yaw 优先模式的大 Yaw 世界目标，deg
     float chassis_rotate_wz;  // 独立补偿配置使用 rad/s、逆时针正；旧 robot 保持原 wz 编码

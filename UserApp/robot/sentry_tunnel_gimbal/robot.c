@@ -39,14 +39,14 @@ static referee_info_t nav_referee;
 // 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
 static Vision_Receive_s *vision_recv_data = NULL;
 
-/* 视觉目标是否有效：任一字段非零即认为有目标。
- * 上位机丢目标时应主动发全零帧——recv_data 在帧之间保持旧值，模块里没有超时清零。 */
+/* 视觉目标是否存在只看目标角度；开火标志只决定是否允许发射。
+ * 若把开火标志也当作目标存在条件，无目标时 Yaw/Pitch 为 0、开火标志非零的帧
+ * 会让自瞄把云台拉向世界 0°。 */
 static uint8_t HasVisionTarget(const Vision_Receive_s *data)
 {
     if (data == NULL)
         return 0;
-    return (data->gimbal_receive.pitch != 0) || (data->gimbal_receive.yaw != 0) ||
-           (data->shoot_receive.fire_flag != 0);
+    return (data->gimbal_receive.pitch != 0) || (data->gimbal_receive.yaw != 0);
 }
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
@@ -611,6 +611,7 @@ static void RemoteControlSet(void)
     }
     gimbal_cmd->burst_feedforward_enabled = 0;          //连发前馈
     gimbal_cmd->pitch_soft_pid = 1;                     //默认软 PID；竖直稳定态会切硬 PID，水平稳定态保持软 PID
+    gimbal_cmd->small_yaw_center_lock = 0;              //仅扫头分支置 1，强制小 Yaw 保持中位
     gimbal_cmd->big_yaw_joint_lock = 0;
     gimbal_cmd->big_yaw_joint_target_rad = 0.0f;
     gimbal_cmd->big_yaw_joint_vel_ff = 0.0f;
@@ -832,6 +833,13 @@ static void RemoteControlSet(void)
             shoot_cmd->friction_mode = FRICTION_OFF;
         }
         SweepUpdate(gimbal_cmd, dt_s);
+        // 扫头不用小 Yaw 优先分配：小 Yaw 锁在中位，大 Yaw 独立跟踪扫头航向。
+        // 有目标后本分支不再进入，下一周期恢复小 Yaw 优先。
+        gimbal_cmd->small_yaw_center_lock = 1;
+        gimbal_cmd->big_yaw_joint_lock = 0;
+        gimbal_cmd->big_yaw_world_target_deg = sweep.yaw_ref;
+        gimbal_cmd->big_yaw_world_target_valid = 1;
+        ResetYawSmallPriority();
     }
     else
     {

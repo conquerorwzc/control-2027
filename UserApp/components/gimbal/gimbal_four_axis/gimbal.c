@@ -809,14 +809,20 @@ static float UpdateGimbalLimits(void)
     INS_t *imu = gimbal->gimbal_IMU_data;
 
     // 小 Yaw：指令域是 IMU Yaw，deg -> rad 后统一用 rad 限位。
-    // 水平档（YAW_CENTER_IN_HORIZONTAL）把目标取成虚拟 IMU 角，使小 Yaw 关节保持中位，
-    // 水平档的瞄准由大 Yaw 单独完成；竖直档仍是操作手的 yaw 目标，行为不变。
+    // 水平档（YAW_CENTER_IN_HORIZONTAL）和显式小 Yaw 中位锁把目标取成虚拟 IMU 角，
+    // 使小 Yaw 关节保持中位，瞄准由大 Yaw 单独完成；竖直普通档仍使用操作手的 yaw 目标。
     const uint8_t yaw_center_mode =
         YAW_CENTER_IN_HORIZONTAL && gimbal->big_yaw_virtual_imu.config.enable &&
         gimbal->big_yaw_virtual_imu.valid &&
         gimbal_ctrl_cmd->big_pitch_pose == GIMBAL_BIG_PITCH_HORIZONTAL;
+    const uint8_t small_yaw_center_mode =
+        gimbal_ctrl_cmd->small_yaw_center_lock &&
+        gimbal->big_yaw_virtual_imu.config.enable &&
+        gimbal->big_yaw_virtual_imu.valid;
     const float yaw_target_deg =
-        yaw_center_mode ? gimbal->big_yaw_virtual_imu.YawTotalAngle : gimbal_ctrl_cmd->yaw;
+        (yaw_center_mode || small_yaw_center_mode)
+            ? gimbal->big_yaw_virtual_imu.YawTotalAngle
+            : gimbal_ctrl_cmd->yaw;
     float target_rad = yaw_target_deg * DEGREE_2_RAD;
     AxisLimit_State_e state = ApplyAxisLimit(gimbal->small_yaw_motor, &gimbal->small_yaw_limit,
         &small_yaw_runtime, gimbal->small_yaw_motor->measure.total_angle, imu->YawTotalAngle * DEGREE_2_RAD,
