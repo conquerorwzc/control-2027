@@ -87,9 +87,16 @@ typedef enum {
     HSEQ_HORIZONTAL,
     HSEQ_FOLD_UP,
     HSEQ_YAW_CENTER,
+    HSEQ_RETRY_RECOVER,
+    HSEQ_ABORTED,
 } HorizontalSeq_e;
 static HorizontalSeq_e horizontal_seq = HSEQ_IDLE;
 static float horizontal_big_yaw_target;
+static uint32_t horizontal_align_start_ms;
+static uint32_t horizontal_yaw_settle_start_ms;
+static uint8_t horizontal_yaw_settle_active;
+static uint8_t horizontal_retry_count;
+static uint8_t horizontal_retry_pending;
 // 进入折叠时保持不变的世界航向；底盘旋转后大 Yaw 关节角逼近目标，再锁定关节回中小 Yaw。
 static float horizontal_hold_yaw;
 // 使能后的首次回位：大小 Pitch 到位前通知底盘不要进入 FOLLOW。
@@ -106,12 +113,18 @@ static uint8_t aim_small_settled;
 
 static const float kSmallPitchLevelTolDeg = 4.0f;        // 回平视的容差，deg
 static const float kSmallPitchLevelRateTolRadS = 0.15f;  // 静止判定，rad/s
-static const float kFoldBigTolRad = 0.1f;                // 大 Pitch 到位容差，约 5.7deg
+static const float kFoldBigHorizontalTolRad = 0.02f;     // 水平大 Pitch 到位容差，约 1.1deg
+static const float kFoldBigOtherTolRad = 0.1f;           // 其他大 Pitch 到位容差，约 5.7deg
 static const uint32_t kFoldBigDelayMs = 0U;              // 大 Pitch 相对让位动作的延迟，0 = 完全同时
 static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超时（延迟 + 800ms 插值）
 static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
-static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
-// 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
+static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平过洞前小 Yaw 回中容差
+static const float kHorizontalYawCoarseAlignTolDeg = 2.0f; // 底盘 FOLLOW 粗对齐容差
+static const float kHorizontalYawFineAlignTolDeg = 1.0f;   // 锁定大 Yaw 后的精对齐容差
+static const uint32_t kHorizontalYawSettleMs = 100U;        // 大/小 Yaw 同时到位后连续稳定时间
+static const uint32_t kHorizontalEntryTimeoutMs = 2000U;    // 每轮进入过洞姿态的总超时
+static const uint8_t kHorizontalEntryMaxRetries = 3U;       // 首次失败后最多重试三次
+// 竖直档回到标定的底盘 FOLLOW 对齐角使用独立容差。
 static const float kChassisAlignTolDeg = 1.0f;
 // 竖直模式小 Yaw 优先：大 Yaw 保持世界目标，小 Yaw 超过启动角后提速补位。
 static const float kYawAssistStartDeg = 20.0f;
@@ -140,12 +153,12 @@ static uint8_t SmallPitchNearDeg(float target_deg)
 }
 
 // 大 Pitch 实测接近给定编码器目标。
-static uint8_t BigPitchNearTarget(float target)
+static uint8_t BigPitchNearTarget(float target, float tolerance_rad)
 {
     const DMMotorInstance *motor = robot->gimbal->big_pitch_motor;
     if (motor == NULL || !(motor->dt > 0.0f))
         return 0;
-    return fabsf(motor->measure.total_angle - target) <= kFoldBigTolRad;
+    return fabsf(motor->measure.total_angle - target) <= tolerance_rad;
 }
 
 // 折叠过程中大 Pitch 走位置环：竖直目标是 UP_ANGLE，水平目标是 DOWN_ANGLE。
@@ -153,7 +166,10 @@ static uint8_t BigPitchNearTarget(float target)
 // 纯力矩模式顶到 BIG_PITCH_STOP_ANGLE；两种都要判为竖直到位。
 static uint8_t BigPitchFoldNear(Gimbal_Big_Pitch_Pose_e pose)
 {
-    return BigPitchNearTarget(pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE);
+    const uint8_t horizontal = pose == GIMBAL_BIG_PITCH_HORIZONTAL;
+    const float target = horizontal ? DOWN_ANGLE : UP_ANGLE;
+    const float tolerance_rad = horizontal ? kFoldBigHorizontalTolRad : kFoldBigOtherTolRad;
+    return BigPitchNearTarget(target, tolerance_rad);
 }
 
 // 稳定态到位判断：竖直位置环停在 UP_ANGLE，纯力矩模式顶到 BIG_PITCH_STOP_ANGLE；
@@ -162,8 +178,9 @@ static uint8_t BigPitchFoldNear(Gimbal_Big_Pitch_Pose_e pose)
 static uint8_t BigPitchNear(Gimbal_Big_Pitch_Pose_e pose)
 {
     if (pose == GIMBAL_BIG_PITCH_VERTICAL)
-        return BigPitchNearTarget(UP_ANGLE) || BigPitchNearTarget(BIG_PITCH_STOP_ANGLE);
-    return BigPitchNearTarget(DOWN_ANGLE);
+        return BigPitchNearTarget(UP_ANGLE, kFoldBigOtherTolRad) ||
+               BigPitchNearTarget(BIG_PITCH_STOP_ANGLE, kFoldBigOtherTolRad);
+    return BigPitchNearTarget(DOWN_ANGLE, kFoldBigHorizontalTolRad);
 }
 
 // 当前折叠序列要去的姿态（只在折叠中使用）。
@@ -192,6 +209,9 @@ static void ResetFoldWhenDisabled(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 {
     fold_state = FOLD_IDLE;
     horizontal_seq = HSEQ_IDLE;
+    horizontal_yaw_settle_active = 0;
+    horizontal_retry_count = 0U;
+    horizontal_retry_pending = 0U;
     gimbal_cmd->pitch_hold_active = 0;
     aim_small_settled = 0;  // 失能后重新使能，自瞄要重新等小 Pitch 到位
     SyncFoldPoseFromMeasurement();
@@ -276,7 +296,7 @@ static float CurrentBigYawJoint(void)
     return motor->measure.total_angle;
 }
 
-static uint8_t BigYawChassisAlignNear(float target_rad)
+static uint8_t BigYawAlignNear(float target_rad, float tolerance_deg)
 {
     if (robot->gimbal == NULL || robot->gimbal->big_yaw_motor == NULL)
         return 0;
@@ -284,7 +304,7 @@ static uint8_t BigYawChassisAlignNear(float target_rad)
     if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
         return 0;
     return fabsf(WrapRadPi(motor->measure.total_angle - target_rad) * RAD_2_DEGREE) <=
-           kChassisAlignTolDeg;
+           tolerance_deg;
 }
 
 // 竖直档大 Yaw 是否已回到标定的底盘 FOLLOW 对齐角。
@@ -310,6 +330,36 @@ static uint8_t SmallYawNearCenter(void)
     if (!(motor->dt > 0.0f) || !isfinite(motor->measure.total_angle))
         return 0;
     return fabsf(Delta_Yaw(robot->gimbal)) <= kHorizontalYawParkTolDeg;
+}
+
+static uint8_t GimbalAxisFeedbackReady(void)
+{
+    const GimbalInstance *gimbal = robot->gimbal;
+    if (gimbal == NULL || gimbal->big_pitch_motor == NULL || gimbal->small_pitch_motor == NULL ||
+        gimbal->big_yaw_motor == NULL || gimbal->small_yaw_motor == NULL ||
+        gimbal->gimbal_IMU_data == NULL || gimbal->big_pitch_hard_fault != AXIS_LIMIT_OK ||
+        gimbal->small_pitch_hard_fault != AXIS_LIMIT_OK || gimbal->small_yaw_hard_fault != AXIS_LIMIT_OK)
+        return 0;
+    return DaemonIsOnline(gimbal->big_pitch_motor->daemon) &&
+           DaemonIsOnline(gimbal->small_pitch_motor->daemon) &&
+           DaemonIsOnline(gimbal->big_yaw_motor->daemon) &&
+           DaemonIsOnline(gimbal->small_yaw_motor->daemon);
+}
+
+// 水平过洞要求四轴同时到位，供 2 秒超时和上位机 READY 共用。
+static uint8_t HorizontalGimbalAtTarget(void)
+{
+    return GimbalAxisFeedbackReady() && BigPitchNear(GIMBAL_BIG_PITCH_HORIZONTAL) &&
+           SmallPitchNearDeg(0.0f) && SmallYawNearCenter() &&
+           BigYawAlignNear(horizontal_big_yaw_target, kHorizontalYawFineAlignTolDeg);
+}
+
+// 一轮失败后，先等两个 Pitch 回竖直，两个 Yaw 回到普通 FOLLOW 对齐姿态。
+static uint8_t HorizontalRetryResetPoseReady(void)
+{
+    return GimbalAxisFeedbackReady() && BigPitchNear(GIMBAL_BIG_PITCH_VERTICAL) &&
+           SmallPitchNearDeg(0.0f) && SmallYawNearCenter() &&
+           BigYawNearYawAlign();
 }
 
 // 读取当前头部世界航向。
@@ -344,10 +394,55 @@ static void CenterSmallYaw(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 static void FinishHorizontalToVertical(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 {
     gimbal_cmd->big_yaw_joint_lock = 0;
+    horizontal_yaw_settle_active = 0;
     float yaw;
     if (GetGimbalWorldYaw(&yaw))
         gimbal_cmd->yaw = yaw;
     horizontal_seq = HSEQ_IDLE;
+    horizontal_retry_count = 0U;
+    horizontal_retry_pending = 0U;
+}
+
+static void BeginHorizontalAlignAttempt(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    gimbal_cmd->big_yaw_joint_lock = 0;
+    horizontal_yaw_settle_active = 0;
+    const float current_joint = CurrentBigYawJoint();
+    horizontal_big_yaw_target = current_joint + WrapRadPi(kSentryHorizontalBigYawRad - current_joint);
+    float yaw;
+    if (GetGimbalWorldYaw(&yaw))
+        horizontal_hold_yaw = yaw;
+    else
+        horizontal_hold_yaw = gimbal_cmd->yaw;
+    gimbal_cmd->yaw = horizontal_hold_yaw;
+    horizontal_align_start_ms = HAL_GetTick();
+    horizontal_seq = HSEQ_CHASSIS_ALIGN;
+}
+
+static void BeginHorizontalRetryRecovery(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    gimbal_cmd->big_yaw_joint_lock = 0;
+    horizontal_yaw_settle_active = 0;
+    float yaw;
+    if (GetGimbalWorldYaw(&yaw))
+        horizontal_hold_yaw = yaw;
+    else
+        horizontal_hold_yaw = gimbal_cmd->yaw;
+    gimbal_cmd->yaw = horizontal_hold_yaw;
+
+    // 先把大 Pitch 抬回竖直，小 Pitch 保持 0，同时让底盘 FOLLOW 回普通对齐角。
+    fold_state = FOLD_UP;
+    fold_stage_start_ms = DWT_GetTimeline_ms();
+    gimbal_cmd->pitch_hold_active = 1;
+    horizontal_seq = HSEQ_RETRY_RECOVER;
+}
+
+static void RetryOrAbortHorizontalEntry(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
+{
+    horizontal_retry_pending = horizontal_retry_count < kHorizontalEntryMaxRetries;
+    if (horizontal_retry_pending)
+        ++horizontal_retry_count;
+    BeginHorizontalRetryRecovery(gimbal_cmd);
 }
 
 // 进入水平时保持当前世界朝向，由底盘 FOLLOW 把大 Yaw 关节带到目标；
@@ -357,23 +452,26 @@ static void FinishHorizontalToVertical(Gimbal_Ctrl_Cmd_s *gimbal_cmd)
 static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd,
                                                         uint8_t fold_mode)
 {
+    const uint8_t horizontal_entry_active = horizontal_seq == HSEQ_CHASSIS_ALIGN ||
+                                            horizontal_seq == HSEQ_YAW_CENTER ||
+                                            horizontal_seq == HSEQ_FOLD_DOWN;
+    if (fold_mode && horizontal_entry_active &&
+        (uint32_t)(HAL_GetTick() - horizontal_align_start_ms) >= kHorizontalEntryTimeoutMs &&
+        !HorizontalGimbalAtTarget()) {
+        RetryOrAbortHorizontalEntry(gimbal_cmd);
+        return GIMBAL_BIG_PITCH_VERTICAL;
+    }
+
     switch (horizontal_seq) {
     case HSEQ_IDLE:
-        gimbal_cmd->big_yaw_joint_lock = 0;
         if (fold_mode) {
-            // 关节目标取与当前大 Yaw 关节角最近的等价角，避免绕一整圈。
-            const float current_joint = CurrentBigYawJoint();
-            horizontal_big_yaw_target =
-                current_joint + WrapRadPi(kSentryHorizontalBigYawRad - current_joint);
-            float hold_yaw;
-            if (robot->gimbal != NULL && robot->gimbal->gimbal_IMU_data != NULL)
-                horizontal_hold_yaw = robot->gimbal->gimbal_IMU_data->YawTotalAngle;
-            else if (GetGimbalWorldYaw(&hold_yaw))
-                horizontal_hold_yaw = hold_yaw;
-            else
-                horizontal_hold_yaw = gimbal_cmd->yaw;
-            gimbal_cmd->yaw = horizontal_hold_yaw;
-            horizontal_seq = HSEQ_CHASSIS_ALIGN;
+            horizontal_retry_count = 0U;
+            horizontal_retry_pending = 0U;
+            BeginHorizontalAlignAttempt(gimbal_cmd);
+        } else {
+            gimbal_cmd->big_yaw_joint_lock = 0;
+            horizontal_retry_count = 0U;
+            horizontal_retry_pending = 0U;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
 
@@ -385,11 +483,12 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
             FinishHorizontalToVertical(gimbal_cmd);
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
-        if (BigYawChassisAlignNear(horizontal_big_yaw_target)) {
-            // 大 Yaw 由底盘带到目标后锁关节，再回中小 Yaw，避免继续由底盘拖动。
+        if (BigYawAlignNear(horizontal_big_yaw_target, kHorizontalYawCoarseAlignTolDeg)) {
+            // 底盘先粗对齐，再锁大 Yaw 关节由云台位置环完成精对齐。
             gimbal_cmd->big_yaw_joint_lock = 1;
             gimbal_cmd->big_yaw_joint_target_rad = horizontal_big_yaw_target;
             CenterSmallYaw(gimbal_cmd);
+            horizontal_yaw_settle_active = 0;
             horizontal_seq = HSEQ_YAW_CENTER;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
@@ -402,9 +501,19 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
             FinishHorizontalToVertical(gimbal_cmd);
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
-        if (SmallYawNearCenter()) {
-            horizontal_seq = HSEQ_FOLD_DOWN;
-            return GIMBAL_BIG_PITCH_HORIZONTAL;
+        if (BigYawAlignNear(horizontal_big_yaw_target, kHorizontalYawFineAlignTolDeg) &&
+            SmallYawNearCenter()) {
+            if (!horizontal_yaw_settle_active) {
+                horizontal_yaw_settle_start_ms = HAL_GetTick();
+                horizontal_yaw_settle_active = 1;
+            } else if ((uint32_t)(HAL_GetTick() - horizontal_yaw_settle_start_ms) >=
+                       kHorizontalYawSettleMs) {
+                horizontal_yaw_settle_active = 0;
+                horizontal_seq = HSEQ_FOLD_DOWN;
+                return GIMBAL_BIG_PITCH_HORIZONTAL;
+            }
+        } else {
+            horizontal_yaw_settle_active = 0;
         }
         return GIMBAL_BIG_PITCH_VERTICAL;
 
@@ -418,8 +527,8 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
             return GIMBAL_BIG_PITCH_HORIZONTAL;
         }
         if (fold_state == FOLD_IDLE && fold_pose != GIMBAL_BIG_PITCH_HORIZONTAL) {
-            // 折叠超时/取消，停止进入水平；Yaw 保持当前朝向，由底盘 FOLLOW 对齐。
-            FinishHorizontalToVertical(gimbal_cmd);
+            // 大 Pitch 未到水平也算本轮进入失败，释放关节锁并通过 FOLLOW 重试。
+            RetryOrAbortHorizontalEntry(gimbal_cmd);
             return GIMBAL_BIG_PITCH_VERTICAL;
         }
         return GIMBAL_BIG_PITCH_HORIZONTAL;
@@ -442,6 +551,31 @@ static Gimbal_Big_Pitch_Pose_e UpdateHorizontalSequence(Gimbal_Ctrl_Cmd_s *gimba
         if (fold_state == FOLD_IDLE && fold_pose == GIMBAL_BIG_PITCH_VERTICAL) {
             FinishHorizontalToVertical(gimbal_cmd);
         }
+        return GIMBAL_BIG_PITCH_VERTICAL;
+
+    case HSEQ_RETRY_RECOVER:
+        gimbal_cmd->big_yaw_joint_lock = 0;
+        gimbal_cmd->yaw = horizontal_hold_yaw;
+        if (!fold_mode) {
+            FinishHorizontalToVertical(gimbal_cmd);
+            return GIMBAL_BIG_PITCH_VERTICAL;
+        }
+        if (fold_state == FOLD_IDLE && fold_pose == GIMBAL_BIG_PITCH_VERTICAL &&
+            HorizontalRetryResetPoseReady()) {
+            if (horizontal_retry_pending) {
+                horizontal_retry_pending = 0U;
+                BeginHorizontalAlignAttempt(gimbal_cmd);
+            } else {
+                horizontal_seq = HSEQ_ABORTED;
+            }
+        }
+        return GIMBAL_BIG_PITCH_VERTICAL;
+
+    case HSEQ_ABORTED:
+        // 重试耗尽后保持竖直和普通 FOLLOW 对齐，等待本次折叠请求释放。
+        gimbal_cmd->big_yaw_joint_lock = 0;
+        if (!fold_mode)
+            FinishHorizontalToVertical(gimbal_cmd);
         return GIMBAL_BIG_PITCH_VERTICAL;
 
     default:
@@ -714,7 +848,8 @@ static void RemoteControlSet(void)
     UpdateYawSmallPriority(gimbal_cmd, fold_mode, dt_s);
     const uint8_t horizontal_seq_yaw_locked =
         (horizontal_seq == HSEQ_CHASSIS_ALIGN) || (horizontal_seq == HSEQ_YAW_CENTER) ||
-        (horizontal_seq == HSEQ_FOLD_DOWN) || (horizontal_seq == HSEQ_FOLD_UP);
+        (horizontal_seq == HSEQ_FOLD_DOWN) || (horizontal_seq == HSEQ_FOLD_UP) ||
+        (horizontal_seq == HSEQ_RETRY_RECOVER);
     const uint8_t gimbal_yaw_remote_locked =
         horizontal_seq_yaw_locked || (fold_state != FOLD_IDLE) ||
         (fold_pose != requested_fold_pose) ||
@@ -738,7 +873,7 @@ static void RemoteControlSet(void)
     const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
 
     // ---- 自瞄放行：大 Pitch 实测竖直 + 小 Pitch 回平视到位 ----
-    // 大 Pitch 到位用实测（BigPitchNear，±kFoldBigTolRad）而不是只看 fold_pose：
+    // 大 Pitch 到位用实测（BigPitchNear）而不是只看 fold_pose：
     //   - 折上超时后 fold_state 也会回 IDLE，只有实测竖直才说明真的到位；
     //   - 上电时 fold_pose 初值是 VERTICAL，实测可避免大 Pitch 还在水平就放行。
     // 小 Pitch 到位只在“进入自瞄前”要求（用锁存）：跟踪开始后它会被视觉目标带着走，
@@ -925,22 +1060,11 @@ static void __attribute__((optimize("no-finite-math-only"))) FillNavPassageFeedb
     taskEXIT_CRITICAL();
     if (chassis_flag != NAV_PASSAGE_ALIGNED)
         return;
+    // ALIGNED 只表示底盘自己的导航航向已对齐；READY 才表示四轴过洞姿态都已到位。
     nav_send_data.passage_flag = NAV_PASSAGE_ALIGNED;
-    const GimbalInstance *gimbal = robot->gimbal;
     if (horizontal_seq == HSEQ_HORIZONTAL && fold_state == FOLD_IDLE &&
         fold_pose == GIMBAL_BIG_PITCH_HORIZONTAL &&
-        gimbal->big_pitch_motor != NULL && gimbal->big_yaw_motor != NULL &&
-        gimbal->small_yaw_motor != NULL && gimbal->gimbal_IMU_data != NULL &&
-        gimbal->big_pitch_hard_fault == AXIS_LIMIT_OK && gimbal->small_yaw_hard_fault == AXIS_LIMIT_OK &&
-        isfinite(gimbal->big_pitch_motor->measure.total_angle) &&
-        isfinite(gimbal->big_yaw_motor->measure.total_angle) &&
-        isfinite(gimbal->small_yaw_motor->measure.total_angle) &&
-        isfinite(gimbal->gimbal_IMU_data->PitchTotalAngle) &&
-        isfinite(gimbal->gimbal_IMU_data->Gyro[0]) && BigPitchNear(GIMBAL_BIG_PITCH_HORIZONTAL) &&
-        SmallPitchNearDeg(0.0f) && SmallYawNearCenter() &&
-        BigYawChassisAlignNear(horizontal_big_yaw_target) &&
-        DaemonIsOnline(gimbal->big_pitch_motor->daemon) &&
-        DaemonIsOnline(gimbal->big_yaw_motor->daemon) && DaemonIsOnline(gimbal->small_yaw_motor->daemon))
+        HorizontalGimbalAtTarget())
         nav_send_data.passage_flag = NAV_PASSAGE_READY;
 }
 
@@ -1029,7 +1153,8 @@ static void BoardCommSend(void)
     // 切换过渡态暂停底盘 FOLLOW；稳定水平态通知底盘使用新的跟随参考角。
     if (enable_pitch_recovering)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_WAIT_PITCH;
-    else if (startup_recenter_active)
+    else if (startup_recenter_active || horizontal_seq == HSEQ_RETRY_RECOVER ||
+             horizontal_seq == HSEQ_ABORTED)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_RECENTER;
     else if (horizontal_seq == HSEQ_CHASSIS_ALIGN)
         send_data.follow_flags = SENTRY_FOLLOW_FLAG_ALIGN;

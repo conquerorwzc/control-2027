@@ -7,11 +7,11 @@ typedef enum
     SENTRY_FOLLOW_FLAG_NONE = 0,
     SENTRY_FOLLOW_FLAG_DISABLED = 1u << 0,
     SENTRY_FOLLOW_FLAG_HORIZONTAL = 1u << 1,
-    // 进入水平折叠时由底盘 FOLLOW 对齐到标定的大 Yaw 关节角。
+    // 进入过洞时由底盘 FOLLOW 对齐到过洞的大 Yaw 关节角。
     SENTRY_FOLLOW_FLAG_ALIGN = 1u << 2,
     // 云台使能后等待大/小 Pitch 回位完成，期间底盘不进入 FOLLOW。
     SENTRY_FOLLOW_FLAG_WAIT_PITCH = 1u << 3,
-    // 重新使能后 Pitch 已回位、但大 Yaw 尚未对齐 YAW_ALIGN_ANGLE，底盘强制 FOLLOW 到中位。
+    // 重新使能或过洞失败复位时，底盘强制 FOLLOW 回普通大 Yaw 对齐角。
     SENTRY_FOLLOW_FLAG_RECENTER = 1u << 4,
 } SentryFollowFlag_e;
 

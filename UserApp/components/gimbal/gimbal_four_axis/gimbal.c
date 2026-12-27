@@ -38,6 +38,7 @@ static uint8_t big_yaw_virtual_armed;
 
 static const uint32_t kBigPitchTransitionDurationMs = 800U;  // 两个方向共用的姿态切换时间
 static const uint32_t kBigPitchFoldTransitionDurationMs = BIG_PITCH_FOLD_TRANSITION_MS; // 折叠专用，放慢
+static const uint32_t kBigPitchFoldUpTransitionDurationMs = BIG_PITCH_FOLD_UP_TRANSITION_MS;
 
 static const float kBigPitchRecoveryInsetRad = 0.02f;  // 回位目标进入软限位，给位置环死区留余量
 typedef enum {
@@ -1011,8 +1012,9 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     big_pitch_transition.state = next_state;
 
     const uint32_t transition_ms = gimbal_ctrl_cmd->pitch_hold_active
-                                        ? kBigPitchFoldTransitionDurationMs
-                                        : kBigPitchTransitionDurationMs;
+        ? (pose == GIMBAL_BIG_PITCH_VERTICAL ? kBigPitchFoldUpTransitionDurationMs
+                                             : kBigPitchFoldTransitionDurationMs)
+        : kBigPitchTransitionDurationMs;
     const float ref_rad = InterpolateBigPitch(big_pitch_transition.start_rad, target_rad,
         transition_ms, big_pitch_transition.start_ms, now_ms);
     if (ref_rad == target_rad)

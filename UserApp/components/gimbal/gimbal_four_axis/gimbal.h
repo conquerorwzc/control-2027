@@ -38,6 +38,10 @@ gimbal->gravity_calib.small_target_deg                  // 小轴目标（IMU de
 #ifndef BIG_PITCH_FOLD_TRANSITION_MS
 #define BIG_PITCH_FOLD_TRANSITION_MS 800U
 #endif
+/* 水平过洞姿态折回竖直时的插值时间（ms）。 */
+#ifndef BIG_PITCH_FOLD_UP_TRANSITION_MS
+#define BIG_PITCH_FOLD_UP_TRANSITION_MS 800U
+#endif
 
 /* 小 Pitch 编码器限位开关：1 = 启用（默认），0 = 只保留 IMU 限位，不再按编码器窗口停机。 */
 #ifndef SMALL_PITCH_ENCODER_LIMIT_ENABLE

@@ -287,14 +287,14 @@ static void RemoteControlSet()
     }
     else if (recenter)
     {
-        // 重新使能后 Pitch 已回位，强制底盘 Follow 回大 Yaw 对齐角。
+        // 重新使能或过洞失败复位时，强制底盘 FOLLOW 回普通大 Yaw 对齐角。
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->follow_target_angle = 0.0f;
         chassis_ctrl_cmd->wz = 0.0f;
     }
     else if (align_follow)
     {
-        // 进入水平折叠：底盘 FOLLOW 转到标定的大 Yaw 关节角。
+        // 进入过洞：底盘 FOLLOW 转到过洞的大 Yaw 关节角。
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
         chassis_ctrl_cmd->wz = 0.0f;
     }
@@ -453,9 +453,11 @@ static void PassageControlSet(void)
     const uint8_t flag = rc_data_old->passage_flag;
     const float delta = rc_data_old->passage_yaw_delta;
     const INS_t *imu = robot->chassis->chassis_IMU;
+    // 云台控制 FOLLOW 对齐或回中时，导航过洞转角不能覆盖底盘的复位目标。
     if (robot->control_mode != NAVIGATOR_MODE || !nav_cmd_valid ||
         chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ||
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_RECENTER) ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH) ||
         flag == NAV_PASSAGE_NORMAL)
     {
