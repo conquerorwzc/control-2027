@@ -310,7 +310,8 @@ static void RemoteControlSet()
     }
 
     // 左[中]/[上]为导航时：右[上]扫头/不允许 follow；右[中]扫头结束恢复云台 follow。
-    if (!wait_pitch && !align_follow && robot->control_mode == NAVIGATOR_MODE &&
+    if (!wait_pitch && !align_follow && !recenter &&
+        !(sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED) && robot->control_mode == NAVIGATOR_MODE &&
         switch_is_mid(rc_data[TEMP].rc.switch_right))
     {
         chassis_ctrl_cmd->chassis_mode = CHASSIS_FOLLOW;
@@ -453,9 +454,10 @@ static void PassageControlSet(void)
     const uint8_t flag = rc_data_old->passage_flag;
     const float delta = rc_data_old->passage_yaw_delta;
     const INS_t *imu = robot->chassis->chassis_IMU;
-    // 云台控制 FOLLOW 对齐或回中时，导航过洞转角不能覆盖底盘的复位目标。
+    // 云台切换姿态或回中时，导航过洞转角不能覆盖云台给底盘的航向控制。
     if (robot->control_mode != NAVIGATOR_MODE || !nav_cmd_valid ||
         chassis_ctrl_cmd->chassis_mode == CHASSIS_POWER_OFF ||
+        (sentry_follow_flags & SENTRY_FOLLOW_FLAG_DISABLED) ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_ALIGN) ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_RECENTER) ||
         (sentry_follow_flags & SENTRY_FOLLOW_FLAG_WAIT_PITCH) ||
