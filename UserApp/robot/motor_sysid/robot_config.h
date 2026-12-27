@@ -19,12 +19,6 @@
 #ifndef SYSID_MULTIPOSE
 #define SYSID_MULTIPOSE 1 // 0 restores the original single-workpoint batch with the static grid.
 #endif
-#ifndef SYSID_REPEAT_MISSING_1818
-#define SYSID_REPEAT_MISSING_1818 0 // Set to 1 only to repeat the missing left-leg segments.
-#endif
-#ifndef SYSID_RESUME_RIGHT_PART3
-#define SYSID_RESUME_RIGHT_PART3 2 // 0: full, 1: remaining 41 trials, 2: five incomplete workpoint-4 triangles.
-#endif
 #ifndef SYSID_BATCH_PART
 #define SYSID_BATCH_PART 0 // 0 为连续无簧辨识。1..3 为旧配对采集。
 #endif
