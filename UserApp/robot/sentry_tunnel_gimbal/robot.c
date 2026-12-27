@@ -112,7 +112,7 @@ static const uint32_t kFoldBigTimeoutMs = 2000U;         // 大 Pitch 折叠超�
 static const uint32_t kFoldLowerTimeoutMs = 2000U;       // 回 0 超时
 static const float kHorizontalYawParkTolDeg = 0.5f;      // 水平大/小 Yaw 到位容差
 // 底盘 FOLLOW 的死区为 0.5°；主报文大 Yaw 角度分辨率为 1°，首次关节对齐使用 2° 容差。
-static const float kChassisAlignTolDeg = 2.0f;
+static const float kChassisAlignTolDeg = 1.0f;
 // 竖直模式小 Yaw 优先：大 Yaw 保持世界目标，小 Yaw 超过启动角后提速补位。
 static const float kYawAssistStartDeg = 20.0f;
 static const float kYawAssistStopDeg = 1.0f;
