@@ -63,7 +63,7 @@ static float Delta_Yaw(const GimbalInstance *gimbal_ins)
  * 统一按以下 4 个阶段串行推进，消除原双状态机目标互相覆盖的问题：
  *   1. FOLD_SEQ_ALIGN_CHASSIS -> FOLD_SEQ_ALIGN_JOINT：
  *      保持云台世界航向不动，先由底盘 FOLLOW 将大 Yaw 向 kSentryHorizontalBigYawRad
- *      预对齐固定时长（不做粗调到位判定）；再锁大 Yaw 关节闭环精对齐、回中小 Yaw、将双 Pitch 收到 UP_ANGLE / 0°。
+ *      预对齐，到位或超时后锁大 Yaw 关节闭环精对齐、回中小 Yaw、将双 Pitch 收到 UP_ANGLE / 0°。
  *   2. FOLD_SEQ_FOLD_TO_PLATFORM：
  *      保持大 Yaw 关节角与小 Pitch 0° 不动，先将大 Pitch 缓慢折到高位平台角（-0.46 rad），
  *      避免直接给 DOWN_ANGLE 压在平台上导致积分饱和。
@@ -112,11 +112,12 @@ static const float kFoldBigHorizontalTolRad = 0.02f;        // 水平大 Pitch �
 static const float kFoldBigOtherTolRad = 0.1f;              // 其他大 Pitch 到位容差，约 5.7deg
 static const float kBigPitchPlatformRad = -0.46f;           // 阶段2大 Pitch 先折到的高位平台目标，rad
 static const float kBigPitchPlatformTolRad = 0.03f;         // 阶段2大 Pitch 到位容差，rad
+static const float kHorizontalYawCoarseAlignTolDeg = 4.0f;  // 阶段1a 大 Yaw 最短角差到此范围即转精调
 static const float kHorizontalYawFineAlignTolDeg = 4.0f;    // 阶段1b 大 Yaw 关节精对齐容差
 static const float kHorizontalSmallYawTolDeg = 1.0f;        // 小 Yaw 回中容差
 static const float kHorizontalBigYawSweepMaxRad = 0.25f;    // 阶段3大 Yaw 向电机 +rad 的最大寻槽行程
-static const float kHorizontalBigYawSweepRateRadS = 0.15f;  // 阶段3大 Yaw 慢扫角速度，rad/s
-static const uint32_t kHorizontalChassisAlignMs = 1200U;    // 阶段1a 底盘 FOLLOW 粗对齐固定时长，到期直接进精调
+static const float kHorizontalBigYawSweepRateRadS = 0.30f;  // 阶段3大 Yaw 寻槽目标角速度，rad/s
+static const uint32_t kHorizontalChassisAlignTimeoutMs = 1000U; // 阶段1a 底盘 FOLLOW 粗对齐最长时间
 static const uint32_t kHorizontalJointAlignTimeoutMs = 1500U;
 static const uint32_t kHorizontalPlatformTimeoutMs = 1200U;
 static const uint32_t kHorizontalYawSweepTimeoutMs = 2200U;
@@ -192,6 +193,21 @@ static float NearestBigYawTargetRad(float ref_rad)
 {
     const float current_joint = CurrentBigYawJoint();
     return current_joint + WrapRadPi(ref_rad - current_joint);
+}
+
+// FOLLOW 期间大 Yaw 可能跨圈。以实测角最近的等价目标为中心，按编码器浮点精度包含两侧边界。
+static uint8_t __attribute__((optimize("no-finite-math-only"))) BigYawCoarseAligned(void)
+{
+    const DMMotorInstance *motor = robot->gimbal != NULL ? robot->gimbal->big_yaw_motor : NULL;
+    if (motor == NULL || !DaemonIsOnline(motor->daemon) || !(motor->dt > 0.0f))
+        return 0;
+    const float joint_rad = motor->measure.total_angle;
+    if (!isfinite(joint_rad))
+        return 0;
+    const float turns = roundf((joint_rad - kSentryHorizontalBigYawRad) / PI2);
+    const float target_rad = kSentryHorizontalBigYawRad + turns * PI2;
+    const float tolerance_rad = kHorizontalYawCoarseAlignTolDeg * DEGREE_2_RAD;
+    return joint_rad >= target_rad - tolerance_rad && joint_rad <= target_rad + tolerance_rad;
 }
 
 // 按实际累计关节角判断大 Yaw 是否到位（用于关节闭环锁定态）。
@@ -443,7 +459,7 @@ static void UpdateFoldSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_mode)
         break;
 
     case FOLD_SEQ_ALIGN_CHASSIS:
-        // 阶段1a：云台保持世界航向不变，底盘 FOLLOW 粗转固定时长后直接交由关节闭环精对齐。
+        // 阶段1a：云台保持世界航向，底盘 FOLLOW 粗对齐。到位或超时都只转精调，不直接下压。
         gimbal_cmd->big_yaw_joint_lock = 0;
         gimbal_cmd->small_yaw_center_lock = 0;
         gimbal_cmd->yaw = horizontal_hold_yaw_deg;
@@ -454,7 +470,7 @@ static void UpdateFoldSequence(Gimbal_Ctrl_Cmd_s *gimbal_cmd, uint8_t fold_mode)
             FinishHorizontalToVertical(gimbal_cmd);
             break;
         }
-        if (now_ms - fold_seq_start_ms >= (float)kHorizontalChassisAlignMs)
+        if (BigYawCoarseAligned() || now_ms - fold_seq_start_ms >= (float)kHorizontalChassisAlignTimeoutMs)
             EnterJointAlignStage(gimbal_cmd, now_ms);
         break;
 
