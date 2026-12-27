@@ -156,6 +156,9 @@ typedef struct {
     float chassis_rotate_wz;  // 独立补偿配置使用 rad/s、逆时针正；旧 robot 保持原 wz 编码
     uint8_t chassis_rotate_wz_valid;  // 独立补偿配置使用：收到有效、在线的实测角速度时置 1
     Gimbal_Big_Pitch_Pose_e big_pitch_pose;  // 大 Pitch 目标姿态，不表示已经到位
+    // 1 = 折叠过渡阶段使用 big_pitch_target_rad（rad），0 = 按 big_pitch_pose 选用 UP_ANGLE/DOWN_ANGLE
+    uint8_t big_pitch_target_override;
+    float big_pitch_target_rad;
     Gimbal_Mode_e gimbal_mode;
     uint8_t burst_feedforward_enabled;  // 连发指令有效期间置1，不代表已实际出弹
     // 1 = 折叠流程正在直接控制小 Pitch 目标（让位角/保持），HoldPitchTargetLevel() 不得覆盖。

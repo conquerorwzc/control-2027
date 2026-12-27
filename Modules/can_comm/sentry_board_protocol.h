@@ -15,11 +15,11 @@ typedef enum
     SENTRY_FOLLOW_FLAG_RECENTER = 1u << 4,
 } SentryFollowFlag_e;
 
-// 水平过洞折叠的大 Yaw 关节目标（rad）。云台与底盘共用，底盘据此计算 FOLLOW 目标。
-static const float kSentryHorizontalBigYawRad = -1.11535;
+// 水平过洞折叠的大 Yaw 关节目标（rad），按就近 2π 等价角对齐，供底盘 FOLLOW 预对齐与云台关节闭环共用。
+static const float kSentryHorizontalBigYawRad = -2.35204216f;
 // 竖直档底盘 FOLLOW 对齐时的大 Yaw 关节目标，deg（0~360 归一化值）。
 // 实测 total_angle = -0.20 rad，归一化后约 348.5408°。
-static const float kSentryYawAlignAngleDeg = 348.54084f;
+static const float kSentryYawAlignAngleDeg =279.0f;
 
 // 哨兵专用扩展：遥控数据、云台系导航速度与过洞航向请求。
 #pragma pack(1)

@@ -912,6 +912,8 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
 
     const Gimbal_Big_Pitch_Pose_e pose = gimbal_ctrl_cmd->big_pitch_pose;
     float target_rad = pose == GIMBAL_BIG_PITCH_VERTICAL ? UP_ANGLE : DOWN_ANGLE;
+    if (gimbal_ctrl_cmd->big_pitch_target_override && isfinite(gimbal_ctrl_cmd->big_pitch_target_rad))
+        target_rad = gimbal_ctrl_cmd->big_pitch_target_rad;
     if (!DaemonIsOnline(motor->daemon) || !(motor->dt > 0.0f) || !isfinite(measured_rad) ||
         ApplyAxisLimit(motor, limit, &big_pitch_runtime, measured_rad, measured_rad,
                        &gimbal->big_pitch_hard_fault, &target_rad) == AXIS_LIMIT_FAULT) {
@@ -1011,10 +1013,20 @@ static void __attribute__((optimize("no-finite-math-only"))) UpdateBigPitch(void
     }
     big_pitch_transition.state = next_state;
 
-    const uint32_t transition_ms = gimbal_ctrl_cmd->pitch_hold_active
+    uint32_t transition_ms = gimbal_ctrl_cmd->pitch_hold_active
         ? (pose == GIMBAL_BIG_PITCH_VERTICAL ? kBigPitchFoldUpTransitionDurationMs
                                              : kBigPitchFoldTransitionDurationMs)
         : kBigPitchTransitionDurationMs;
+    if (gimbal_ctrl_cmd->pitch_hold_active && pose == GIMBAL_BIG_PITCH_HORIZONTAL) {
+        const float full_span = fabsf(UP_ANGLE - DOWN_ANGLE);
+        const float seg_span = fabsf(target_rad - big_pitch_transition.start_rad);
+        if (full_span > 0.01f && seg_span < full_span) {
+            uint32_t scaled_ms = (uint32_t)((float)transition_ms * (seg_span / full_span));
+            if (scaled_ms < 120U)
+                scaled_ms = 120U;
+            transition_ms = scaled_ms;
+        }
+    }
     const float ref_rad = InterpolateBigPitch(big_pitch_transition.start_rad, target_rad,
         transition_ms, big_pitch_transition.start_ms, now_ms);
     if (ref_rad == target_rad)
@@ -1555,6 +1567,8 @@ void GimbalTask(void)
     if (use_virtual_yaw && big_yaw_joint_mode != big_yaw_joint_mode_active) {
         DMMotorInstance *big_yaw_motor = gimbal->big_yaw_motor;
         if (big_yaw_motor != NULL) {
+            if (big_yaw_joint_mode)
+                gimbal->big_yaw_joint_feedback_deg = big_yaw_motor->measure.total_angle * RAD_2_DEGREE;
             big_yaw_motor->motor_controller.other_angle_feedback_ptr =
                 big_yaw_joint_mode ? &gimbal->big_yaw_joint_feedback_deg
                                    : &gimbal->big_yaw_virtual_imu.angle_feedback_deg;
