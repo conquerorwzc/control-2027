@@ -30,9 +30,12 @@ typedef struct {
     uint16_t super_cap_voltage_x100;  // cap_v * 100
     uint8_t robot_id;
     uint8_t super_cap_mode;
-    int16_t chassis_yaw_rate;  // [14..15] 底盘实测自转角速度（与 wz 同单位、同号），
+    int16_t chassis_yaw_rate;  // 底盘实测自转角速度（与 wz 同单位、同号），
                                // 供云台大 Yaw 做小陀螺反向补偿；旧底盘不发时读到 0。
-    uint8_t reserved[10];
+    uint16_t shooter_cooling_value;  // [14..15] 0x0201 射击每秒冷却值
+    uint16_t cooling_buff;           // [16..17] 0x0204 冷却增益直接值（x/s）
+    uint8_t referee_valid;           // [18] 1 = 底盘裁判链路有效（收到过 0x0201）
+    uint8_t reserved[5];             // [19..23]
 } ChassisToGimbal_s;
 
 /* 云台 -> 底盘 的角度高速报文：独立 CAN ID，只带"头部相对底盘"的两个角度量，

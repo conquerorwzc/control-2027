@@ -280,7 +280,7 @@ void RobotInit() {
 #endif
 #endif
 
-  // robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化
+  robot->referee_data = RefereeInit(&huart7);  // 裁判系统初始化（H7 UART7，115200 8N1）
 
   // robot->super_cap = SuperCapInit(&super_cap_config);
 
@@ -330,6 +330,10 @@ static void Chassis_CANCommSend() {
   tx.buffer_energy = ref->PowerHeatData.buffer_energy;
   tx.shooter_heat = ref->PowerHeatData.shooter_17mm_barrel_heat;
   tx.heat_limit = ref->GameRobotState.shooter_barrel_heat_limit;
+  tx.shooter_cooling_value = ref->GameRobotState.shooter_barrel_cooling_value;
+  tx.cooling_buff = ref->Buff.cooling_buff;
+  // 掉线回调会把 referee_id.Robot_ID 清零；用它判断当前热量/上限是否可信。
+  tx.referee_valid = (ref->referee_id.Robot_ID != 0) ? 1U : 0U;
 #ifdef CHASSIS_STEERING_HKUST
   tx.super_cap_voltage_x100 = 0U;  // HKUST 协议回传电容能量，未提供电压字段
 #else

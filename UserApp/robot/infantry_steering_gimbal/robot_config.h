@@ -65,6 +65,21 @@
 #define LOADER_STEP_PERIOD_UP_MS 50U // 15 Hz（1000/15≈66.7）；改回 50U 即 20 Hz。
 #endif
 
+// ---- 2027 规则 5.1.3 射击热量保护 ----
+// 门控模式（编译期选择）：
+//   HEAT_CONTROL_DISABLE : 不拦截发射（对应旧 DISABLE）
+//   HEAT_CONTROL_REFEREE : 使用底盘板转发的裁判系统热量/上限（对应旧 REFEREE_CONTROL）
+// 旧 SIMULLATE_CONTROL 未移植：新规则上限取决于客户端所选发射机构类型和等级，模拟值不可靠。
+#define HEAT_CONTROL_DISABLE 0
+#define HEAT_CONTROL_REFEREE 1
+#define HEAT_CONTROL_MODE HEAT_CONTROL_REFEREE
+// 17mm 每发 +10 热量；Q0=0x0201 热量上限；Q1>=Q0+100 为 Q2，当局永久锁定。
+#define HEAT_SHOT_COST_17MM 10U
+#define HEAT_Q2_OFFSET_17MM 100U
+// 从停止指令到裁判回传热量稳定下来的预留时间。旧逻辑用 5/6 发固定余量
+// (约等于 20Hz 连发 250ms)，这里按实际拨弹周期换算并随 Q0 缩减，L1 上限 40 仍可工作。
+#define HEAT_REACTION_TIME_MS 200U
+
 //遥控器方向
 #define REMOTE_YAW_DIRECTION (-1.0f)
 #define REMOTE_PITCH_DIRECTION (+1.0f)

@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "bsp_dwt.h"
+#include "bsp_log.h"
 #include "board_protocol.h"
 #include "daemon.h"
 #include "general_def.h"
@@ -49,6 +50,96 @@ static void ResetLoaderTrigger(float now_ms)
     loader_up_start_ms = now_ms;
     loader_single_hold_until_ms = now_ms;
 }
+
+// ---- 2027 规则 5.1.3 射击热量保护 ----
+// 热量 Q1、上限 Q0 由底盘板经 ChassisToGimbal_s 转发（底盘板接裁判系统 0x0201/0x0202）。
+// 超限/永久锁定状态只在观察到对应裁判数据时置位，掉线后仍保持锁存，避免重新连上时误开火。
+#ifndef HEAT_CONTROL_MODE
+#error "HEAT_CONTROL_MODE must be defined in robot_config.h"
+#endif
+#if (HEAT_CONTROL_MODE != HEAT_CONTROL_DISABLE) && (HEAT_CONTROL_MODE != HEAT_CONTROL_REFEREE)
+#error "HEAT_CONTROL_MODE must be HEAT_CONTROL_DISABLE or HEAT_CONTROL_REFEREE"
+#endif
+
+#if HEAT_CONTROL_MODE == HEAT_CONTROL_REFEREE
+static uint8_t heat_overheat_latched;   // Q1 > Q0：锁定到 Q1 归零
+static uint8_t heat_permanent_latched;  // Q1 >= Q2：本局永久锁定
+
+static void BlockLoader(Shoot_Ctrl_Cmd_s *shoot_cmd, Gimbal_Ctrl_Cmd_s *gimbal_cmd, float now_ms)
+{
+    if (shoot_cmd->load_mode != LOAD_STOP)
+    {
+        shoot_cmd->load_mode = LOAD_STOP;
+        // 取消短按松手后的保持段，冷却完成后不补发这一颗。
+        loader_single_hold_until_ms = now_ms;
+    }
+    gimbal_cmd->burst_feedforward_enabled = 0;
+}
+
+// 所有发射路径（遥控单发/连发、视觉自瞄连发）最后统一过闸。
+static void ApplyHeatLimit(Shoot_Ctrl_Cmd_s *shoot_cmd, Gimbal_Ctrl_Cmd_s *gimbal_cmd, float now_ms)
+{
+    const uint8_t referee_valid =
+        (chassis_rx != NULL) && CANCommIsOnline(can_comm_instance) &&
+        (chassis_rx->referee_valid != 0U) && (chassis_rx->heat_limit > 0U);
+    if (!referee_valid)
+    {
+        // 裁判系统未接/掉线：保持原有台架行为；但已经触发的锁存不能因掉线解除。
+        if (heat_permanent_latched || heat_overheat_latched)
+            BlockLoader(shoot_cmd, gimbal_cmd, now_ms);
+        return;
+    }
+
+    const uint32_t heat = chassis_rx->shooter_heat;
+    const uint32_t limit = chassis_rx->heat_limit;
+
+    if (heat >= limit + HEAT_Q2_OFFSET_17MM)
+    {
+        if (!heat_permanent_latched)
+        {
+            heat_permanent_latched = 1;
+            LOGERROR("[heat] Q1=%u >= Q2=%u, launcher permanently locked", (unsigned)heat,
+                     (unsigned)(limit + HEAT_Q2_OFFSET_17MM));
+        }
+    }
+    if (heat > limit)
+    {
+        if (!heat_overheat_latched)
+        {
+            heat_overheat_latched = 1;
+            LOGWARNING("[heat] Q1=%u > Q0=%u, stop firing until heat reaches 0", (unsigned)heat,
+                       (unsigned)limit);
+        }
+    }
+    else if (heat == 0U && heat_overheat_latched)
+    {
+        heat_overheat_latched = 0;
+        LOGWARNING("[heat] Q1=0, overheat lock cleared");
+    }
+
+    if (heat_permanent_latched || heat_overheat_latched)
+    {
+        BlockLoader(shoot_cmd, gimbal_cmd, now_ms);
+        return;
+    }
+    if (shoot_cmd->load_mode == LOAD_STOP)
+        return;
+
+    // 余量按当前拨弹周期折算：覆盖从停火到裁判热量回传稳定的在途弹，
+    // 再限制为不超过 (Q0/10 - 1) 发，保证低上限（冷却优先 L1 为 40）时仍能发射。
+    uint32_t period_ms = shoot_cmd->load_period_ms;
+    if (period_ms == 0U)
+        period_ms = 1U;
+    uint32_t margin_shots =
+        (HEAT_REACTION_TIME_MS + period_ms - 1U) / period_ms + 1U;
+    const uint32_t capacity_shots = limit / HEAT_SHOT_COST_17MM;
+    const uint32_t max_margin_shots = capacity_shots > 1U ? capacity_shots - 1U : 1U;
+    if (margin_shots > max_margin_shots)
+        margin_shots = max_margin_shots;
+    if (heat + margin_shots * HEAT_SHOT_COST_17MM > limit)
+        BlockLoader(shoot_cmd, gimbal_cmd, now_ms);
+}
+#endif  // HEAT_CONTROL_MODE == HEAT_CONTROL_REFEREE
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
 // DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
@@ -386,6 +477,11 @@ static void RemoteControlSet(void)
             gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
         }
     }
+
+    // 裁判系统热量保护：遥控与视觉开火命令都在这里统一裁剪。
+#if HEAT_CONTROL_MODE == HEAT_CONTROL_REFEREE
+    ApplyHeatLimit(shoot_cmd, gimbal_cmd, now_ms);
+#endif
 
     // 双 PID 选择：只有折叠/让位切换过程用软 PID；竖直、连发和水平稳定状态都用硬 PID。
     // 大 Pitch 在竖直/连发期间由云台内部切到纯力矩顶限位（两个状态共用一套逻辑）；
