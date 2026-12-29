@@ -24,6 +24,28 @@ static Int16ToBytes transmit_data;
 // 视觉上位机下发的目标角（绝对角）与开火标志；视觉离线/未接线时保持全零。
 static Vision_Receive_s *vision_recv_data = NULL;
 
+/* ---- 键鼠控制 ----
+ * F 切换键鼠模式；进入后遥控左右摇杆和拨轮不参与控制，左右拨杆仍负责云台使能、
+ * 折叠和摩擦轮等安全职责。
+ * DR16 的 mouse.x/y 是协议里的“移动速度”，每帧更新后保持到下一帧；这里按控制周期
+ * 的 dt 积分成 yaw/pitch 目标角。灵敏度 K 的单位是 (deg/s) / 鼠标速度单位。
+ * 初值取老 MouseKeySet 的 0.007/0.003 每周期系数在约 1 kHz 控制环下的等效值。
+ * 底盘只认 [-660, 660] 的虚拟摇杆，C 档只改这个虚拟摇杆的幅度，真正的缩放仍由
+ * 底盘板的死区、90 倍率和轮速限幅完成。 */
+static const float kKeyMouseYawSens = 7.0f;
+static const float kKeyMousePitchSens = 3.0f;
+#define KEYMOUSE_STICK_MAX 660.0f
+static const float kKeyMouseSpeedLevels[] = {0.25f, 0.50f, 0.75f, 1.00f};
+#define KEYMOUSE_SPEED_LEVEL_DEFAULT 1U  // 50%，C 键按档位表循环
+#define KEYMOUSE_SPEED_LEVEL_NUM (sizeof(kKeyMouseSpeedLevels) / sizeof(kKeyMouseSpeedLevels[0]))
+// 单次积分最多用 10 ms，避免调试暂停/任务卡顿后把一帧速度积分成很大的角度跳变。
+static const float kKeyMouseMaxDt = 0.01f;
+
+static uint8_t key_mouse_mode;
+static uint8_t key_mouse_speed_level = KEYMOUSE_SPEED_LEVEL_DEFAULT;
+static uint16_t key_mouse_key_last;
+static uint32_t key_mouse_dt_cnt;
+
 /* 视觉目标是否有效：任一字段非零即认为有目标。
  * 上位机丢目标时应主动发全零帧——recv_data 在帧之间保持旧值，模块里没有超时清零。 */
 static uint8_t HasVisionTarget(const Vision_Receive_s *data)
@@ -41,12 +63,14 @@ static const float kLoaderBurstHoldMs = 500.0f;
 static const float kLoaderSingleHoldMs = 800.0f;
 static float loader_up_start_ms;
 static float loader_single_hold_until_ms;
-static uint8_t loader_left_up_last;
+static uint8_t loader_manual_last;
+static uint8_t loader_trigger_block;
 
 // 失能/急停后清除计时，重新按上时视为新的短按。
 static void ResetLoaderTrigger(float now_ms)
 {
-    loader_left_up_last = 0;
+    loader_manual_last = 0;
+    loader_trigger_block = 0;
     loader_up_start_ms = now_ms;
     loader_single_hold_until_ms = now_ms;
 }
@@ -140,6 +164,34 @@ static void ApplyHeatLimit(Shoot_Ctrl_Cmd_s *shoot_cmd, Gimbal_Ctrl_Cmd_s *gimba
         BlockLoader(shoot_cmd, gimbal_cmd, now_ms);
 }
 #endif  // HEAT_CONTROL_MODE == HEAT_CONTROL_REFEREE
+
+static void ResetKeyMouseMode(void)
+{
+    key_mouse_mode = 0;
+    key_mouse_speed_level = KEYMOUSE_SPEED_LEVEL_DEFAULT;
+}
+
+// 只在 F/C 的上升沿动作；键盘是状态量，每个控制周期读没问题。
+static void UpdateKeyMouseMode(const RC_ctrl_t *rc, float now_ms)
+{
+    const uint16_t keys_now = rc->key[KEY_PRESS].keys;
+    const uint16_t f_bit = (uint16_t)(1U << Key_F);
+    const uint16_t c_bit = (uint16_t)(1U << Key_C);
+
+    if ((keys_now & f_bit) && !(key_mouse_key_last & f_bit))
+    {
+        key_mouse_mode = !key_mouse_mode;
+        key_mouse_speed_level = KEYMOUSE_SPEED_LEVEL_DEFAULT;
+        ResetLoaderTrigger(now_ms);
+        // 切换模式时仍按着的扳机要等松开后再算一次新的按下，避免切回遥控模式瞬间开火。
+        loader_trigger_block = 1;
+    }
+    if (key_mouse_mode && (keys_now & c_bit) && !(key_mouse_key_last & c_bit))
+        key_mouse_speed_level =
+            (uint8_t)((key_mouse_speed_level + 1U) % KEYMOUSE_SPEED_LEVEL_NUM);
+
+    key_mouse_key_last = keys_now;
+}
 
 // 双 Yaw 联动：小 Yaw 相对机械中位的偏角，单位 deg。
 // DM-J4310 的累计角度反馈为 rad，板间报文使用 deg。
@@ -322,6 +374,14 @@ static void RemoteControlSet(void)
     Gimbal_Ctrl_Cmd_s *gimbal_cmd = &robot->gimbal->gimbal_ctrl_cmd;
     Shoot_Ctrl_Cmd_s *shoot_cmd = &robot->shoot->shoot_ctrl_cmd;
     const float now_ms = DWT_GetTimeline_ms();
+    RC_ctrl_t *rc = robot->rc_data;
+    const uint16_t keys_now = (rc != NULL) ? rc->key[KEY_PRESS].keys : 0U;
+    float key_mouse_dt = DWT_GetDeltaT(&key_mouse_dt_cnt);
+    if (key_mouse_dt > kKeyMouseMaxDt)
+        key_mouse_dt = kKeyMouseMaxDt;
+    else if (key_mouse_dt < 0.0f)
+        key_mouse_dt = 0.0f;
+
     *shoot_cmd = (Shoot_Ctrl_Cmd_s){0};
 
     robot->robot_mode = ROBOT_POWER_OFF;
@@ -334,17 +394,21 @@ static void RemoteControlSet(void)
     gimbal_cmd->yaw_acc_ff = 0.0f;
     gimbal_cmd->pitch_acc_ff = 0.0f;
     VisionSetMode(0);  // 0 = 空闲；实际进入自瞄跟踪时再置 1
-    if (robot->rc_data == NULL || !RemoteControlIsOnline())
+    if (rc == NULL || !RemoteControlIsOnline())
     {
+        ResetKeyMouseMode();
+        key_mouse_key_last = keys_now;
         ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         return;
     }
 
-    uint8_t left = robot->rc_data[TEMP].rc.switch_left;
-    uint8_t right = robot->rc_data[TEMP].rc.switch_right;
+    const uint8_t left = rc->rc.switch_left;
+    const uint8_t right = rc->rc.switch_right;
     if (switch_is_off(left) || switch_is_off(right))
     {
+        ResetKeyMouseMode();
+        key_mouse_key_last = keys_now;
         ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         return;
@@ -354,12 +418,18 @@ static void RemoteControlSet(void)
     // 右下 = 云台失能，且底盘板按"下"急停。发射一并关闭，避免云台不动时摩擦轮/拨盘还在转。
     if (!switch_is_mid(right) && !switch_is_up(right))
     {
+        ResetKeyMouseMode();
+        key_mouse_key_last = keys_now;
         ResetLoaderTrigger(now_ms);
         ResetFoldWhenDisabled(gimbal_cmd);
         return;
     }
 
-    // 左中只开摩擦轮；左上短按（<0.5 s）单发，长按（>=0.5 s）连发。
+    // F 切换键鼠模式；失能后必须重新按 F 进入，不能因为 F 一直按着自动接管。
+    UpdateKeyMouseMode(rc, now_ms);
+
+    // 左中/左上开摩擦轮；遥控模式下左上短按（<0.5 s）单发，长按（>=0.5 s）连发。
+    // 键鼠模式下鼠标左键在摩擦轮开启时走同一套节拍，左拨杆上只给视觉自动开火作武装。
     // 拨轮不再参与发射模式，只由 BoardCommSend() 下发给底盘选跟随/小陀螺。
     if (switch_is_mid(left) || switch_is_up(left))
     {
@@ -370,14 +440,24 @@ static void RemoteControlSet(void)
     }
 
     const uint8_t left_up = switch_is_up(left);
-    if (left_up && !loader_left_up_last)
+    uint8_t manual_trigger =
+        key_mouse_mode ? (rc->mouse.press_l != 0U && shoot_cmd->friction_mode == FRICTION_ON)
+                       : left_up;
+    if (loader_trigger_block)
+    {
+        if (!manual_trigger)
+            loader_trigger_block = 0;
+        else
+            manual_trigger = 0;
+    }
+    if (manual_trigger && !loader_manual_last)
     {
         loader_up_start_ms = now_ms;
         loader_single_hold_until_ms = now_ms + kLoaderSingleHoldMs;
     }
-    loader_left_up_last = left_up;
+    loader_manual_last = manual_trigger;
 
-    if (left_up)
+    if (manual_trigger)
     {
         if (now_ms - loader_up_start_ms < kLoaderBurstHoldMs)
         {
@@ -410,7 +490,11 @@ static void RemoteControlSet(void)
     const uint8_t has_target = HasVisionTarget(vision_recv_data);
 
     // 航向目标为连续角（deg），虚拟 IMU 模式下供大小 Yaw 共用。
-    gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)robot->rc_data[TEMP].rc.rocker_r_;
+    if (key_mouse_mode)
+        gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * kKeyMouseYawSens *
+                           (float)rc->mouse.x * key_mouse_dt;
+    else
+        gimbal_cmd->yaw += REMOTE_YAW_DIRECTION * 0.0004f * (float)rc->rc.rocker_r_;
 
     if (switch_is_up(right))
     {
@@ -427,7 +511,8 @@ static void RemoteControlSet(void)
         gimbal_cmd->burst_feedforward_enabled = shoot_cmd->load_mode == LOAD_BURSTFIRE;
         UpdateFold(gimbal_cmd, GIMBAL_BIG_PITCH_VERTICAL);
 
-        // 视觉自瞄只在竖直档、折叠完成且有目标时接管（方案 A：不看左拨杆）。
+        // 视觉自瞄只在竖直档、折叠完成且有目标时接管。遥控模式保持自动接管；
+        // 键鼠模式按老逻辑需要按住右键请求自瞄，松开或丢目标回手动。
         // 折叠过程中不跟踪：pitch 由状态机接管。
         const uint8_t fold_ready = (fold_state == FOLD_IDLE) && (fold_pose == GIMBAL_BIG_PITCH_VERTICAL);
 
@@ -444,7 +529,7 @@ static void RemoteControlSet(void)
             aim_small_settled = 1;
         const uint8_t aim_ready = big_pitch_vertical && aim_small_settled;
 
-        if (has_target && aim_ready)
+        if (has_target && aim_ready && (!key_mouse_mode || rc->mouse.press_r != 0U))
         {
             // 视觉发的是绝对角。yaw 要用 wrap180 折算到"离当前指令最近"的连续角：
             // gimbal_four_axis 没有 gimbal_standard 里那条指令 unwrap，直接赋 0~360
@@ -474,7 +559,11 @@ static void RemoteControlSet(void)
         }
         else if (!gimbal_cmd->pitch_hold_active && fold_state == FOLD_IDLE)
         {
-            gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)robot->rc_data[TEMP].rc.rocker_r1;
+            if (key_mouse_mode)
+                gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * kKeyMousePitchSens *
+                                     (float)rc->mouse.y * key_mouse_dt;
+            else
+                gimbal_cmd->pitch += REMOTE_PITCH_DIRECTION * 0.0003f * (float)rc->rc.rocker_r1;
         }
     }
 
@@ -507,12 +596,31 @@ static void BoardCommSend(void)
         return;
 
     RC_ctrl_t *rc = &robot->rc_data[TEMP];
+    int16_t vx_stick = rc->rc.rocker_l_;
+    int16_t vy_stick = rc->rc.rocker_l1;
+    int16_t dial_stick = rc->rc.dial;
+    uint8_t super_cap_boost = 0U;
 
-    transmit_data.value = (int16_t)rc->rc.rocker_l_;
+    if (key_mouse_mode)
+    {
+        // 坐标约定见 chassis_steering/chassis.c：+x 向右、+y 前进。
+        // 键盘只产生虚拟摇杆量，底盘的死区、90 倍率和轮速限幅保持不变。
+        const Key_t keys = rc->key[KEY_PRESS];
+        const float stick_scale =
+            kKeyMouseSpeedLevels[key_mouse_speed_level] * KEYMOUSE_STICK_MAX;
+        vx_stick = (int16_t)(((keys.d ? 1 : 0) - (keys.a ? 1 : 0)) * stick_scale);
+        vy_stick = (int16_t)(((keys.w ? 1 : 0) - (keys.s ? 1 : 0)) * stick_scale);
+        // 底盘按拨轮幅值进小陀螺；Q 给正满量程，松开回 0。
+        dial_stick = keys.q ? (int16_t)KEYMOUSE_STICK_MAX : 0;
+        // 第 11 字节是 GimbalToChassis_s.super_cap_boost；按键鼠约定 Shift 请求超电。
+        super_cap_boost = keys.shift ? 1U : 0U;
+    }
+
+    transmit_data.value = vx_stick;
     board_can_comm_data.tx_buff[0] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[1] = transmit_data.bytes[1];
 
-    transmit_data.value = (int16_t)rc->rc.rocker_l1;
+    transmit_data.value = vy_stick;
     board_can_comm_data.tx_buff[2] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[3] = transmit_data.bytes[1];
 
@@ -523,7 +631,7 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[4] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[5] = transmit_data.bytes[1];
 
-    transmit_data.value = (int16_t)rc->rc.dial;
+    transmit_data.value = dial_stick;
     board_can_comm_data.tx_buff[6] = transmit_data.bytes[0];
     board_can_comm_data.tx_buff[7] = transmit_data.bytes[1];
 
@@ -541,6 +649,7 @@ static void BoardCommSend(void)
     board_can_comm_data.tx_buff[9] = transmit_data.bytes[1];
 
     board_can_comm_data.tx_buff[10] = rc->rc.switch_right;
+    board_can_comm_data.tx_buff[11] = super_cap_boost;
 
     // 云台头部 Yaw 角速度（rad/s → 0.01 rad/s），供底盘跟随环做前馈。
     float yaw_rate_100 = robot->gimbal->gimbal_IMU_data->Gyro[2] * 100.0f;
@@ -612,6 +721,10 @@ static void AngleBoardCommSend(void)
 
 void RobotInit(void)
 {
+    ResetKeyMouseMode();
+    key_mouse_key_last = 0U;
+    (void)DWT_GetDeltaT(&key_mouse_dt_cnt);
+
     robot->robot_mode = ROBOT_POWER_OFF;
     robot->rc_data = RemoteControlInit(&huart3);
     robot->gimbal = GimbalInit(&gimbal_init_config);
