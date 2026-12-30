@@ -8,7 +8,9 @@
 #include "bsp_dwt.h"
 #include "user_lib.h"
 
-#if (defined(SPRING_CHECK) + defined(SPRING_GRID) + defined(SPRING_DYNAMIC) + defined(SPRING_FULL)) != 1
+#if (defined(SPRING_CHECK) + defined(SPRING_GRID) + defined(SPRING_DYNAMIC) + defined(SPRING_FULL) + \
+     defined(SPRING_PART1) + defined(SPRING_PART2) + defined(SPRING_MAKEUP) + defined(SPRING_RETEST) + \
+     defined(SPRING_EXTENDED) + defined(SPRING_EXTENDED_GRID) + defined(SPRING_EXTENDED_DYNAMIC)) != 1
 #error "Select exactly one spring-on plan"
 #endif
 _Static_assert(SYSID_TEST_SIDES == 1 || SYSID_TEST_SIDES == 2, "Single leg only");
@@ -26,23 +28,79 @@ enum
     kDoneId = 243
 };
 
-#if defined(SPRING_CHECK)
-static const unsigned kVisits = 6, kPoints = 1, kItems = 2;
-#elif defined(SPRING_GRID)
-static const unsigned kVisits = 200, kPoints = 0, kItems = 7;
-#elif defined(SPRING_DYNAMIC)
-static const unsigned kVisits = 0, kPoints = 7, kItems = 7;
+// EXTENDED follows the actual spring-off captures: grid 7..226 and P0..P9.
+// Keep the earlier 10x10, P0..P6 plans selectable for their own CSV files.
+#if defined(SPRING_PART1) || defined(SPRING_PART2) || defined(SPRING_MAKEUP) || defined(SPRING_EXTENDED) || \
+    defined(SPRING_EXTENDED_GRID) || defined(SPRING_EXTENDED_DYNAMIC) || defined(SPRING_RETEST)
+static const bool kExtended = true;
+enum { kCols = 11, kPoseCount = 10 };
 #else
-static const unsigned kVisits = 200, kPoints = 7, kItems = 7;
+static const bool kExtended = false;
+enum { kCols = 10, kPoseCount = 7 };
+#endif
+// Each ELF runs one part only. Right MAKEUP replaces PART1, including P0.
+// Keep absolute point numbers for the CSV; kPoints is the exclusive end.
+#if defined(SPRING_PART2) || defined(SPRING_RETEST)
+static const unsigned kFirstPoint = 1;
+#else
+static const unsigned kFirstPoint = 0;
+#endif
+#if defined(SPRING_RETEST)
+// Right captures 1..5: keep both directions together and the two long-end pairs last.
+_Static_assert(SYSID_TEST_SIDES == 2, "Retest is for the right leg only");
+static const uint8_t kRetestIds[] = {99, 100, 105, 106, 113, 114, 135, 136, 119, 120, 163, 164, 205, 206};
+// Original PART2 item numbers at P2: anti-phase, rear, front, then anti-phase chirp.
+static const uint8_t kP2Items[] = {6, 7, 8, 3, 4, 5, 0, 1, 2, 12};
+enum { kVisits = sizeof(kRetestIds) / sizeof(kRetestIds[0]), kPoints = 6 };
+_Static_assert(kVisits == 14, "Expected seven static pairs");
+#elif defined(SPRING_MAKEUP)
+#include "makeup.h"
+_Static_assert(SYSID_TEST_SIDES == 2, "Makeup IDs are for the right leg only");
+enum { kVisits = sizeof(kMakeupIds) / sizeof(kMakeupIds[0]), kPoints = 1 };
+_Static_assert(kVisits == 115, "Incomplete right PART1 supplement");
+#elif defined(SPRING_PART1)
+static const unsigned kVisits = 20 * kCols, kPoints = 1;
+#elif defined(SPRING_PART2)
+static const unsigned kVisits = 0, kPoints = kPoseCount;
+#elif defined(SPRING_CHECK)
+static const unsigned kVisits = 6, kPoints = 1;
+#elif defined(SPRING_GRID) || defined(SPRING_EXTENDED_GRID)
+static const unsigned kVisits = 20 * kCols, kPoints = 0;
+#elif defined(SPRING_DYNAMIC) || defined(SPRING_EXTENDED_DYNAMIC)
+static const unsigned kVisits = 0, kPoints = kPoseCount;
+#else
+static const unsigned kVisits = 20 * kCols, kPoints = kPoseCount;
+#endif
+_Static_assert(7 + 20 * kCols <= kEntryId, "Grid overlaps transit IDs");
+
+#if defined(SPRING_PART1) || defined(SPRING_MAKEUP) || defined(SPRING_RETEST) || \
+    defined(SPRING_EXTENDED) || defined(SPRING_EXTENDED_GRID)
+#include "matched.h"
+_Static_assert(sizeof(kMatched) / sizeof(kMatched[0]) == 20 * kCols, "Incomplete static targets");
+#define USE_MATCHED_GRID 1
+#else
+#define USE_MATCHED_GRID 0
 #endif
 
 static const float kBaseDeg = SYSID_TEST_SIDES == 1 ? HIP_LEFT_1739_SWING_DEG : HIP_RIGHT_1939_SWING_DEG;
+static const float kHomeDeg = kCols == 11 ? 0 : (SYSID_TEST_SIDES == 1 ? HIP_LEFT_1739_SWING_DEG : HIP_RIGHT_1939_SWING_DEG);
 static const float kKp = 76.0f, kKd = 3.4f, kLimit = 30.0f;
-static const float kMargin = 0.010f; // Normal operation: 170.08 to 325.72 mm.
-static const float kLongTolerance = 0.001f;
+static const float kMargin = .005f; // Measured travel: 165.08 to 330.72 mm. Targets are unchanged.
+// Both legs: long-end feedback only, never a position target. Allow float roundoff at 350 mm.
+static const float kEndReadingMax = .350f + 1e-7f;
 static const float kTrimLimit = 6.5f;
 static const float kMaxPull = 24.0f;
-static const float kMaxTemperature = 65.0f; // Bench stop, not a motor rating.
+// Matched static acquisition only, not travel guards or the dynamic center.
+static const float kStaticTolerance = .010f;
+static const float kPreloadTime = USE_MATCHED_GRID ? .90f : 1.7f;
+static const float kApproachTime = USE_MATCHED_GRID ? .80f : .90f;
+enum
+{
+    kPreloadStableUs = USE_MATCHED_GRID ? 220000 : 450000,
+    kApproachStableUs = USE_MATCHED_GRID ? 200000 : 300000,
+    kFreezeUs = USE_MATCHED_GRID ? 800000 : 1200000,
+    kFreezeTimeoutUs = USE_MATCHED_GRID ? 1600000 : 2600000
+};
 
 typedef enum
 {
@@ -51,7 +109,8 @@ typedef enum
 
 typedef enum
 {
-    OK, FEEDBACK, TIMING, TRAVEL, START_POSE, RETRACT_FAILED, TRACKING, RETURN_FAILED, HOT, COMMAND, DRIVE
+    OK, FEEDBACK, TIMING, TRAVEL, START_POSE, RETRACT_FAILED, TRACKING, RETURN_FAILED,
+    COMMAND = 9, DRIVE // Keep existing fault numbers for Ozone; 8 is retired.
 } Fault;
 
 typedef struct
@@ -60,10 +119,15 @@ typedef struct
     Fault fault;
     uint64_t since, stable, last, bad_since;
     unsigned visit, point, item;
-    unsigned retry, rejected, recoveries, window;
+    unsigned retried_pose, rejected, recoveries, window;
+    bool retry; // Only the repeated item uses reduced excitation amplitude.
     float from[2], center[2], goal[2], trim[2], duration;
     float pull, shortest, pre_delta, low, high, release_delta, rest_length;
     float pre_bias, neutral;
+    float row_bias[10]; // Static trim midpoint vs length. Only complete opposite approaches enter.
+    unsigned row_count[10], pair_id, balance_leg;
+    float first_bias, wave_center_length, point_bias;
+    uint64_t drift_since;
     unsigned neutral_samples;
     uint64_t stalled_since;
     bool pending, notified;
@@ -118,7 +182,7 @@ static void Enter(Stage stage, uint64_t now)
 {
     run.stage = stage;
     run.since = now;
-    run.stable = run.bad_since = 0;
+    run.stable = run.bad_since = run.drift_since = 0;
 }
 
 static bool Held(bool condition, uint64_t now, unsigned us)
@@ -164,15 +228,29 @@ static void Target(float length, float swing)
     }
 }
 
+static float Preload(void)
+{
+    if (!USE_MATCHED_GRID)
+        return .055f;
+    // Limit only the approach displacement, never change the measured target.
+    // The angular Jacobian is monotone on the current negative-delta branch.
+    float half = .5f * Error(run.center[0], run.center[1]);
+    float pre = float_constrain(half - run.direction * .055f, Half(.186f), Half(.313f));
+    return (half - pre) * run.direction;
+}
+
 static void Position(Stage stage, float duration, uint64_t now)
 {
     run.duration = duration;
+    float preload = stage == PRELOAD ? Preload() : 0;
     for (unsigned j = 0; j < 2; j++)
     {
         run.from[j] = Leg()->joint[j].q_rad;
         run.goal[j] = run.center[j];
+        if (stage == CENTER && run.balance_leg && run.balance_leg % 2)
+            run.goal[j] += (j ? -1 : 1) * (run.balance_leg == 1 ? .040f : -.040f);
         if (stage == PRELOAD)
-            run.goal[j] += (j ? 1 : -1) * run.direction * .055f;
+            run.goal[j] += (j ? 1 : -1) * run.direction * preload;
         // Even after recovery, do not compress a long transition into a normal short move.
         run.duration = fmaxf(run.duration, 2.5f * fabsf(run.goal[j] - run.from[j]));
     }
@@ -189,49 +267,133 @@ static void Transit(unsigned id)
     robot.static_visit_id = 0;
 }
 
+// Match the two single-axis triangles of the uninstalled rig at every point.
+// P0 also has common triangles. Differential triangles at all lengths measure
+// extension and compression at three rates without an open-loop torque ramp.
+static unsigned Triangles(void)
+{
+    if (!kExtended)
+        return 3;
+    return run.point == 0 ? 12 : 9;
+}
+
+static unsigned Items(void)
+{
+#if defined(SPRING_RETEST)
+    if (run.point == 2)
+        return sizeof(kP2Items) / sizeof(kP2Items[0]);
+    return run.point == 5 ? 2 : 1;
+#elif defined(SPRING_CHECK)
+    return 2;
+#else
+    return Triangles() + 4;
+#endif
+}
+
 // Absolute targets. No point or reversal is generated from the previous measured endpoint.
 static void Select(uint64_t now)
 {
     if (run.visit < kVisits)
     {
-        unsigned row = run.visit / 20, col = (run.visit / 2) % 10;
+#if defined(SPRING_MAKEUP) || defined(SPRING_RETEST)
+#if defined(SPRING_RETEST)
+        unsigned id = kRetestIds[run.visit];
+#else
+        unsigned id = kMakeupIds[run.visit];
+#endif
+        if (id < 7 || id >= 7 + 20 * kCols)
+        {
+            Fail(COMMAND);
+            return;
+        }
+        robot.static_visit_id = id;
+#else
+        unsigned row = run.visit / (2 * kCols), col = (run.visit / 2) % kCols;
 #if defined(SPRING_CHECK)
         static const unsigned rows[] = {9, 5, 0};
         row = rows[run.visit / 2];
         col = 5;
 #else
         if (row % 2)
-            col = 9 - col;
+            col = kCols - 1 - col;
+#endif
+        robot.static_visit_id = 7 + 2 * (kCols * row + col) + run.visit % 2;
 #endif
         run.trial = SYSID_HIP_STATIC;
         run.axis = SYSID_HIP_FRONT;
         run.mode = SYSID_MODE_STATIC_HOLD;
-        run.direction = (run.visit % 2) ? 1 : -1;
-        robot.static_visit_id = 7 + 2 * (10 * row + col) + run.visit % 2;
-        Target(.200f + .100f * row / 9, kBaseDeg * PI / 180 + .18f * (2.0f * col / 9 - 1));
-        Position(PRELOAD, 1.7f, now);
+        run.direction = (robot.static_visit_id - 7u) % 2 ? 1 : -1;
+#if USE_MATCHED_GRID
+        // Address by the logged ID, not the serpentine visit index.
+        const float *angles = kMatched[robot.static_visit_id - 7u];
+        for (unsigned j = 0; j < 2; ++j)
+        {
+            float actual = Leg()->joint[j].q_rad;
+            run.center[j] = actual + Error(angles[j], actual);
+        }
+#else
+        float angle = kBaseDeg * PI / 180 + .18f * (2.0f * col / 9 - 1);
+        Target(.200f + .100f * row / 9, angle);
+#endif
+        Position(PRELOAD, kPreloadTime, now);
     }
     else if (run.point < kPoints)
     {
-        static const float lengths[] = {.270f,.290f,.260f,.210f,.210f,.290f,.260f};
+        static const float lengths[] = {.270f,.290f,.260f,.210f,.210f,.290f,.260f,.260f,.260f,.260f};
+        static const float degrees[] = {0,5,5,5,20,20,20,0,-5,-20};
         robot.static_visit_id = 0;
         robot.workpoint_id = run.point;
         unsigned i = run.item;
-#if defined(SPRING_CHECK)
-        i = i ? 6 : 0; // Slow reciprocation and differential chirp.
+        bool rebalance = !run.item || run.retry;
+#if defined(SPRING_RETEST)
+        // P1/P4: anti chirp only. P5: common followed by anti. Do not renumber VOFA points.
+        if (run.point == 2)
+        {
+            i = kP2Items[run.item];
+            rebalance = run.retry || run.item % 3 == 0;
+        }
+        else
+            i = Triangles() + (run.point == 5 && !run.item ? SYSID_HIP_BOTH_IN_PHASE : SYSID_HIP_BOTH_ANTI_PHASE);
+#elif defined(SPRING_CHECK)
+        i = i ? 6 : 0;
 #endif
-        run.trial = i < 3 ? SYSID_HIP_TRIANGLE : SYSID_HIP;
-        run.axis = i < 3 ? SYSID_HIP_BOTH_ANTI_PHASE : (SysIdHipPattern)(i - 3);
-        run.mode = i < 3 ? (SysIdMode)(SYSID_MODE_HIP_TRIANGLE_02 + i) : SYSID_MODE_HIP_IN_PHASE;
+        if (i < Triangles())
+        {
+            run.trial = SYSID_HIP_TRIANGLE;
+            run.mode = (SysIdMode)(SYSID_MODE_HIP_TRIANGLE_02 + i % 3);
+            run.axis = !kExtended || (run.point && i >= 6) ? SYSID_HIP_BOTH_ANTI_PHASE :
+                                                            (SysIdHipPattern)(i / 3);
+        }
+        else
+        {
+            run.trial = SYSID_HIP;
+            run.mode = SYSID_MODE_HIP_IN_PHASE;
+            run.axis = (SysIdHipPattern)(i - Triangles());
+        }
         run.direction = 1;
-        float deg = run.point == 0 ? kBaseDeg : (run.point <= 3 ? 5 : 20);
-        Target(lengths[run.point], deg * PI / 180);
+        float deg = run.point ? degrees[run.point] : kBaseDeg;
+        run.wave_center_length = lengths[run.point];
+        Target(run.wave_center_length, deg * PI / 180);
+        // In a standalone dynamic run no static table is available. Approach
+        // the point from each side once to remove the static trim history.
+        if (kExtended && rebalance)
+        {
+#if defined(SPRING_RETEST)
+            // A sparse static retest is not a substitute for local two-sided calibration.
+            run.balance_leg = 1;
+            run.point_bias = run.neutral;
+#else
+            unsigned row = (unsigned)float_constrain((run.wave_center_length - .2f) * 90 + .5f, 0, 9);
+            run.balance_leg = run.retry || run.row_count[row] < 3 ? 1 : 0;
+            run.point_bias = run.balance_leg ? run.neutral : run.row_bias[row];
+#endif
+        }
         Position(CENTER, run.item ? .8f : 2.4f, now);
     }
     else
     {
         Transit(kReturnId);
-        Target(.305f, kBaseDeg * PI / 180);
+        Target(.305f, kHomeDeg * PI / 180);
         Position(RETURN, 3, now);
     }
 }
@@ -242,13 +404,17 @@ static void Next(uint64_t now)
     {
         if (run.trial == SYSID_HIP_STATIC)
             ++run.visit;
-        else if (++run.item == kItems)
+        else if (++run.item == Items())
         {
             run.item = 0;
             ++run.point;
+#if defined(SPRING_RETEST)
+            if (run.point == 3)
+                ++run.point; // P1 -> P2 -> P4 -> P5 -> RETURN
+#endif
         }
     }
-    run.retry = 0;
+    run.retry = false; // Do not reset the shared retry budget on an axis or direction change.
     run.pending = false;
     Select(now);
 }
@@ -260,7 +426,8 @@ static void Track(ChassisRequest *req, const float ref[2], const float speed[2],
     float nominal = Balance(Leg()->length_m);
     // Passive restoring action near a guard, including the approach and recovery phases.
     float ahead = Leg()->length_m + .018f * .16f * DeltaSpeed();
-    float barrier = fmaxf(0, ahead - .318f) - fmaxf(0, .180f - ahead);
+    float long_brake = kExtended ? .315f : .318f;
+    float barrier = fmaxf(0, ahead - long_brake) - fmaxf(0, .180f - ahead);
     nominal += float_constrain(700 * barrier, -5, 5);
     for (unsigned j = 0; j < 2; j++)
     {
@@ -269,7 +436,9 @@ static void Track(ChassisRequest *req, const float ref[2], const float speed[2],
         float motion = 2.8f * speed[j] + 1.55f * float_constrain(speed[j] / .12f, -1, 1);
         float ff = (j ? nominal : -nominal) + motion;
         float pd = kKp * error - kKd * fb->qd_rad_s;
-        if (balance && Fresh() && fabsf(error) > .003f)
+        // Do not wind an already centered shaft against stiction while waiting for its peer.
+        float deadband = USE_MATCHED_GRID && run.stage == APPROACH ? .0045f : .003f;
+        if (balance && Fresh() && fabsf(error) > deadband)
         {
             float step = float_constrain(180 * error, -7, 7) * dt;
             if ((ff + pd + run.trim[j]) * step <= 0 || fabsf(ff + pd + run.trim[j]) < kLimit - .5f)
@@ -328,28 +497,39 @@ static void Retract(ChassisRequest *req, uint64_t now, float dt)
     run.trim[0] = -trim;
     run.trim[1] = trim;
     robot.state = SYSID_STATE_RUNNING;
-    Target(.270f, kBaseDeg * PI / 180);
+    Target(.270f, kHomeDeg * PI / 180);
     Position(ENTRY, 2.8f, now);
 }
 
-static void Recover(uint64_t now)
+static void Recover(uint64_t now, bool direct_preload)
 {
-    ++run.recoveries;
+    // All visits of a pose are adjacent. Two static directions share one retry;
+    // all waveforms at a dynamic point also share one. Zero means none spent.
+    unsigned pose = run.trial == SYSID_HIP_STATIC ? 1 + (robot.static_visit_id - 7u) / 2u
+                                                 : kEntryId + run.point;
     robot.phase = SYSID_PHASE_UNSETTLED;
-    // Cancel this waveform; never extend the period or integrate a failed reversal.
-    if (run.retry++)
+    run.balance_leg = 0;
+    if (run.retried_pose == pose)
     {
         ++run.rejected;
         run.pending = true;
+        return;
     }
+    run.retried_pose = pose;
+    run.retry = true;
+    ++run.recoveries;
+    if (direct_preload)
+        Position(PRELOAD, kPreloadTime, now);
     else
         Position(RECENTER, 1.8f, now);
 }
 
 static bool Matched(void)
 {
-    return Still() && fabsf(Error(run.goal[0], Leg()->joint[0].q_rad)) <= .010f &&
-           fabsf(Error(run.goal[1], Leg()->joint[1].q_rad)) <= .010f;
+    bool matched_hold = USE_MATCHED_GRID && (run.stage == APPROACH || run.stage == FREEZE);
+    float limit = matched_hold ? kStaticTolerance : .010f;
+    return Still() && fabsf(Error(run.goal[0], Leg()->joint[0].q_rad)) <= limit &&
+           fabsf(Error(run.goal[1], Leg()->joint[1].q_rad)) <= limit;
 }
 
 static bool ApproachOK(void)
@@ -369,10 +549,28 @@ static void Move(ChassisRequest *req, uint64_t now, float dt)
         speed[j] = 6 * t * (1 - t) * delta / run.duration;
     }
     robot.phase = run.stage == RECENTER ? SYSID_PHASE_UNSETTLED : SYSID_PHASE_POSITIONING;
-    Track(req, ref, speed, t >= 1, dt);
-    if (t < 1 || robot.state == SYSID_STATE_FAULT)
+    // Start canceling the opposite preload in the decelerating half of the
+    // approach. Stop integrating as soon as the stationary acceptance window starts.
+    bool balance = USE_MATCHED_GRID && run.stage == APPROACH ? t >= .5f && (t < 1 || !Matched()) : t >= 1;
+    Track(req, ref, speed, balance, dt);
+    if (robot.state == SYSID_STATE_FAULT)
         return;
-    if (Held(Matched() && robot.phase != SYSID_PHASE_TORQUE_LIMIT, now, run.stage == PRELOAD ? 450000 : 300000))
+    // Abort a jammed transition rather than winding trim against an obstacle.
+    float worst = fmaxf(fabsf(Error(ref[0], Leg()->joint[0].q_rad)), fabsf(Error(ref[1], Leg()->joint[1].q_rad)));
+    if (worst < .10f && robot.phase != SYSID_PHASE_TORQUE_LIMIT)
+        run.bad_since = 0;
+    else if (!run.bad_since)
+        run.bad_since = now;
+    if (worst > .17f || (run.bad_since && now - run.bad_since > 150000u))
+    {
+        Fail(TRACKING);
+        return;
+    }
+    if (t < 1)
+        return;
+    unsigned stable_us = run.stage == PRELOAD ? kPreloadStableUs : run.stage == APPROACH ? kApproachStableUs : 300000;
+    bool static_move = USE_MATCHED_GRID && (run.stage == PRELOAD || run.stage == APPROACH);
+    if (Held(Matched() && robot.phase != SYSID_PHASE_TORQUE_LIMIT, now, stable_us))
     {
         switch (run.stage)
         {
@@ -380,11 +578,11 @@ static void Move(ChassisRequest *req, uint64_t now, float dt)
         case PRELOAD:
             run.pre_delta = Leg()->hip_delta_rad;
             run.pre_bias = .5f * (run.trim[1] - run.trim[0]);
-            Position(APPROACH, .9f, now);
+            Position(APPROACH, kApproachTime, now);
             break;
         case APPROACH:
             if (!ApproachOK())
-                Recover(now);
+                Recover(now, false);
             else
                 Enter(FREEZE, now);
             break;
@@ -394,9 +592,39 @@ static void Move(ChassisRequest *req, uint64_t now, float dt)
             // A stationary approach can leave the full breakaway load in the
             // trim. Start both directions near its midpoint, not at one extreme.
             float current = .5f * (run.trim[1] - run.trim[0]);
-            float change = float_constrain(run.neutral - current, -2, 2);
+            if (run.balance_leg)
+            {
+                if (run.balance_leg == 2)
+                    run.first_bias = current;
+                if (run.balance_leg < 4)
+                {
+                    ++run.balance_leg;
+                    Position(CENTER, .85f, now);
+                    break;
+                }
+                run.point_bias = .5f * (run.first_bias + current);
+#if defined(SPRING_RETEST)
+                // Right 5: P2 triangle trim near -1.9 Nm moved the mean length by +5 mm.
+                // P2 chirp and other 260 mm runs centered within +/-0.5 Nm of Balance().
+                // Bound the midpoint only; keep the existing 2 Nm correction cap and all guards.
+                if (run.point == 2)
+                    run.point_bias = float_constrain(run.point_bias, -.5f, .5f);
+#endif
+                run.balance_leg = 0;
+            }
+            float correction = (kExtended ? run.point_bias : run.neutral) - current;
+            float change = float_constrain(correction, -2, 2);
             run.trim[0] = float_constrain(run.trim[0] - change, -kTrimLimit, kTrimLimit);
             run.trim[1] = float_constrain(run.trim[1] + change, -kTrimLimit, kTrimLimit);
+            if (kExtended)
+            {
+                // No static swing preload during reversals. Keep the differential
+                // compensation; cap common torque to avoid creeping on one side.
+                float common = .5f * (run.trim[0] + run.trim[1]);
+                float excess = common - float_constrain(common, -.35f, .35f);
+                for (unsigned j = 0; j < 2; ++j)
+                    run.trim[j] = float_constrain(run.trim[j] - excess, -kTrimLimit, kTrimLimit);
+            }
             run.stalled_since = 0;
             run.low = run.high = 0;
             run.window = 0;
@@ -406,18 +634,22 @@ static void Move(ChassisRequest *req, uint64_t now, float dt)
         case RETURN:
             run.pull = .5f * (robot.hold_bias_nm[1] - robot.hold_bias_nm[0]);
             run.release_delta = Leg()->hip_delta_rad;
-
             Enter(RELEASE, now);
             break;
         default: Fail(TRACKING);
         }
     }
-    else if (elapsed > run.duration + 4)
+    else if (elapsed > run.duration + (static_move ? 3.0f : 4.0f))
     {
         if (run.stage == ENTRY || run.stage == RECENTER || run.stage == RETURN)
             Fail(TRACKING);
         else
-            Recover(now);
+        {
+            // Only a small stationary miss can skip the redundant move to center.
+            bool direct = static_move && run.stage == APPROACH && worst < .020f &&
+                          Still() && ApproachOK() && robot.phase == SYSID_PHASE_POSITIONING;
+            Recover(now, direct);
+        }
     }
 }
 
@@ -426,16 +658,36 @@ static void Freeze(ChassisRequest *req, uint64_t now, float dt)
     const float zero[2] = {0};
     robot.phase = SYSID_PHASE_BASELINE;
     Track(req, run.goal, zero, false, dt);
-    if (Held(Matched() && ApproachOK() && robot.phase == SYSID_PHASE_BASELINE, now, 1200000))
+    if (robot.state == SYSID_STATE_FAULT)
+        return;
+    if (Held(Matched() && ApproachOK() && robot.phase == SYSID_PHASE_BASELINE, now, kFreezeUs))
     {
         // Opposite preload and final approaches; keep only a slow scalar correction.
         float mid = .5f * (run.pre_bias + .5f * (run.trim[1] - run.trim[0]));
+        if (kExtended)
+        {
+            // Only a pair at the same target cancels direction-dependent preload.
+            float bias = .5f * (run.trim[1] - run.trim[0]);
+            unsigned id = robot.static_visit_id;
+            if (run.direction < 0)
+            {
+                run.pair_id = id;
+                run.first_bias = bias;
+            }
+            else if (run.pair_id + 1 == id)
+            {
+                unsigned row = (id - 7) / (2 * kCols);
+                mid = .5f * (run.first_bias + bias);
+                ++run.row_count[row];
+                run.row_bias[row] += (mid - run.row_bias[row]) / run.row_count[row];
+            }
+        }
         ++run.neutral_samples;
         run.neutral += (mid - run.neutral) / fminf(16, run.neutral_samples);
         run.pending = true;
     }
-    else if (now - run.since > 2600000u)
-        Recover(now);
+    else if (now - run.since > kFreezeTimeoutUs)
+        Recover(now, false);
 }
 
 
@@ -447,7 +699,8 @@ static float Wave(float t, float *offset, float *velocity, float *duration)
     if (run.trial == SYSID_HIP_TRIANGLE)
     {
         float v = kTriangleSpeedRadS[run.mode - SYSID_MODE_HIP_TRIANGLE_02];
-        float peak = .066f * scale;
+        bool anti = run.axis == SYSID_HIP_BOTH_ANTI_PHASE;
+        float peak = scale * (kExtended ? (anti ? .050f : .100f) : .066f);
         float period = 4 * peak / v;
         *duration = period * (v > .8f ? 6 : 3);
         float p = fmodf(t, period);
@@ -465,7 +718,14 @@ static float Wave(float t, float *offset, float *velocity, float *duration)
     float cycles = t * (SWEEP_START_HZ + .5f * rate * t);
     float frequency = SWEEP_START_HZ + rate * t;
     float peak = (run.axis == SYSID_HIP_BOTH_ANTI_PHASE ? .056f : .068f) * scale;
-    float envelope = peak * Smooth(fminf(t, *duration - t) / SWEEP_EDGE_S);
+    float fade = fminf(t, *duration - t) / SWEEP_EDGE_S;
+    float envelope = peak * Smooth(fade);
+    if (kExtended)
+    {
+        bool anti = run.axis == SYSID_HIP_BOTH_ANTI_PHASE;
+        float high = Smooth((frequency - HIP_SWEEP_BOOST_START_HZ) / (SWEEP_END_HZ - HIP_SWEEP_BOOST_START_HZ));
+        envelope = .060f * scale * (1 + high * (anti ? .25f : .5f)) * float_constrain(fade, 0, 1);
+    }
     *offset = envelope * sinf(2 * PI * cycles);
     *velocity = envelope * 2 * PI * frequency * cosf(2 * PI * cycles);
     return cycles;
@@ -510,6 +770,24 @@ static void Excite(ChassisRequest *req, uint64_t now, float dt)
         run.stalled_since = now;
     bool stuck = (run.bad_since && now - run.bad_since > 80000u) ||
                  (run.stalled_since && now - run.stalled_since > 60000u);
+    // An axis can track swing while the leg ratchets radially. Compare actual
+    // length against instantaneous commanded length, not against the start pose.
+    if (kExtended)
+    {
+        LegLengthState desired;
+        const float delta[] = {Error(ref[0], ref[1]), 0}, zero[2] = {0};
+        if (!LegLengthGeometry(&length_pid_config, delta, zero, &desired))
+        {
+            Fail(COMMAND);
+            return;
+        }
+        if (fabsf(desired.length_m - Leg()->length_m) <= .017f)
+            run.drift_since = 0;
+        else if (!run.drift_since)
+            run.drift_since = now;
+        else if (now - run.drift_since > 100000u)
+            stuck = true;
+    }
     // Test each complete triangle or a 2 s section of chirp outside the fade-in/out.
     unsigned window = run.trial == SYSID_HIP_TRIANGLE ? (unsigned)(cycles + .0001f) :
                       (t < 1 ? 0 : 1 + (unsigned)((t - 1) / 2));
@@ -526,7 +804,7 @@ static void Excite(ChassisRequest *req, uint64_t now, float dt)
     }
     if (stuck)
     {
-        Recover(now);
+        Recover(now, false);
         const float hold[] = {Leg()->joint[0].q_rad, Leg()->joint[1].q_rad}, zero[2] = {0};
         Track(req, hold, zero, false, dt);
     }
@@ -546,7 +824,7 @@ static void Release(ChassisRequest *req, uint64_t now, float dt)
     float left = run.rest_length - leg->length_m;
     float speed = DeltaSpeed();
     robot.phase = SYSID_PHASE_RECOVERY;
-    if (leg->length_m < .285f || fabsf(speed) > .85f || now - run.since > 28000000u)
+    if (leg->length_m < .285f)
     {
         Fail(RETURN_FAILED);
         return;
@@ -560,26 +838,35 @@ static void Release(ChassisRequest *req, uint64_t now, float dt)
         run.pull = float_constrain(run.pull + float_constrain(140 * error, -2.0f, 3.0f) * dt, 0, kMaxPull);
         float nm = run.pull + 30 * error + 5 * (speed - desired);
         Pull(req, nm);
-        if (left <= .0003f && fabsf(speed) < .10f && Fresh())
+        // A loaded stop can settle short of its unloaded reading. Do not drop
+        // restraint on a speed spike or timeout: brake, then bleed off torque.
+        bool near_stop = leg->length_m >= length_pid_config.maximum_m - .002f;
+        bool settled = Held(near_stop && Still(), now, 600000u);
+        if (settled || (left <= .0003f && fabsf(speed) < .10f && Fresh()) ||
+            now - run.since > 28000000u)
         {
             run.pull = float_constrain(nm, 0, kMaxPull);
             Enter(UNLOAD, now);
         }
         return;
     }
-    if (left > .0015f || now - run.since > 8000000u)
+    // At speed keep the velocity brake. If settling is slow, decay the
+    // baseline rather than switching the drive off with torque still applied.
+    if (Fresh())
     {
-        Fail(RETURN_FAILED);
-        return;
+        float rate = fabsf(speed) < .075f ? 6.0f : (now - run.since > 8000000u ? 1.0f : 0.0f);
+        run.pull = fmaxf(0, run.pull - rate * dt);
     }
-    // Reduce the remaining restraint gradually, pausing the ramp while moving.
-    if (Fresh() && fabsf(speed) < .075f)
-        run.pull = fmaxf(0, run.pull - 6 * dt);
     Pull(req, run.pull + 5 * fmaxf(0, speed - .045f));
-    bool released = robot.hold_bias_nm[1] == 0 && left <= .0008f && Still() &&
+    bool released = robot.hold_bias_nm[1] == 0 && Still() &&
                     fabsf(leg->joint[0].tau_nm) < .8f && fabsf(leg->joint[1].tau_nm) < .8f;
     if (Held(released, now, 400000))
     {
+        if (leg->length_m < length_pid_config.maximum_m - .002f)
+        {
+            Fail(RETURN_FAILED); // Stationary but not extended: never signal success.
+            return;
+        }
         Enter(DONE, now);
         Transit(kDoneId);
         robot.state = SYSID_STATE_FINISHED;
@@ -595,15 +882,17 @@ static bool NormalLength(float length)
 static bool Healthy(uint64_t now)
 {
     const ChassisLeg *leg = Leg();
+    const bool end_phase = run.stage == ARM || run.stage == RETRACT ||
+                           run.stage == RELEASE || run.stage == UNLOAD;
+    const bool length_ok = end_phase ? leg->length_m > length_pid_config.minimum_m + kMargin &&
+                                      leg->length_m <= kEndReadingMax
+                                    : NormalLength(leg->length_m);
     if (run.last && (now <= run.last || now - run.last > 10000u))
         Fail(TIMING);
     else if (!leg->geometry_valid || !(leg->hip_delta_rad < 0 && leg->hip_delta_rad > -PI) ||
              !isfinite(leg->angle_rad) || !isfinite(leg->length_m))
         Fail(FEEDBACK);
-    else if (leg->length_m <= length_pid_config.minimum_m + kMargin ||
-             leg->length_m > length_pid_config.maximum_m + kLongTolerance ||
-             ((run.stage >= ENTRY && run.stage <= RETURN) && !NormalLength(leg->length_m)) ||
-             fabsf(Error(leg->angle_rad, kBaseDeg * PI / 180)) > .80f)
+    else if (!length_ok || fabsf(Error(leg->angle_rad, kHomeDeg * PI / 180)) > .80f)
         Fail(TRAVEL);
     for (unsigned j = 0; j < 2 && robot.state != SYSID_STATE_FAULT; j++)
     {
@@ -611,8 +900,6 @@ static bool Healthy(uint64_t now)
         if (!fb->valid || !isfinite(fb->q_rad) || !isfinite(fb->qd_rad_s) || !isfinite(fb->tau_nm) ||
             !isfinite(fb->temperature_c))
             Fail(FEEDBACK);
-        else if (fb->temperature_c >= kMaxTemperature)
-            Fail(HOT);
         else if (fabsf(fb->qd_rad_s) > 4.0f)
             Fail(TRAVEL);
     }
@@ -631,7 +918,7 @@ static void Control(ChassisRequest *req, uint64_t now)
         if (!run.since)
             run.since = now;
         if (leg->length_m < length_pid_config.maximum_m - .002f ||
-            fabsf(Error(leg->angle_rad, kBaseDeg * PI / 180)) > .52f || now - run.since > 2000000u)
+            fabsf(Error(leg->angle_rad, kHomeDeg * PI / 180)) > .52f || now - run.since > 2000000u)
         {
             Fail(START_POSE);
             return;
@@ -652,12 +939,12 @@ static void Control(ChassisRequest *req, uint64_t now)
         Release(req, now, dt);
     else
     {
-        // Soft intervention precedes the uncompromised 10 mm hard measurement guard.
+        // Brake before recovery, keeping a margin to the measured travel guard.
         // Project 18 ms of measured radial velocity (max |dL/ddelta| < .16 m/rad).
         float predicted = leg->length_m + .018f * .16f * DeltaSpeed();
         if ((run.stage == EXCITE || run.stage == PRELOAD || run.stage == APPROACH || run.stage == FREEZE) &&
-            (predicted < .178f || predicted > .317f))
-            Recover(now);
+            (predicted < .175f || predicted > .321f))
+            Recover(now, false);
         if (run.pending)
         {
             const float hold[] = {leg->joint[0].q_rad,leg->joint[1].q_rad}, zero[2] = {0};
@@ -732,7 +1019,7 @@ void HorizontalTask(void)
         robot.state = SYSID_STATE_NEED_ESTOP;
     else if (!switch_is_up(left) || !switch_is_up(right))
     {
-        run = (SpringRun){.neutral = SYSID_TEST_SIDES == 1 ? .90f : .80f};
+        run = (SpringRun){.point = kFirstPoint, .neutral = SYSID_TEST_SIDES == 1 ? .90f : .80f};
         Transit(kEntryId);
         robot.state = SYSID_STATE_READY;
         robot.phase = SYSID_PHASE_NONE;

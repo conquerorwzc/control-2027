@@ -2,10 +2,11 @@
 cmake_minimum_required(VERSION 3.19)
 function(select_spring_runner)
     if(NOT ROBOT_TYPE STREQUAL "motor_sysid" OR NOT MCU_TYPE STREQUAL "stm32-h7" OR
-       SYSID_INIT_ALL OR SYSID_LEFT_MAKEUP OR SYSID_RIGHT_CAN_DIAG OR COMMAND select_horizontal_runner)
+       SYSID_INIT_ALL OR SYSID_UPRIGHT OR SYSID_LEFT_MAKEUP OR SYSID_RIGHT_CAN_DIAG OR COMMAND select_horizontal_runner)
         message(FATAL_ERROR "Spring-on needs an independent H7 motor_sysid single-leg build")
     endif()
-    if(NOT SPRING_SIDE MATCHES "^(1|2)$" OR NOT SPRING_PLAN MATCHES "^(CHECK|GRID|DYNAMIC|FULL)$")
+    if(NOT SPRING_SIDE MATCHES "^(1|2)$" OR NOT SPRING_PLAN MATCHES "^(PART1|PART2|MAKEUP|RETEST|CHECK|GRID|DYNAMIC|FULL|EXTENDED|EXTENDED_GRID|EXTENDED_DYNAMIC)$"
+       OR (SPRING_PLAN MATCHES "^(MAKEUP|RETEST)$" AND NOT SPRING_SIDE STREQUAL "2"))
         message(FATAL_ERROR "Use motor_sysid_spring/build.ps1 to select one side and plan")
     endif()
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/spring.c")

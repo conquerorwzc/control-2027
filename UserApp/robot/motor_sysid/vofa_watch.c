@@ -12,7 +12,11 @@ enum
 #else
     kChannelCount = kSingleLegChannels,
 #endif
+#if defined(SYSID_VOFA_VERSION)
+    kFormatVersion = SYSID_VOFA_VERSION, // Matched policy-zero runs: 4 horizontal, 5 vertical.
+#else
     kFormatVersion = 3,
+#endif
     kFourHips = 0,
     kSingleLeg = 1,
     kWheels = 2,
